@@ -1,11 +1,11 @@
 # 模型提供商中心（dsh-model-providers）
 
-**DSH 模型提供中心** — 零依赖、一站式管理可接入 DSH 的全部模型提供商：开关来源、账号登录、API Key 管理、模型与上下文挑选、倍率与实时积分展示、双模型编排、视觉桥接、Codex 单 API 聚合导入、用量统计与每日签到。
+**DSH 模型提供中心** — 零依赖、一站式管理可接入 DSH 的全部模型提供商：开关来源、账号登录、API Key 管理、模型与上下文挑选、倍率与实时积分展示、双模型编排、视觉桥接（3 层 13 引擎）、联网搜索（4 层 77 引擎）、全链路 Token 节省（含前缀缓存盈亏保护与 CoD 档位）、Codex 单 API 聚合导入、用量统计与每日签到。
 
-- **当前版本**：`v1.21.29`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.21.29)）
+- **当前版本**：`v1.22.0`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.22.0)）
 - **依赖**：零 npm 运行依赖（Node.js `>= 20`，仅用内置模块与纯 JS 实现）
-- **覆盖规模**：53 家模型提供商、10 大本地/网页渠道、7 家引擎直连 OAuth 登录
-- **质量验证**：26 套合规测试套件（含 120 类功能与边界审计、50k+ / 500k+ 确定性模糊与穷举测试，累计 725,733 项断言通过；`1.21.29` 推送前移除 OAuth 硬编码后复测 `security.mjs` 22/0）
+- **覆盖规模**：53 家模型提供商、10 大本地/网页渠道、7 家引擎直连 OAuth 登录、**3 层 13 视觉/OCR 引擎**、**4 层 77 联网搜索引擎**
+- **质量验证**：10 套核心回归测试全部通过（`token-saver` 17/0、`web-bridge` 12/0、`vision-bridge` 28/0、`vision-engines` 11/0、`orchestrator` 52/0、`providers-qoder` 17/0、`gateway-route` 10/0、`usage-realtime` 20/0、`security` 22/0、`smoke` 70/0）+ 基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查 **382 大类 / 2,362 小类 / 1,166,594 项通过（0 失败）**
 
 ---
 
@@ -26,11 +26,26 @@
 - **规划期只读护栏**：拦截写入/编辑/替换/删除/发布等修改类工具；Shell 护栏在命令位置校验修改动词（不误拦 `cat README.md` / `type README.md` / `rg "Set-Content"`），同时拦截 `curl | sh`、下载写盘、`find -delete`、`xargs rm`、`-exec rm`、`$(rm ...)` 及 `bash -c` / `cmd /c` 子壳写入。
 - **配置与状态提示**：支持推荐配对、预设管理（上限 20）、输入框左侧/右侧悬浮芯片开关，以及顶部/标题/底部吸底栏实时保存状态提示（`保存中…` / `● 未保存` / `✓ 已保存 HH:MM:SS`）。
 
-### 4. 视觉桥接（Vision Bridge · 可选页签）
+### 4. 视觉桥接（Vision Bridge · 3 层 13 引擎 + 可选页签）
 - **三槽位主备策略**：**主·粗读（快）** + **主·细读（慢）** + **备用秒切（Fallback）**，让纯文本模型也能看图并按复杂度选择识图精度。
+- **3 层 13 个扩展视觉/OCR 引擎**（`core/vision-engines.js`）：本机/免费（`win_ocr`、`tesseract`、`ocr_space`）、自建/局域网（`ollama_vision`、`paddle_ocr`、`custom_openai_vision`，受内网开关守卫）、BYOK 云端（`zhipu_vlm`、`siliconflow_vlm`、`dashscope_vlm`、`openrouter_vlm`、`gemini_vlm`、`baidu_ocr`、`tencent_ocr`，自动复用 `secrets.json` 密钥）。
+- **省流开关**：内置 **OCR 优先混合模式**（`ocrFirstHybrid`，文字/报错截图先走本机 0 Token OCR，图表/颜色/布局提问自动回退 VLM）与 **入站大图缩放压缩**（`compressImages`，保留原始 SHA-256 缓存键）。
 - **故障冷却与零浪费秒切**：上游返回 `11128` / `401` / `403` / `404` 冷却 180 秒，5xx / `429` / 超时冷却 60 秒；冷却期内直接跳过故障主模型，由备用模型立刻接上，支持手动「重置冷却」。
-- **双层缓存与按需追问**：按图片内容 SHA-256 + `detail`（`fast`/`deep`）分别缓存描述以保护多轮 KV Cache；提供 `dmp_inspect_image` 工具供主模型按需追问细节。
+- **双层缓存与按需追问**：按图片内容 SHA-256 + `detail`（`fast`/`deep`）分别缓存描述以保护多轮 KV Cache；提供 `dmp_inspect_image` 工具供主模型按需追问细节；支持对话框底下「识图」胶囊独立显隐开关（`showChip`）。
 - **特征推荐与 SSE 兼容**：内置 3 档特征推荐卡片（两级「供应商 → 模型」选择 + `⇄ 互换粗/细` / `⇄ 互换主/备`）；兼容上游非流式请求返回 `text/event-stream` 响应及中文错误信息提取（如 `displayTips.zh`）。
+
+### 4.1 联网搜索（Web Search · 4 层 77 引擎 + 可选页签）
+- **4 层 77 个搜索引擎**（`core/web-bridge.js`）：开箱默认仅启用精简主力链（`bing`、`duckduckgo`、`exa_mcp`、`github`、`wikipedia` + 已填 BYOK 密钥自动优先），保持低延迟与高命中：
+  - 第 1 层（18 个）：免 Key 网页引擎（Bing / DuckDuckGo HTML+Lite / 搜狗 / 百度 / 360 / Brave Web / Marginalia / Yandex / 神马 / Wiby / Yahoo / Ecosia / 今日头条等）。
+  - 第 2 层（37 个）：官方开放 JSON/Atom API（GitHub / Wikipedia / arXiv / OpenAlex / Crossref / Semantic Scholar / PubMed / DBLP / StackExchange / HN / npm / PyPI / crates.io / Maven / NuGet / RubyGems / pub.dev / Hex / Packagist / Docker Hub / B站等，默认关闭、可经 `platform` 直接定向调用）。
+  - 第 3 层（8 个）：元搜索与 MCP（Exa 公开 MCP、SearXNG、Whoogle、LibreX、4get 及 3 个自定义 MCP 槽位）。
+  - 第 4 层（14 个）：BYOK 商业搜索 API（智谱 / 博查 / Tavily / Brave / Exa / Serper / 秘塔 / 千帆 V2 / LangSearch / Firecrawl / Linkup / You.com / Perplexity / SerpAPI）。
+- **省积分抓取与安全防护**：逐跳 SSRF 校验 + HTML→Markdown + 本地 **BM25 提取式预压缩**（`extractivePrecompress`，零对话前缀缓存反噬）+ `dmp_web_fetch` 批量 `urls[]`（最多 5 页合并为单次低价摘要模型调用）；支持对话框底下「搜索」胶囊独立显隐开关（`showChip`）。
+
+### 4.2 全链路 Token 节省（Token Saver · 可选页签）
+- **6 项省流能力**（`core/token-saver.js`，零第三方依赖，激进请求改写项默认全关）：RTK 风格 CLI/工具日志预压缩（新尾部零缓存代价压缩并字节级重放）、Repo Map 轻量符号索引工具 `dmp_repo_map`、LLMLingua 风格零 LLM BM25 提取压缩、Observation Masking（**分块锚点** / 滑窗）旧输出折叠、静态字节稳定表达/思考模式（`off` / `concise` / `caveman` / `cod` 草稿思考）、本地事实型外部记忆工具 `dmp_fact_memo`。
+- **前缀缓存盈亏保护与低打扰提醒**：内置 `evaluateCacheBreakEven` 守卫（高缓存命中长会话下追溯折叠回本过慢时自动拦截，前缀已重置时顺势搭便车折叠）；提供工具 Schema 分组统计与精简、`MEMORY.md`/规则文件只读审计、可选轻量复杂度路由建议（只提示不自动切模型）、以及带冷却节流的长对话 `/compact` 与前缀变动提醒。
+- **内置成本分析与开启前风险提示**：`Token节省` 页与三大模块页内直观说明「省了字数，反而多花钱」的反噬原理，对关闭缓存保护、滑窗折叠、工具表精简、切换表达模式等 11 类风险操作弹出原生确认框；对话框底下「省流」胶囊独立开关 **`showChip` 默认关闭**。
 
 ### 5. 导入到 Codex（可选开关 · 独立页签）
 - 默认隐藏，可在 **诊断** 页按需打开；开启后在「诊断」前独立展示 **「导入到 Codex」** 页签。
@@ -59,10 +74,10 @@
 
 ### 方式一：从 GitHub Release 安装（推荐）
 
-前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.21.29) 下载 `dsh-model-providers-1.21.29.tgz`，在你的 DSH profile 中执行安装：
+前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.22.0) 下载 `dsh-model-providers-1.22.0.tgz`，在你的 DSH profile 中执行安装：
 
 ```bash
-npm install ./dsh-model-providers-1.21.29.tgz
+npm install ./dsh-model-providers-1.22.0.tgz
 ```
 
 然后在 profile 的 `package.json` → `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`，完全退出并重启 DSH。
@@ -101,12 +116,14 @@ npm install ./dsh-model-providers-1.21.29.tgz
 | 路径 | 说明 |
 |---|---|
 | `index.js` | 宿主端入口：插件挂载、鉴权与路由白名单（`ALLOW`） |
-| `client.js` | 前端设置页与对话框悬浮芯片（Providers / 编排 / 视觉桥接 / Codex / 用量 / 诊断） |
+| `client.js` | 前端设置页与对话框悬浮芯片（Providers / 编排 / 视觉桥接 / 联网搜索 / Token节省 / Codex / 用量 / 诊断） |
 | `channels.js` | 渠道访问：各供应商 API 签名、登录、多账号与签到 |
 | `core/control.js` | 本地控制 API 路由核心 |
 | `core/local-gateway.js` | 内置回环 OpenAI 兼容网关与模型归一化 |
-| `core/orchestrator.js` | 双模型编排状态机与只读规划护栏 |
-| `core/vision-bridge.js` | 三槽位视觉桥接、故障冷却与缓存 |
+| `core/orchestrator.js` | 双模型编排状态机与只读规划护栏（含命令替换拦截与省流开关） |
+| `core/vision-bridge.js` / `core/vision-engines.js` | 三槽位视觉桥接、OCR 优先/压缩与 3 层 13 扩展视觉/OCR 引擎 |
+| `core/web-bridge.js` | 4 层 77 搜索引擎、SSRF 护栏、BM25 预压缩与批量合并摘要 |
+| `core/token-saver.js` | 全链路 Token 节省引擎（RTK / 提取压缩 / 分块折叠 / 缓存盈亏守卫 / CoD / Repo Map / 事实记忆） |
 | `core/codex-sync.js` / `core/responses-adapter.js` | Codex 单 API 聚合导入、`NO_PROXY` 与 Responses ⇄ Chat 适配 |
 | `core/dsh-sync.js` / `core/engine-config.js` / `core/yaml-lite.js` | `cordis.patch.yml` 与 `engine.yaml` 同步与轻量 YAML 读写 |
 | `core/insights.js` / `core/gateway-usage.js` / `core/usage-ledger.js` | 用量统计、积分压力分析与 SQLite 账本读取 |
@@ -120,6 +137,14 @@ npm install ./dsh-model-providers-1.21.29.tgz
 ---
 
 ## 版本更新记录
+
+### 1.22.0
+- **全链路 Token 节省（`Token节省` 页签 + 可选 `省流` 胶囊）**：新增 `core/token-saver.js`，涵盖 RTK 风格日志预压缩、LLMLingua 风格零 LLM 提取压缩、Observation Masking（**分块锚点** / 滑窗）、**前缀缓存盈亏保护**（`evaluateCacheBreakEven`，支持前缀重置时搭便车折叠与新尾部零代价重放）、`concise / caveman / cod` 静态表达/思考模式、`dmp_repo_map`、`dmp_fact_memo`、工具 Schema 分组统计与精简、`MEMORY.md`/规则只读审计、可选复杂度路由建议及带冷却节流的 `/compact` 与前缀变动提醒；界面内置成本分析对比表与 11 类风险操作开启前确认弹窗，`省流` 胶囊（`showChip`）默认关闭。
+- **三大模块内置省流开关与显隐控制**：双模型编排新增 `autoTierRouting` / `compactHandoff` / `dynamicEffort`；视觉桥接新增 `ocrFirstHybrid` / `compressImages`；联网搜索新增 `extractivePrecompress` 与 `fetchPagesBatch`（最多 5 页合并单次摘要）。四个胶囊（编排 / 识图 / 搜索 / 省流）均在各自页面新增独立 `showChip` 显隐开关（编排/识图/搜索默认开，省流默认关）；`CreditChip` 在供应商未返回余额字段时给出清晰提示。
+- **联网搜索扩充至 4 层 77 引擎**：新增 `core/web-bridge.js`（18 免 Key 网页 + 37 官方开放 API + 8 元搜索/MCP + 14 BYOK，默认精简主力链保持低延迟），并修复 `dmp_web_search` schema 含 `minimum`/`maximum` 导致 `@deepseek-ai/dsh-tools` 挂载失败的问题。
+- **视觉桥接扩充 3 层 13 视觉/OCR 引擎**：新增 `core/vision-engines.js`（含 SSRF/WHATWG IPv6 hex 映射防护、环境变量传参、临时文件清理、百度 OAuth 缓存与腾讯云 TC3 签名）。
+- **编排状态指示与安全加固**：对话框「编排」胶囊新增复核/告警琥珀态（2.5s 轮询）；修复 `core/providers/qoder.js` SSE `403`/`10605` 排队限流被误判为 `AUTH` 及首包前误写 `200` 的问题；修复 **`core/orchestrator.js` 规划期只读 Shell 护栏命令替换绕过（CWE-78）**，拒绝单引号外任意 `$(` 与反引号；优化 `classifyPromptComplexity` 多关键字架构题评分；修复 `GET /token-saver/config` 预加载 `memoCount` 与 `GET /token-saver/audit` 读取查询参数 `workspaceDir`。
+- **质量与审查验证**：10 套核心测试全部通过，并完成基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查（382 大类 / 2,362 小类 / 1,166,594 项通过，0 失败）。
 
 ### 1.21.19 – 1.21.29
 - **1.21.29**：修复只读规划护栏误拦 `README.md` / `SKILL.md` 及引号参数（改按命令位置校验动词），并补充拦截 `find -delete`、`xargs rm`、`-exec rm`、`$(rm ...)` 及 `bash -c` / `cmd /c` 子壳写入；发布至 GitHub 时移除 `core/engine-login.js` 中硬编码的 Antigravity OAuth 客户端凭据，改为读取环境变量 `DMP_AG_CLIENT_ID` / `DMP_AG_CLIENT_SECRET`。

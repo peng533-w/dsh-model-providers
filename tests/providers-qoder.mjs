@@ -208,6 +208,76 @@ await test('SSE 403 isQueued/10605 映射为 HTTP 429', async () => {
   })
   assert.equal(last?.status, 429)
   assert.equal(last?.obj?.error?.type, 'rate_limit_error')
+  assert.ok(!String(last?.obj?.error?.message || '').includes('403'), '错误文案不应透出 403，避免宿主误判 AUTH')
+})
+
+await test('流式 SSE 403 isQueued/10605 在 writeHead(200) 前返回 HTTP 429 + Retry-After', async () => {
+  let last = null
+  let headStatus = null
+  const rlHeaders = {}
+  const innerDetail = JSON.stringify({ isQueued: true, modelKey: 'qmodel_latest', retryAfterSeconds: 30, subCode: 'RESOURCE_LIMIT', waitTime: 30 })
+  const innerMsg = JSON.stringify({ code: '10605', message: innerDetail, subCode: 'RESOURCE_LIMIT' })
+  const bodyStr = JSON.stringify({ code: '403', message: innerMsg })
+  const sseBody = 'data: ' + JSON.stringify({ statusCodeValue: 403, body: bodyStr }) + '\n\n'
+  const mockFetch = async () => new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  const res = {
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    setHeader (k, v) { rlHeaders[k] = v },
+    writeHead (st) { headStatus = st; this.headersSent = true },
+    write () { return true },
+    end () { this.writableEnded = true },
+  }
+  await serveQoderChat({
+    payload: { model: 'qmodel_latest', messages: [{ role: 'user', content: 'hi' }], stream: true },
+    entry: {
+      fetchImpl: mockFetch,
+      adapter: { credentials: { pat: 'pat-q', region: 'china', machineId: 'm1', jobToken: 'jt-ok', jobTokenAt: Date.now(), userID: 'u1' } },
+    },
+    res,
+    writeJson: (_r, status, obj) => { last = { status, obj }; res.headersSent = true },
+  })
+  assert.equal(headStatus, null, '首包即排队错误时不应发出 HTTP 200 SSE 头')
+  assert.equal(last?.status, 429)
+  assert.equal(rlHeaders['Retry-After'], '30')
+  assert.equal(last?.obj?.error?.type, 'rate_limit_error')
+  assert.equal(last?.obj?.error?.retry_after_seconds, 30)
+  const msg = String(last?.obj?.error?.message || '')
+  assert.ok(msg.includes('10605') && msg.includes('qmodel_latest') && msg.includes('排队'), `文案应清晰说明排队: ${msg}`)
+  assert.ok(!msg.includes('403'), `文案不应含 403: ${msg}`)
+})
+
+await test('流式 SSE 正常响应在预读首包后完整输出所有分片', async () => {
+  const chunks = []
+  let headStatus = null
+  let ended = ''
+  const e1 = JSON.stringify({ choices: [{ delta: { content: '你好' } }] })
+  const e2 = JSON.stringify({ choices: [{ delta: { content: '世界' }, finish_reason: 'stop' }], usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 } })
+  const sseBody = `data: ${e1}\n\ndata: ${e2}\n\ndata: [DONE]\n\n`
+  const mockFetch = async () => new Response(sseBody, { status: 200, headers: { 'content-type': 'text/event-stream' } })
+  const res = {
+    headersSent: false,
+    writableEnded: false,
+    destroyed: false,
+    setHeader () {},
+    writeHead (st) { headStatus = st; this.headersSent = true },
+    write (s) { chunks.push(String(s)); return true },
+    end (s = '') { ended = String(s); this.writableEnded = true },
+  }
+  await serveQoderChat({
+    payload: { model: 'qmodel_latest', messages: [{ role: 'user', content: 'hi' }], stream: true },
+    entry: {
+      fetchImpl: mockFetch,
+      adapter: { credentials: { pat: 'pat-q', region: 'china', machineId: 'm1', jobToken: 'jt-ok', jobTokenAt: Date.now(), userID: 'u1' } },
+    },
+    res,
+    writeJson: () => { throw new Error('正常流不应调用 writeJson') },
+  })
+  assert.equal(headStatus, 200)
+  const joined = chunks.join('')
+  assert.ok(joined.includes('你好') && joined.includes('世界'), `首包与后续分片应均已输出: ${joined}`)
+  assert.ok(ended.includes('[DONE]'))
 })
 
 // 汇总 ----------------------------------------------------------------------

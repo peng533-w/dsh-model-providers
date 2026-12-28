@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
     const h = React.createElement
 
-    const PLUGIN_VERSION = '1.21.29'
+    const PLUGIN_VERSION = '1.22.0'
     const isPageHidden = () => typeof document !== 'undefined' && document.hidden === true
 
     /* ───────── 跨组件跳转（积分/编排弹窗 → 设置详情页） ───────── */
@@ -241,7 +241,8 @@ window.__ModuleLoader__.load({
 
     /* ───────── 样式表 ───────── */
     const CSS = `
-.dmp-root{--dmp-line:rgba(127,127,127,.22);--dmp-dim:rgba(127,127,127,.78);--dmp-bg:transparent;--dmp-card:rgba(127,127,127,.05);--dmp-card-strong:rgba(127,127,127,.09);--dmp-accent:#3b82f6;--dmp-ok:#16a34a;--dmp-warn:#d97706;--dmp-bad:#dc2626;color:inherit;font-size:13px;line-height:1.5;max-width:100%;min-width:0}
+.dmp-root,.dmp-chip-wrap,.dmp-pop,.dmp-modal-backdrop{--dmp-line:rgba(127,127,127,.22);--dmp-dim:rgba(127,127,127,.78);--dmp-bg:transparent;--dmp-card:rgba(127,127,127,.05);--dmp-card-strong:rgba(127,127,127,.09);--dmp-accent:#2563eb;--dmp-ok:#16a34a;--dmp-warn:#d97706;--dmp-bad:#dc2626}
+.dmp-root{color:inherit;font-size:13px;line-height:1.5;max-width:100%;min-width:0}
 .dmp-root *{box-sizing:border-box}
 .dmp-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
 .dmp-title{font-size:16px;font-weight:600}
@@ -256,12 +257,25 @@ window.__ModuleLoader__.load({
 .dmp-chip-btn{cursor:pointer;font:inherit}
 .dmp-chip-btn:hover{background:var(--dmp-card)}
 .dmp-chip-x{color:var(--dmp-accent);font-weight:600}
-.dmp-chip-sub{border-color:transparent;background:var(--dmp-card);color:var(--dmp-dim);padding:1px 7px;gap:5px}
-.dmp-chip-sub:hover{background:rgba(127,127,127,.14)}
-.dmp-chip-orch-plan{border-color:rgba(59,130,246,.45);background:rgba(59,130,246,.1);color:var(--dmp-accent)}
-.dmp-chip-orch-exec{border-color:rgba(22,163,74,.45);background:rgba(22,163,74,.1);color:var(--dmp-ok)}
+.dmp-chip-sub{border-color:transparent;background:transparent;color:#9ca3af;padding:1px 6px;gap:4px;font-weight:500}
+.dmp-chip-sub:hover{background:rgba(127,127,127,.08)}
+.dmp-chip-orch-plan{border-color:transparent;background:transparent;color:#2563eb}
+.dmp-chip-orch-exec{border-color:transparent;background:transparent;color:#16a34a}
+.dmp-chip-orch-warn{border-color:transparent;background:transparent;color:#d97706}
 .dmp-pop{position:absolute;bottom:26px;right:0;z-index:80;min-width:296px;max-width:360px;background:#fff !important;border:1px solid #e5e7eb;border-radius:12px;box-shadow:0 12px 32px rgba(15,23,42,.18);padding:10px;color:#1f2329 !important;font-size:12px;color-scheme:light;opacity:1 !important}
 .dmp-pop *{color:inherit}
+.dmp-pop .dmp-seg-btn{border-color:#d1d5db;color:#374151;background:#fff}
+.dmp-pop .dmp-seg-btn:hover:not([disabled]){background:#f3f4f6;border-color:#93c5fd}
+.dmp-pop .dmp-seg-btn.on{background:#2563eb;border-color:#2563eb;color:#fff !important;font-weight:600}
+.dmp-pop .dmp-seg-btn.on.exec{background:#16a34a;border-color:#16a34a;color:#fff !important}
+.dmp-pop .dmp-switch{background:#d1d5db;border-color:#cbd5e1}
+.dmp-pop .dmp-switch.on{background:#2563eb;border-color:#2563eb}
+.dmp-pop .dmp-tag.ok{color:#15803d;border-color:rgba(22,163,74,.35);background:rgba(22,163,74,.1)}
+.dmp-pop .dmp-tag.warn{color:#b45309;border-color:rgba(217,119,6,.35);background:rgba(217,119,6,.1)}
+.dmp-pop .dmp-tag.accent{color:#1d4ed8;border-color:rgba(59,130,246,.35);background:rgba(59,130,246,.1)}
+.dmp-pop .dmp-btn{border-color:#d1d5db;color:#1f2329;background:#fff}
+.dmp-pop .dmp-btn:hover:not([disabled]){background:#f3f4f6}
+.dmp-pop .dmp-select{border-color:#d1d5db;color:#1f2329;background:#fff}
 .dmp-creditcard{background:#fff !important;color:#1f2329 !important}
 .dmp-pop .dmp-credit-row,.dmp-pop .dmp-credit-foot{border-color:#eef0f3}
 .dmp-pop .dmp-credit-row:hover{background:#f6f8fa}
@@ -431,7 +445,7 @@ window.__ModuleLoader__.load({
 .dmp-sticky-save{position:sticky;bottom:0;z-index:25;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 12px;margin-top:10px;border:1px solid var(--dmp-line);border-radius:10px;background:var(--dsw-alias-bg-elevated,#fff);box-shadow:0 -4px 16px rgba(15,23,42,.08)}
 .dmp-sticky-save.dirty{border-color:rgba(217,119,6,.55);box-shadow:0 -4px 18px rgba(217,119,6,.16)}
 .dmp-chip-dot{width:6px;height:6px;border-radius:50%;flex:none;background:currentColor;opacity:.65}
-.dmp-chip-orch-plan .dmp-chip-dot,.dmp-chip-orch-exec .dmp-chip-dot{opacity:1}
+.dmp-chip-orch-plan .dmp-chip-dot,.dmp-chip-orch-exec .dmp-chip-dot,.dmp-chip-orch-warn .dmp-chip-dot{opacity:1}
 .dmp-orch-pipe{display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:stretch;margin:6px 0}
 .dmp-orch-pipe-box{border:1px solid #e5e7eb;border-radius:8px;padding:6px 8px;background:#f8fafc;min-width:0;display:flex;flex-direction:column;gap:2px}
 .dmp-orch-pipe-box.plan.now{border-color:#3b82f6;background:rgba(59,130,246,.08)}
@@ -930,6 +944,111 @@ window.__ModuleLoader__.load({
             disabled: busy,
             onClick: onConfirm,
           }, busy ? L('处理中…', 'Working…') : (confirmText || L('确认', 'Confirm')))))
+    }
+
+    function getTokenRiskWarning (kind) {
+      const map = {
+        cache_guard_off: {
+          danger: true,
+          title: L('警告：关闭前缀缓存盈亏保护可能反而多花钱', 'Warning: disabling cache guard can spike costs'),
+          message: L(
+            '关闭保护后，系统会不计代价地追溯改写旧消息。在 95% 高缓存命中的长对话里（假设输入 $1/1M、缓存读 $0.10/1M、上下文 100K）：不改写只需约 $0.0118；为省 30% 字数打穿前缀缓存，本轮直接飙升至约 $0.0700（贵近 6 倍！）。确定关闭吗？',
+            'Without this guard, retroactive history rewrites can break KV prefix caching and spike costs 4x–6x on long cached sessions (e.g. $0.0118 vs $0.0700 at 95% hit rate). Disable anyway?',
+          ),
+          confirmText: L('确认关闭保护', 'Disable guard'),
+        },
+        obs_mask_on: {
+          danger: false,
+          title: L('开启 Observation Masking（折叠旧工具输出）前提示', 'Before enabling Observation Masking'),
+          message: L(
+            '折叠旧输出可显著缩短超长上下文，但一旦追溯修改已经进入缓存的历史消息，会导致本轮前缀缓存失效。建议保持「分块锚点」+「前缀缓存盈亏保护」同时开启，并知悉极少数情况下模型可能需要重新定向读取被折叠的旧文件或日志。',
+            'Folding old outputs shrinks long contexts, but retroactive edits break KV cache for the tail. Keep Block Anchoring + Cache Guard enabled. Rarely, the model may re-read folded outputs.',
+          ),
+          confirmText: L('了解并开启', 'Enable anyway'),
+        },
+        obs_sliding: {
+          danger: true,
+          title: L('警告：「滑窗」模式容易每轮打穿前缀缓存', 'Warning: Sliding mode thrashes prefix cache'),
+          message: L(
+            '「滑窗」会在每轮对话后不断把更早一条消息改写为折叠摘要，使高缓存命中会话的前缀每轮都在变化。强烈建议使用默认的「分块锚点」模式（攒满一批才折一次）。仍要切到滑窗吗？',
+            'Sliding mode rewrites older messages nearly every turn, invalidating cached prefixes repeatedly. Block Anchoring is strongly recommended. Switch to Sliding anyway?',
+          ),
+          confirmText: L('切到滑窗', 'Use Sliding'),
+        },
+        cli_compress_on: {
+          danger: false,
+          title: L('开启 RTK 风格日志预压缩前提示', 'Before enabling RTK log compression'),
+          message: L(
+            '首次到达的新工具日志会零缓存代价压缩一次，并在后续轮次逐字重放（不会反复破缓存）。但对于非标准格式的异常输出，极少数冷门上下文行可能被省略，若发现排查缺信息请临时关闭或定向重读。',
+            'Fresh tool logs compress once with zero cache break and replay verbatim. Rarely, unusual lines in non-standard logs may be trimmed.',
+          ),
+          confirmText: L('了解并开启', 'Enable'),
+        },
+        extractive_on: {
+          danger: false,
+          title: L('开启 LLMLingua 式提取压缩前提示', 'Before enabling extractive compression'),
+          message: L(
+            '零 LLM 提取压缩适合长篇文档、网页正文与冗余文本；用于代码或精细调试输出时，可能丢掉没有报错关键字但仍重要的关联行，导致模型额外多跑 1–2 轮重读（反而更费 Token）。新尾部首次到达压缩，旧历史仍受缓存盈亏保护。',
+            'Extractive compression excels on prose/docs, but on code/debugging it may omit subtle non-error lines and cause extra re-read turns. Fresh tail only unless prefix resets.',
+          ),
+          confirmText: L('了解并开启', 'Enable'),
+        },
+        tool_prune_on: {
+          danger: true,
+          title: L('高风险：修改/过滤工具表会打穿整段 KV 缓存', 'Caution: modifying tool schemas resets full KV cache'),
+          message: L(
+            '工具定义（payload.tools）位于提示词最前方！如果在长对话中途开启或调整「压缩冗长描述 / 按前缀过滤 MCP」，会导致后面整段系统提示与全部历史缓存一次性全部失效。正确用法：只在「开新会话前」调整并保持固定；过滤 MCP 时确认当前任务不会用到对应工具。',
+            'Tool definitions sit at the very front of the prompt. Changing them mid-session invalidates the ENTIRE KV cache. Only adjust before starting a new session.',
+          ),
+          confirmText: L('了解并应用', 'Apply'),
+        },
+        concise_style_on: {
+          danger: false,
+          title: L('切换表达/思考模式前提示（改系统提示前缀）', 'Before changing output/thinking style'),
+          message: L(
+            '修改表达模式会改动系统提示词前缀，在已有长对话中途切换会产生一次前缀缓存失效。建议在「新开会话前」固定下来。此外 Caveman 极简与 CoD 草稿思考会刻意压短解释，涉及复杂方案评审或教学时建议切回关闭或精简模式。',
+            'Switching style alters the system prompt prefix (1-time cache reset if done mid-session). Best chosen before a new session; Caveman/CoD may be too terse for teaching or deep design reviews.',
+          ),
+          confirmText: L('了解并切换', 'Switch'),
+        },
+        mount_tool_on: {
+          danger: false,
+          title: L('挂载/卸载扩展工具前提示', 'Before toggling extra host tools'),
+          message: L(
+            '启用或停用 dmp_repo_map / dmp_fact_memo 会改变工具列表前缀（若在已有长对话中途操作会引发一次缓存重建），并增加少量每轮固定工具 Schema 占用（约 150–250 Token/轮）。建议新开会话前定好。',
+            'Adding/removing tools changes the tool prefix once if done mid-session and adds a small per-turn schema cost (~150–250 tok/turn).',
+          ),
+          confirmText: L('了解并切换', 'Continue'),
+        },
+        orch_auto_tier: {
+          danger: false,
+          title: L('开启双模型自动分级路由前提示', 'Before enabling auto tier routing'),
+          message: L(
+            '双模型编排在规划/执行模型之间切换时，两个模型各自维护独立 KV 缓存，不能互通复用。简单问答开启编排反而可能多一次规划开销；该模式最适合「多步改代码、读文件较多」的复杂任务。',
+            'Switching between Plan and Exec models does not share KV cache across models. Best for multi-step coding tasks rather than short Q&A.',
+          ),
+          confirmText: L('了解并开启', 'Enable'),
+        },
+        orch_dynamic_effort: {
+          danger: false,
+          title: L('开启短计划自动降执行思考强度前提示', 'Before enabling dynamic exec effort'),
+          message: L(
+            '短计划并不总是简单任务（例如只写了两行但涉及竞态或复杂类型）。如果执行阶段思考档位降得过低导致改错重试，多出的重试轮数可能抵消省下的 Token。建议先用 low/medium 观察实际通过率。',
+            'Short plans can still hide tricky bugs. Over-lowering execution effort may trigger retries that erase token savings.',
+          ),
+          confirmText: L('了解并开启', 'Enable'),
+        },
+        vision_ocr_hybrid: {
+          danger: false,
+          title: L('开启 OCR 优先混合模式前提示', 'Before enabling OCR-first hybrid'),
+          message: L(
+            '纯文字/报错截图走本机 OCR 可做到 0 Token；但遇到界面布局、颜色状态、图表趋势时 OCR 无法理解（提问含图表/颜色等关键词时会自动回退 VLM）。若发现模型反复追问图片细节导致多轮重试，请切回常规 VLM 模式。',
+            'Local OCR saves 100% tokens on text/error screenshots, but misses layout/charts/colors (auto-falls back when prompted). Disable if it causes follow-up retries.',
+          ),
+          confirmText: L('了解并开启', 'Enable'),
+        },
+      }
+      return map[kind] || null
     }
 
     function openSafeUrl (url) {
@@ -4357,6 +4476,18 @@ window.__ModuleLoader__.load({
       } catch { /* ignore */ }
     }
 
+    function notifyWebChanged (enabled) {
+      try {
+        window.dispatchEvent(new CustomEvent('dmp:web-changed', { detail: { enabled: !!enabled } }))
+      } catch { /* ignore */ }
+    }
+
+    function notifyTokenSaverChanged (enabled) {
+      try {
+        window.dispatchEvent(new CustomEvent('dmp:token-saver-changed', { detail: { enabled: !!enabled } }))
+      } catch { /* ignore */ }
+    }
+
     function fmtClock (ts) {
       if (!ts) return ''
       try {
@@ -4585,6 +4716,7 @@ window.__ModuleLoader__.load({
       const [savedAt, setSavedAt] = useState(null)
       const [msg, setMsg] = useState('')
       const [err, setErr] = useState('')
+      const [riskConfirm, setRiskConfirm] = useState(null)
       const pickerRefs = useRef({ planner: null, executor: null })
 
       const applyLoaded = useCallback((cfgRes, preferredId) => {
@@ -4989,21 +5121,25 @@ window.__ModuleLoader__.load({
               h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
                 h(Switch, { on: cfg.defaultSessionActive === true, onClick: () => void updateTopSwitch({ defaultSessionActive: !cfg.defaultSessionActive }) }),
                 h('span', null, L('新会话默认开启', 'Enable by default for new chats')))),
-            h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
-              h('span', { className: 'dmp-sub' }, L('对话框开关位置：', 'Composer toggle position:')),
-              h('div', { className: 'dmp-seg-group' },
-                h('button', {
-                  type: 'button',
-                  className: 'dmp-seg-btn' + (chipPos === 'right' ? ' on' : ''),
-                  disabled: busy,
-                  onClick: () => { if (chipPos !== 'right') void updateTopSwitch({ chipPosition: 'right' }) },
-                }, L('输入框右侧', 'Right side')),
-                h('button', {
-                  type: 'button',
-                  className: 'dmp-seg-btn' + (chipPos === 'left' ? ' on' : ''),
-                  disabled: busy,
-                  onClick: () => { if (chipPos !== 'left') void updateTopSwitch({ chipPosition: 'left' }) },
-                }, L('输入框左侧', 'Left side')))),
+            h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap', alignItems: 'center' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.showChip !== false, onClick: () => void updateTopSwitch({ showChip: cfg.showChip === false }) }),
+                h('span', null, L('对话框底下显示「编排」', 'Show composer toggle'))),
+              h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+                h('span', { className: 'dmp-sub' }, L('对话框开关位置：', 'Composer toggle position:')),
+                h('div', { className: 'dmp-seg-group' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dmp-seg-btn' + (chipPos === 'right' ? ' on' : ''),
+                    disabled: busy,
+                    onClick: () => { if (chipPos !== 'right') void updateTopSwitch({ chipPosition: 'right' }) },
+                  }, L('输入框右侧', 'Right side')),
+                  h('button', {
+                    type: 'button',
+                    className: 'dmp-seg-btn' + (chipPos === 'left' ? ' on' : ''),
+                    disabled: busy,
+                    onClick: () => { if (chipPos !== 'left') void updateTopSwitch({ chipPosition: 'left' }) },
+                  }, L('输入框左侧', 'Left side'))))),
             h('div', { className: 'dmp-note', style: { margin: 0 } },
               L('自适应两阶段协作：纯问答直接回复；小改动快速交接；复杂任务由强推理规划模型只读调研并产出方案，再交由低倍率执行模型写代码与验证，遇到连续失败或方案偏差时自动交回规划模型复核。',
                 'Adaptive two-phase loop: pure Q&A answered directly, small follow-ups hand off concisely, complex tasks are planned read-only and executed by the faster/lower-rate model.')),
@@ -5108,9 +5244,46 @@ window.__ModuleLoader__.load({
                   value: draft.maxReplans ?? 3,
                   onChange: (e) => patchDraft({ maxReplans: Number(e.target.value) }),
                 }))),
+            h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap', alignItems: 'center' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, {
+                  on: draft.autoTierRouting === true,
+                  onClick: () => {
+                    if (draft.autoTierRouting === true) patchDraft({ autoTierRouting: false })
+                    else {
+                      const w = getTokenRiskWarning('orch_auto_tier')
+                      setRiskConfirm({ ...w, onConfirm: () => { patchDraft({ autoTierRouting: true }); setRiskConfirm(null) } })
+                    }
+                  },
+                }),
+                h('span', null, L('自动分级路由（简单改动少读直交）', 'Auto tier routing'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, { on: draft.compactHandoff !== false, onClick: () => patchDraft({ compactHandoff: draft.compactHandoff === false }) }),
+                h('span', null, L('精简交接上下文（防重复读文件）', 'Compact handoff'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, {
+                  on: draft.dynamicEffort === true,
+                  onClick: () => {
+                    if (draft.dynamicEffort === true) patchDraft({ dynamicEffort: false })
+                    else {
+                      const w = getTokenRiskWarning('orch_dynamic_effort')
+                      setRiskConfirm({ ...w, onConfirm: () => { patchDraft({ dynamicEffort: true }); setRiskConfirm(null) } })
+                    }
+                  },
+                }),
+                h('span', null, L('短计划自动降执行思考强度', 'Dynamic exec effort'))),
+              draft.dynamicEffort === true ? h('select', {
+                className: 'dmp-select',
+                style: { width: 'auto', minWidth: 90 },
+                value: draft.simpleExecEffort || 'low',
+                onChange: (e) => patchDraft({ simpleExecEffort: e.target.value }),
+              },
+                h('option', { value: 'low' }, L('低 (low)', 'low')),
+                h('option', { value: 'medium' }, L('中 (medium)', 'medium')),
+                h('option', { value: 'off' }, L('关闭思考', 'off'))) : null),
             h('div', { className: 'dmp-note', style: { margin: 0 } },
-              L('提示：默认每 25 步触发一次阶段复核，避免过频切换导致 KV 缓存频繁失效；填 0 可关闭定期复核。',
-                'Tip: default 25 steps balances oversight and KV-cache reuse; set 0 to disable scheduled checks.')),
+              L('成本提示：默认每 25 步触发一次阶段复核，避免过频切换打穿 KV 缓存；「规划/执行」分属不同模型时缓存不互通，因此双模型编排最适合多步改代码（单轮小问答直连更省）。「精简交接」无额外缓存代价。',
+                'Cost tip: default 25 steps balances oversight and KV-cache reuse; Plan/Exec models do not share KV cache, so orchestrator pays off on multi-step coding tasks.')),
             err ? h('div', { className: 'dmp-alert err' }, err) : null,
             msg ? h('div', { className: 'dmp-alert ok' }, msg) : null)),
         h('div', { className: 'dmp-sticky-save' + (dirty ? ' dirty' : '') },
@@ -5118,7 +5291,15 @@ window.__ModuleLoader__.load({
           renderSaveTag({ dirty, busy, savedAt }),
           h('span', { className: 'dmp-sub' }, dirty
             ? L('修改尚未保存，点击「保存配置」生效', 'Unsaved changes — click Save config to apply')
-            : L('当前配置已保存生效', 'All changes saved'))))
+            : L('当前配置已保存生效', 'All changes saved'))),
+        riskConfirm ? h(ConfirmModal, {
+          title: riskConfirm.title,
+          message: riskConfirm.message,
+          confirmText: riskConfirm.confirmText,
+          danger: riskConfirm.danger,
+          onConfirm: riskConfirm.onConfirm,
+          onCancel: () => setRiskConfirm(null),
+        }) : null)
     }
 
     /* ───────── 视觉桥接（Vision Bridge · 可选双层） ───────── */
@@ -5352,11 +5533,15 @@ window.__ModuleLoader__.load({
       const [onlyMultimodal, setOnlyMultimodal] = useState({ fast: true, deep: true, fallback: true })
       const [busy, setBusy] = useState(false)
       const [testingSlot, setTestingSlot] = useState('')
+      const [engDraft, setEngDraft] = useState(null)
+      const [engTesting, setEngTesting] = useState('')
+      const [engTestOut, setEngTestOut] = useState(null)
       const [dirty, setDirty] = useState(false)
       const [savedAt, setSavedAt] = useState(null)
       const [err, setErr] = useState('')
       const [msg, setMsg] = useState('')
       const [testOut, setTestOut] = useState(null)
+      const [riskConfirm, setRiskConfirm] = useState(null)
       const pickerRefs = useRef({ fast: null, deep: null, fallback: null })
 
       const syncProvidersFromPreset = (hit, curList) => {
@@ -5404,6 +5589,21 @@ window.__ModuleLoader__.load({
           primaryFastModel: hit.primaryFastModel || hit.primaryModel || '',
           primaryDeepModel: hit.primaryDeepModel || '',
           autoDeepOnComplex: hit.autoDeepOnComplex !== false,
+        })
+        const initEngSettings = {}
+        for (const e of (Array.isArray(stRes?.engines) ? stRes.engines : [])) {
+          initEngSettings[e.id] = { url: e.url || '', model: e.model || '', apiKey: '', secretKey: '', clearKey: false, clearSecret: false }
+        }
+        setEngDraft({
+          engineRoutingMode: c.engineRoutingMode || 'gateway-first',
+          allowPrivateEndpoints: c.allowPrivateEndpoints === true,
+          ocrFirstHybrid: c.ocrFirstHybrid === true,
+          ocrMinChars: c.ocrMinChars ?? 24,
+          compressImages: c.compressImages === true,
+          maxImageDim: c.maxImageDim ?? 1600,
+          enabledEngines: Array.isArray(c.enabledEngines) ? c.enabledEngines.slice() : [],
+          engineOrder: Array.isArray(c.engineOrder) ? c.engineOrder.slice() : (Array.isArray(stRes?.engines) ? stRes.engines.map((e) => e.id) : []),
+          engineSettings: initEngSettings,
         })
         syncProvidersFromPreset(hit, Array.isArray(list) ? list : models)
         setDirty(false)
@@ -5476,17 +5676,117 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const patchEngDraft = (patch) => {
+        setEngDraft((prev) => ({ ...(prev || {}), ...patch }))
+        setDirty(true)
+        setMsg('')
+      }
+
+      const patchEngSetting = (id, patch) => {
+        setEngDraft((prev) => {
+          const cur = prev?.engineSettings || {}
+          return {
+            ...(prev || {}),
+            engineSettings: {
+              ...cur,
+              [id]: { ...(cur[id] || {}), ...patch },
+            },
+          }
+        })
+        setDirty(true)
+        setMsg('')
+      }
+
+      const toggleVisionEngine = (id) => {
+        setEngDraft((prev) => {
+          const cur = new Set(prev?.enabledEngines || [])
+          if (cur.has(id)) cur.delete(id)
+          else cur.add(id)
+          return { ...(prev || {}), enabledEngines: Array.from(cur) }
+        })
+        setDirty(true)
+        setMsg('')
+      }
+
+      const moveVisionEngine = (id, delta) => {
+        setEngDraft((prev) => {
+          const order = Array.isArray(prev?.engineOrder) ? prev.engineOrder.slice() : []
+          const idx = order.indexOf(id)
+          const nextIdx = idx + delta
+          if (idx < 0 || nextIdx < 0 || nextIdx >= order.length) return prev
+          const tmp = order[idx]
+          order[idx] = order[nextIdx]
+          order[nextIdx] = tmp
+          return { ...(prev || {}), engineOrder: order }
+        })
+        setDirty(true)
+        setMsg('')
+      }
+
+      const buildEngineSavePayload = () => {
+        if (!engDraft) return null
+        const settingsOut = {}
+        for (const [id, s] of Object.entries(engDraft.engineSettings || {})) {
+          if (!s || typeof s !== 'object') continue
+          const entry = { url: String(s.url || '').trim(), model: String(s.model || '').trim() }
+          if (s.clearKey) entry.clearKey = true
+          else if (String(s.apiKey || '').trim()) entry.apiKey = String(s.apiKey).trim()
+          if (s.clearSecret) entry.clearSecret = true
+          else if (String(s.secretKey || '').trim()) entry.secretKey = String(s.secretKey).trim()
+          settingsOut[id] = entry
+        }
+        return {
+          engineRoutingMode: engDraft.engineRoutingMode || 'gateway-first',
+          allowPrivateEndpoints: engDraft.allowPrivateEndpoints === true,
+          ocrFirstHybrid: engDraft.ocrFirstHybrid === true,
+          ocrMinChars: Number(engDraft.ocrMinChars) || 24,
+          compressImages: engDraft.compressImages === true,
+          maxImageDim: Number(engDraft.maxImageDim) || 1600,
+          enabledEngines: Array.isArray(engDraft.enabledEngines) ? engDraft.enabledEngines : [],
+          engineOrder: Array.isArray(engDraft.engineOrder) ? engDraft.engineOrder : [],
+          engineSettings: settingsOut,
+        }
+      }
+
+      const runVisionEngineTest = async (id) => {
+        setEngTesting(id); setEngTestOut(null); setErr('')
+        try {
+          if (dirty) {
+            const engPayload = buildEngineSavePayload()
+            if (engPayload) {
+              const saved = await api('POST', '/vision-bridge/config', engPayload)
+              setStatus(saved)
+              setCfg(saved?.config || cfg)
+            }
+          }
+          const res = await api('POST', '/vision-bridge/test-engine', { engine: id, detail: 'fast' })
+          setEngTestOut(res)
+          if (res?.ok) {
+            const st = await api('GET', '/vision-bridge/config').catch(() => null)
+            if (st) { setStatus(st); setCfg(st?.config || cfg) }
+          }
+        } catch (e) {
+          setEngTestOut({ ok: false, engine: id, ms: 0, error: e?.message || L('测试失败', 'Test failed') })
+        } finally {
+          setEngTesting('')
+        }
+      }
+
       const savePreset = async () => {
         if (!draft) return
         setBusy(true); setErr(''); setMsg('')
         try {
-          const res = await api('POST', '/vision-bridge/preset', { ...draft, setActive: true })
-          applyLoaded(res, models, res?.preset?.id || draft.id)
+          await api('POST', '/vision-bridge/preset', { ...draft, setActive: true })
+          const engPayload = buildEngineSavePayload()
+          const res = engPayload
+            ? await api('POST', '/vision-bridge/config', engPayload)
+            : await api('GET', '/vision-bridge/config')
+          applyLoaded(res, models, draft.id)
           notifyVisionChanged(res?.config?.enabled === true)
           setSavedAt(Date.now())
-          setMsg(L('已保存当前视觉桥接预设。', 'Vision preset saved.'))
+          setMsg(L('已保存视觉识别配置与分层引擎。', 'Vision bridge & engines saved.'))
         } catch (e) {
-          setErr(e?.message || L('保存视觉预设失败', 'Failed to save vision preset'))
+          setErr(e?.message || L('保存视觉配置失败', 'Failed to save vision config'))
         } finally {
           setBusy(false)
         }
@@ -5847,21 +6147,25 @@ window.__ModuleLoader__.load({
               h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
                 h(Switch, { on: cfg.exposeImageToDsh !== false, onClick: () => void updateTopSwitch({ exposeImageToDsh: cfg.exposeImageToDsh === false }) }),
                 h('span', null, L('向 DSH 放行纯文本模型发图入口', 'Expose image input in DSH')))),
-            h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
-              h('span', { className: 'dmp-sub' }, L('对话框开关位置：', 'Composer toggle position:')),
-              h('div', { className: 'dmp-seg-group' },
-                h('button', {
-                  type: 'button',
-                  className: 'dmp-seg-btn' + (chipPos === 'right' ? ' on' : ''),
-                  disabled: busy,
-                  onClick: () => { if (chipPos !== 'right') void updateTopSwitch({ chipPosition: 'right' }) },
-                }, L('输入框右侧', 'Right side')),
-                h('button', {
-                  type: 'button',
-                  className: 'dmp-seg-btn' + (chipPos === 'left' ? ' on' : ''),
-                  disabled: busy,
-                  onClick: () => { if (chipPos !== 'left') void updateTopSwitch({ chipPosition: 'left' }) },
-                }, L('输入框左侧', 'Left side')))),
+            h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap', alignItems: 'center' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.showChip !== false, onClick: () => void updateTopSwitch({ showChip: cfg.showChip === false }) }),
+                h('span', null, L('对话框底下显示「识图」', 'Show composer toggle'))),
+              h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+                h('span', { className: 'dmp-sub' }, L('对话框开关位置：', 'Composer toggle position:')),
+                h('div', { className: 'dmp-seg-group' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dmp-seg-btn' + (chipPos === 'right' ? ' on' : ''),
+                    disabled: busy,
+                    onClick: () => { if (chipPos !== 'right') void updateTopSwitch({ chipPosition: 'right' }) },
+                  }, L('输入框右侧', 'Right side')),
+                  h('button', {
+                    type: 'button',
+                    className: 'dmp-seg-btn' + (chipPos === 'left' ? ' on' : ''),
+                    disabled: busy,
+                    onClick: () => { if (chipPos !== 'left') void updateTopSwitch({ chipPosition: 'left' }) },
+                  }, L('输入框左侧', 'Left side'))))),
             h('div', { className: 'dmp-note', style: { margin: 0 } },
               L('主用拆为「粗读（快）」与「细读（慢）」：平时发图优先用粗读快速扫出要点；遇复杂 OCR/代码追问（或 dmp_inspect_image 默认）切到细读精提取；一旦主用报错、限流或超时，备用模型立刻接上并进入短时冷却避免重复浪费。',
                 'Primary splits into Coarse (fast overview) and Fine (slow precise OCR). If a primary model fails or times out, Fallback takes over immediately and cools down the failing model.')),
@@ -5939,12 +6243,158 @@ window.__ModuleLoader__.load({
               testOut.ok
                 ? L(`${testSlotLabel}测试通过（${testOut.model} · ${testOut.ms}ms）：${String(testOut.answer || '').slice(0, 160)}`, `${testSlotLabel} OK (${testOut.model} · ${testOut.ms}ms): ${String(testOut.answer || '').slice(0, 160)}`)
                 : L(`${testSlotLabel}测试失败（${testOut.model}${testOut.ms ? ` · ${testOut.ms}ms` : ''}）：${testOut.error || '未知错误'}`, `${testSlotLabel} failed (${testOut.model}): ${testOut.error || 'unknown error'}`)) : null)),
+        (() => {
+          const rawEngines = Array.isArray(status?.engines) ? status.engines : []
+          if (!rawEngines.length || !engDraft) return null
+          const byId = Object.fromEntries(rawEngines.map((e) => [e.id, e]))
+          const ordered = (Array.isArray(engDraft.engineOrder) && engDraft.engineOrder.length
+            ? engDraft.engineOrder
+            : rawEngines.map((e) => e.id)).map((id) => byId[id]).filter(Boolean)
+          const enabledSet = new Set(engDraft.enabledEngines || [])
+          const groups = [
+            { key: 'local-free', title: L('第 1 层 · 本机 / 免 Key OCR', 'Layer 1 · Local / Keyless OCR') },
+            { key: 'self-hosted', title: L('第 2 层 · 自建 / 通用视觉与 OCR 接口', 'Layer 2 · Self-hosted / Generic') },
+            { key: 'api-key', title: L('第 3 层 · 独立 API Key 视觉 / OCR 提供商', 'Layer 3 · API Key Providers') },
+          ]
+          const renderEngRow = (e) => {
+            const idx = ordered.findIndex((x) => x.id === e.id)
+            const s = engDraft.engineSettings?.[e.id] || {}
+            const isOn = enabledSet.has(e.id)
+            const tag = e.cooldownRemainingSec > 0
+              ? { cls: 'warn', text: L(`冷却 ${e.cooldownRemainingSec}s`, `Cooldown ${e.cooldownRemainingSec}s`) }
+              : (e.reusedFrom && !e.hasOwnKey
+                ? { cls: 'accent', text: L(`复用 ${e.reusedFrom}`, `Reused ${e.reusedFrom}`) }
+                : (e.ready ? { cls: 'ok', text: L('已就绪', 'Ready') } : { cls: '', text: e.reason || L('未配置', 'Unconfigured') }))
+            return h('div', {
+              key: e.id,
+              style: { border: '1px solid var(--dmp-line)', borderRadius: 9, padding: '8px 10px', display: 'grid', gap: 6, background: 'var(--dmp-card)' },
+            },
+              h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+                h(Switch, { on: isOn, onClick: () => toggleVisionEngine(e.id) }),
+                h('strong', { style: { fontSize: 12.5 } }, e.label),
+                h('span', { className: 'dmp-tag ' + (e.kind === 'ocr' ? 'accent' : 'ok') }, e.kind === 'ocr' ? 'OCR' : 'VLM'),
+                h('span', { className: 'dmp-tag ' + tag.cls }, tag.text),
+                h('span', { className: 'dmp-sub', style: { fontSize: 11 } }, e.hint),
+                h('span', { className: 'dmp-grow' }),
+                h('button', { type: 'button', className: 'dmp-btn sm', disabled: idx <= 0, onClick: () => moveVisionEngine(e.id, -1), title: L('上移优先级', 'Move up') }, '↑'),
+                h('button', { type: 'button', className: 'dmp-btn sm', disabled: idx < 0 || idx >= ordered.length - 1, onClick: () => moveVisionEngine(e.id, 1), title: L('下移优先级', 'Move down') }, '↓'),
+                h('button', {
+                  type: 'button',
+                  className: 'dmp-btn sm',
+                  disabled: Boolean(engTesting) || (!e.ready && !s.apiKey && !s.url),
+                  onClick: () => void runVisionEngineTest(e.id),
+                }, engTesting === e.id ? L('测试中…', 'Testing…') : L('测试', 'Test'))),
+              (e.needsUrl || e.needsModel || e.needsKey || e.optionalKey || e.needsSecret) ? h('div', {
+                style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 6 },
+              },
+                e.needsUrl ? h('input', {
+                  className: 'dmp-input',
+                  value: s.url ?? '',
+                  placeholder: e.urlPlaceholder || e.defaultUrl || 'https://...',
+                  onChange: (ev) => patchEngSetting(e.id, { url: ev.target.value }),
+                }) : null,
+                (e.needsModel || e.id === 'win_ocr' || e.id === 'tesseract' || e.id === 'ocr_space' || e.id === 'tencent_ocr') ? h('input', {
+                  className: 'dmp-input',
+                  value: s.model ?? '',
+                  placeholder: e.modelPlaceholder || (e.defaultModel ? L(`默认：${e.defaultModel}`, `Default: ${e.defaultModel}`) : L('模型名', 'Model ID')),
+                  onChange: (ev) => patchEngSetting(e.id, { model: ev.target.value }),
+                }) : null,
+                (e.needsKey || e.optionalKey) ? h('div', { className: 'dmp-inline', style: { gap: 4 } },
+                  h('input', {
+                    type: 'password',
+                    className: 'dmp-input',
+                    style: { flex: 1, minWidth: 0 },
+                    value: s.apiKey ?? '',
+                    placeholder: s.clearKey
+                      ? L('将清除已存 Key（可填新值）', 'Key will be cleared')
+                      : (e.hasOwnKey ? L('已保存 Key（留空保持）', 'Saved (blank keeps)') : (e.reusedFrom ? L(`自动复用 ${e.reusedFrom} Key`, `Reusing ${e.reusedFrom}`) : (e.keyPlaceholder || 'API Key'))),
+                    onChange: (ev) => patchEngSetting(e.id, { apiKey: ev.target.value, clearKey: false }),
+                  }),
+                  e.hasOwnKey && !s.clearKey ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => patchEngSetting(e.id, { apiKey: '', clearKey: true }) }, L('清', 'Clr')) : null) : null,
+                e.needsSecret ? h('div', { className: 'dmp-inline', style: { gap: 4 } },
+                  h('input', {
+                    type: 'password',
+                    className: 'dmp-input',
+                    style: { flex: 1, minWidth: 0 },
+                    value: s.secretKey ?? '',
+                    placeholder: s.clearSecret
+                      ? L('将清除已存 Secret', 'Secret will be cleared')
+                      : (e.hasSecret ? L('已保存 Secret（留空保持）', 'Saved (blank keeps)') : (e.secretPlaceholder || 'Secret Key')),
+                    onChange: (ev) => patchEngSetting(e.id, { secretKey: ev.target.value, clearSecret: false }),
+                  }),
+                  e.hasSecret && !s.clearSecret ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => patchEngSetting(e.id, { secretKey: '', clearSecret: true }) }, L('清', 'Clr')) : null) : null) : null)
+          }
+          return h('section', { className: 'dmp-section' },
+            h('div', { className: 'dmp-section-title' },
+              h('span', null, L('分层识图引擎与提供商（第 1 / 2 / 3 层）', 'Layered Vision & OCR Engines (L1 / L2 / L3)')),
+              h('span', { className: 'dmp-grow' }),
+              h('span', { className: 'dmp-tag ' + (enabledSet.size ? 'ok' : '') }, L(`已开 ${enabledSet.size} / ${ordered.length}`, `${enabledSet.size}/${ordered.length} on`))),
+            h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+              h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                h('div', { className: 'dmp-seg-group' },
+                  [
+                    ['gateway-first', L('主备网关优先（失败转引擎）', 'Gateway → Engines')],
+                    ['engines-first', L('分层引擎优先', 'Engines → Gateway')],
+                    ['engines-only', L('仅分层引擎', 'Engines only')],
+                  ].map(([k, lbl]) => h('button', {
+                    key: k,
+                    type: 'button',
+                    className: 'dmp-seg-btn' + ((engDraft.engineRoutingMode || 'gateway-first') === k ? ' on' : ''),
+                    onClick: () => patchEngDraft({ engineRoutingMode: k }),
+                  }, lbl))),
+                h('span', { className: 'dmp-grow' }),
+                h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                  h(Switch, { on: engDraft.allowPrivateEndpoints === true, onClick: () => patchEngDraft({ allowPrivateEndpoints: !(engDraft.allowPrivateEndpoints === true) }) }),
+                  h('span', null, L('允许第 2 层自建服务使用本机/内网地址', 'Allow local/LAN for L2')))),
+              groups.map((g) => {
+                const items = ordered.filter((e) => e.layer === g.key)
+                if (!items.length) return null
+                return h('div', { key: g.key, style: { display: 'grid', gap: 6 } },
+                  h('div', { className: 'dmp-sub', style: { fontWeight: 600, fontSize: 11.5 } }, g.title),
+                  items.map(renderEngRow))
+              }),
+              engTestOut ? h('div', { className: 'dmp-alert ' + (engTestOut.ok ? 'ok' : 'err') },
+                engTestOut.ok
+                  ? L(`引擎 ${engTestOut.label || engTestOut.engine} 测试通过（${engTestOut.ms}ms）：${String(engTestOut.answer || '').slice(0, 160)}`, `${engTestOut.label || engTestOut.engine} OK (${engTestOut.ms}ms): ${String(engTestOut.answer || '').slice(0, 160)}`)
+                  : L(`引擎 ${engTestOut.label || engTestOut.engine} 测试失败：${engTestOut.error || '未知错误'}`, `${engTestOut.label || engTestOut.engine} failed: ${engTestOut.error || 'unknown error'}`)) : null))
+        })(),
         h('section', { className: 'dmp-section' },
           h('div', { className: 'dmp-section-title' }, h('span', null, L('运行参数与缓存', 'Parameters & cache'))),
           h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
               h(Switch, { on: draft.autoDeepOnComplex !== false, onClick: () => patchDraft({ autoDeepOnComplex: draft.autoDeepOnComplex === false }) }),
               h('span', null, L('复杂 OCR / 逐字代码 / 细节提问自动升为细读（否则先粗读，需要再追问细读）', 'Auto-escalate complex OCR/detail prompts to Fine (Deep)'))),
+            engDraft ? h('div', { className: 'dmp-inline', style: { gap: 12, flexWrap: 'wrap', alignItems: 'center' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, {
+                  on: engDraft.ocrFirstHybrid === true,
+                  onClick: () => {
+                    if (engDraft.ocrFirstHybrid === true) patchEngDraft({ ocrFirstHybrid: false })
+                    else {
+                      const w = getTokenRiskWarning('vision_ocr_hybrid')
+                      setRiskConfirm({ ...w, onConfirm: () => { patchEngDraft({ ocrFirstHybrid: true }); setRiskConfirm(null) } })
+                    }
+                  },
+                }),
+                h('span', null, L('OCR 优先混合模式（文字截图先走本机 0 Token OCR）', 'OCR-first hybrid (0-token local OCR)'))),
+              engDraft.ocrFirstHybrid === true ? h('input', {
+                type: 'number', min: 8, max: 500, className: 'dmp-input', style: { width: 92 },
+                title: L('OCR 最少有效字符数', 'Min OCR chars'),
+                value: engDraft.ocrMinChars ?? 24,
+                onChange: (e) => patchEngDraft({ ocrMinChars: Number(e.target.value) || 24 }),
+              }) : null,
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, { on: engDraft.compressImages === true, onClick: () => patchEngDraft({ compressImages: !(engDraft.compressImages === true) }) }),
+                h('span', null, L('入站大图自动缩放压缩（省 image token）', 'Compress oversized images'))),
+              engDraft.compressImages === true ? h('input', {
+                type: 'number', min: 512, max: 4096, className: 'dmp-input', style: { width: 96 },
+                title: L('最大边长像素', 'Max dimension px'),
+                value: engDraft.maxImageDim ?? 1600,
+                onChange: (e) => patchEngDraft({ maxImageDim: Number(e.target.value) || 1600 }),
+              }) : null) : null,
+            engDraft ? h('div', { className: 'dmp-note', style: { margin: 0 } },
+              L('成本提示：大图缩放按原图 SHA-256 键缓存，不破坏对话前缀；「OCR 优先」对文字/报错截图可做到 0 Token，但图表/颜色/UI 提问若被误走 OCR 反而会引发多轮追问重试（提问含相关词时已自动回退 VLM）。',
+                'Cost tip: image compression preserves original SHA-256 cache keys. OCR-first is 0-token for text/errors; visual chart/color questions fall back to VLM to avoid retry waste.')) : null,
             h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 } },
               h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
                 h('span', { className: 'dmp-sub' }, L('桥接模式', 'Mode')),
@@ -5992,7 +6442,995 @@ window.__ModuleLoader__.load({
           renderSaveTag({ dirty, busy, savedAt }),
           h('span', { className: 'dmp-sub' }, dirty
             ? L('修改尚未保存，点击「保存配置」生效', 'Unsaved changes — click Save config to apply')
+            : L('当前配置已保存生效', 'All changes saved'))),
+        riskConfirm ? h(ConfirmModal, {
+          title: riskConfirm.title,
+          message: riskConfirm.message,
+          confirmText: riskConfirm.confirmText,
+          danger: riskConfirm.danger,
+          onConfirm: riskConfirm.onConfirm,
+          onCancel: () => setRiskConfirm(null),
+        }) : null)
+    }
+
+    /* ───────── 联网搜索（Web Search · 可选 4 层多引擎 + 省积分摘要） ───────── */
+    function computeWebSummaryRecs (models) {
+      const list = Array.isArray(models) ? models : []
+      if (!list.length) return []
+      const scored = list
+        .map((m) => {
+          const r = visionRateNumber(m)
+          const id = `${m.id || ''} ${m.name || ''}`
+          const isFast = /(?:^|[-_/.\s])(flash|mini|lite|air|nano|haiku|turbo|small|8b|4b)/i.test(id)
+          const prov = String(m.provider || '').toLowerCase()
+          const penalty = prov === 'workbuddy-global' ? 500 : 0
+          const rateRank = r !== null ? r : 10
+          return { m, r, isFast, score: penalty + rateRank + (isFast ? -0.05 : 0.2) }
+        })
+        .sort((a, b) => a.score - b.score || String(a.m.id).localeCompare(String(b.m.id)))
+      const primary = scored[0]?.m
+      if (!primary) return []
+      const fallback = (scored.find((x) => x.m.provider !== primary.provider) || scored[1])?.m || null
+      const fastPick = scored.find((x) => x.isFast)?.m || primary
+      const fastFb = (scored.find((x) => x.m.id !== fastPick.id && x.m.provider !== fastPick.provider) || scored.find((x) => x.m.id !== fastPick.id))?.m || null
+      const out = [{
+        key: 'cheapest',
+        title: L('最省积分组合', 'Lowest cost'),
+        badge: (primary.creditDisplay || primary.billingDisplay || L('推荐', 'Pick')),
+        tone: 'ok',
+        primary,
+        fallback,
+      }]
+      if (fastPick.id !== primary.id) {
+        out.push({
+          key: 'fast',
+          title: L('轻量高速组合', 'Fast summarizer'),
+          badge: (fastPick.creditDisplay || fastPick.billingDisplay || 'Fast'),
+          tone: 'accent',
+          primary: fastPick,
+          fallback: fastFb,
+        })
+      }
+      return out
+    }
+
+    function WebBridgeTab () {
+      const [status, setStatus] = useState(null)
+      const [models, setModels] = useState([])
+      const [draft, setDraft] = useState(null)
+      const [keyDrafts, setKeyDrafts] = useState({})
+      const [clearKeys, setClearKeys] = useState({})
+      const [dirty, setDirty] = useState(false)
+      const [busy, setBusy] = useState(false)
+      const [savedAt, setSavedAt] = useState(0)
+      const [err, setErr] = useState('')
+      const [msg, setMsg] = useState('')
+      const [modelFilter, setModelFilter] = useState('')
+      const [testQuery, setTestQuery] = useState('DeepSeek Harness plugin')
+      const [testPlatform, setTestPlatform] = useState('general')
+      const [testUrl, setTestUrl] = useState('https://example.com')
+      const [testFocus, setTestFocus] = useState('')
+      const [searchOut, setSearchOut] = useState(null)
+      const [fetchOut, setFetchOut] = useState(null)
+      const [testing, setTesting] = useState('')
+      const seqRef = useRef(0)
+      const aliveRef = useRef(true)
+
+      useEffect(() => {
+        aliveRef.current = true
+        return () => { aliveRef.current = false }
+      }, [])
+
+      const applyServerStatus = useCallback((res) => {
+        setStatus(res)
+        if (res?.config) setDraft({ ...res.config })
+      }, [])
+
+      const loadAll = useCallback(async () => {
+        const seq = ++seqRef.current
+        setErr('')
+        try {
+          const [stRes, modRes] = await Promise.all([
+            api('GET', '/web-bridge/config'),
+            api('GET', '/web-bridge/models').catch(() => ({ models: [] })),
+          ])
+          if (!aliveRef.current || seq !== seqRef.current) return
+          applyServerStatus(stRes)
+          setModels(Array.isArray(modRes?.models) ? modRes.models : [])
+          setKeyDrafts({})
+          setClearKeys({})
+          setDirty(false)
+        } catch (e) {
+          if (!aliveRef.current || seq !== seqRef.current) return
+          setErr(e?.message || L('加载联网搜索配置失败', 'Failed to load web search config'))
+        }
+      }, [applyServerStatus])
+
+      useEffect(() => { void loadAll() }, [loadAll])
+
+      const patchDraft = (partial) => {
+        setDraft((prev) => ({ ...(prev || {}), ...partial }))
+        setDirty(true)
+        setMsg('')
+      }
+
+      const updateTopSwitch = async (patch) => {
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const res = await api('POST', '/web-bridge/config', patch)
+          if (!aliveRef.current) return
+          setStatus(res)
+          setDraft((prev) => ({ ...(prev || {}), ...patch }))
+          setSavedAt(Date.now())
+          if ('enabled' in patch && window.__dmpSetWebEnabled) window.__dmpSetWebEnabled(patch.enabled)
+          else notifyWebChanged(res?.config?.enabled === true)
+        } catch (e) {
+          if (aliveRef.current) setErr(e?.message || L('更新开关失败', 'Failed to update toggle'))
+        } finally {
+          if (aliveRef.current) setBusy(false)
+        }
+      }
+
+      const saveAll = async () => {
+        if (!draft) return
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const apiKeys = {}
+          for (const [k, v] of Object.entries(keyDrafts)) {
+            if (typeof v === 'string' && v.trim()) apiKeys[k] = v.trim()
+          }
+          const toClear = Object.keys(clearKeys).filter((k) => clearKeys[k])
+          const payload = {
+            ...draft,
+            ...(Object.keys(apiKeys).length ? { apiKeys } : {}),
+            ...(toClear.length ? { clearKeys: toClear } : {}),
+          }
+          const res = await api('POST', '/web-bridge/config', payload)
+          if (!aliveRef.current) return
+          applyServerStatus(res)
+          setKeyDrafts({})
+          setClearKeys({})
+          setDirty(false)
+          setSavedAt(Date.now())
+          notifyWebChanged(res?.config?.enabled === true)
+          setMsg(L('已保存联网搜索配置。', 'Web search config saved.'))
+        } catch (e) {
+          if (aliveRef.current) setErr(e?.message || L('保存联网搜索配置失败', 'Failed to save web search config'))
+        } finally {
+          if (aliveRef.current) setBusy(false)
+        }
+      }
+
+      const clearCache = async () => {
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const res = await api('POST', '/web-bridge/cache/clear', {})
+          if (!aliveRef.current) return
+          setStatus(res)
+          setMsg(L('已清空搜索/抓取缓存并重置引擎与摘要模型冷却。', 'Caches and cooldowns cleared.'))
+        } catch (e) {
+          if (aliveRef.current) setErr(e?.message || L('清空缓存失败', 'Failed to clear cache'))
+        } finally {
+          if (aliveRef.current) setBusy(false)
+        }
+      }
+
+      const runTestSearch = async () => {
+        setTesting('search'); setErr(''); setSearchOut(null)
+        try {
+          const res = await api('POST', '/web-bridge/test-search', { query: testQuery, platform: testPlatform })
+          if (aliveRef.current) setSearchOut(res)
+        } catch (e) {
+          if (aliveRef.current) setSearchOut({ ok: false, error: e?.message || L('测试搜索异常', 'Search test error') })
+        } finally {
+          if (aliveRef.current) setTesting('')
+        }
+      }
+
+      const runTestFetch = async () => {
+        setTesting('fetch'); setErr(''); setFetchOut(null)
+        try {
+          const res = await api('POST', '/web-bridge/test-fetch', { url: testUrl, query: testFocus })
+          if (aliveRef.current) setFetchOut(res)
+        } catch (e) {
+          if (aliveRef.current) setFetchOut({ ok: false, error: e?.message || L('测试抓取异常', 'Fetch test error') })
+        } finally {
+          if (aliveRef.current) setTesting('')
+        }
+      }
+
+      const moveEngine = (idx, delta) => {
+        const order = [...(draft?.engineOrder || [])]
+        const target = idx + delta
+        if (target < 0 || target >= order.length) return
+        const tmp = order[idx]
+        order[idx] = order[target]
+        order[target] = tmp
+        patchDraft({ engineOrder: order })
+      }
+
+      const toggleEngine = (id) => {
+        const cur = new Set(draft?.enabledEngines || [])
+        if (cur.has(id)) cur.delete(id)
+        else cur.add(id)
+        patchDraft({ enabledEngines: [...cur] })
+      }
+
+      const recs = useMemo(() => computeWebSummaryRecs(models), [models])
+      const filteredModels = useMemo(() => {
+        const q = modelFilter.trim().toLowerCase()
+        const base = q
+          ? models.filter((m) => `${m.id} ${m.name} ${m.providerLabel}`.toLowerCase().includes(q))
+          : models
+        return base.slice(0, 120)
+      }, [models, modelFilter])
+
+      if (!status || !draft) {
+        return h('div', { className: 'dmp-empty' }, err ? h('div', { className: 'dmp-alert err' }, err) : L('加载联网搜索配置中…', 'Loading web search config…'))
+      }
+
+      const cfg = status.config || {}
+      const engines = Array.isArray(status.engines) ? status.engines : []
+      const engineMap = {}
+      for (const e of engines) engineMap[e.id] = e
+      const st = status.stats || {}
+      const cache = status.cache || {}
+      const degEng = Array.isArray(status.degradedEngines) ? status.degradedEngines : []
+      const degMod = Array.isArray(status.degradedModels) ? status.degradedModels : []
+      const chipPos = cfg.chipPosition === 'left' ? 'left' : 'right'
+      const orderedIds = Array.isArray(draft.engineOrder) && draft.engineOrder.length ? draft.engineOrder : engines.map((e) => e.id)
+
+      const runtimeBadge = !cfg.enabled
+        ? h('span', { className: 'dmp-tag' }, L('已关闭', 'Disabled'))
+        : cfg.active === false
+          ? h('span', { className: 'dmp-tag warn' }, L('已暂停', 'Paused'))
+          : (status.webMounted && status.toolsMounted)
+            ? h('span', { className: 'dmp-tag ok' }, L('ctx.web + 工具已挂载', 'ctx.web + tools'))
+            : status.webMounted
+              ? h('span', { className: 'dmp-tag ok' }, L('ctx.web 已挂载', 'ctx.web mounted'))
+              : status.toolsMounted
+                ? h('span', { className: 'dmp-tag accent' }, L('仅工具已挂载', 'Tools mounted'))
+                : h('span', { className: 'dmp-tag' }, L('未挂载服务', 'Standby'))
+
+      const renderModelOption = (m) => {
+        const rate = m.creditDisplay || m.billingDisplay || ''
+        const ctx = m.contextWindow > 0 ? fmtCtx(m.contextWindow) : ''
+        return h('option', { key: m.id, value: m.id }, `${m.providerLabel || m.provider} · ${stripVisionProviderPrefix(m.name || m.id, m.providerLabel)}${rate ? ` · ${rate}` : ''}${ctx ? ` · ${ctx}` : ''}`)
+      }
+
+      const renderEngineRow = (id) => {
+        const idx = orderedIds.indexOf(id)
+        const info = engineMap[id] || { id, label: id, tier: 'api-key', configured: false, source: 'none', keyHint: '', docsHint: '', needsUrl: id === 'searxng', needsMcp: id === 'custom_mcp', keyless: false }
+        const enabled = (draft.enabledEngines || []).includes(id)
+        const willClear = !!clearKeys[id]
+        const badge = info.source.startsWith('reused:')
+          ? h('span', { className: 'dmp-tag ok' }, L(`已复用 ${info.source.slice(7)} Key`, `Reused ${info.source.slice(7)}`))
+          : info.source === 'override'
+            ? (willClear ? h('span', { className: 'dmp-tag warn' }, L('保存后清除', 'Will clear')) : h('span', { className: 'dmp-tag ok' }, L('已配独立 Key', 'Custom key')))
+            : info.source === 'url'
+              ? h('span', { className: 'dmp-tag ok' }, L('已配实例', 'URL set'))
+              : info.source === 'mcp'
+                ? h('span', { className: 'dmp-tag ok' }, L('已配 MCP', 'MCP set'))
+                : info.source === 'keyless'
+                  ? h('span', { className: 'dmp-tag accent' }, L('免 Key 就绪', 'Keyless ready'))
+                  : h('span', { className: 'dmp-tag' }, L('未配置', 'Not set'))
+        return h('div', { key: id, style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '6px 8px', border: '1px solid var(--dsh-border, #e5e7eb)', borderRadius: 8 } },
+          h(Switch, { on: enabled, onClick: () => toggleEngine(id) }),
+          h('span', { style: { minWidth: 155, fontWeight: 500 } }, info.label),
+          badge,
+          info.needsUrl
+            ? h('input', {
+                className: 'dmp-input',
+                style: { flex: 1, minWidth: 200 },
+                placeholder: id === 'whoogle'
+                  ? 'https://whoogle1.example.com, https://whoogle2.example.com'
+                  : (id === 'librex'
+                    ? 'https://librex1.example.com, https://librex2.example.com'
+                    : (id === 'fourget'
+                      ? 'https://4get1.example.com, https://4get2.example.com'
+                      : 'https://searx1.example.com, https://searx2.example.com')),
+                value: id === 'whoogle'
+                  ? (draft.whoogleUrl || '')
+                  : (id === 'librex'
+                    ? (draft.librexUrl || '')
+                    : (id === 'fourget' ? (draft.fourgetUrl || '') : (draft.searxngUrl || ''))),
+                onChange: (e) => patchDraft(id === 'whoogle'
+                  ? { whoogleUrl: e.target.value }
+                  : (id === 'librex'
+                    ? { librexUrl: e.target.value }
+                    : (id === 'fourget' ? { fourgetUrl: e.target.value } : { searxngUrl: e.target.value }))),
+              })
+            : info.needsMcp
+              ? h(React.Fragment, null,
+                  h('input', {
+                    className: 'dmp-input',
+                    style: { flex: 2, minWidth: 180 },
+                    placeholder: 'https://mcp.example.com/mcp',
+                    value: id === 'custom_mcp_3'
+                      ? (draft.customMcp3Url || '')
+                      : (id === 'custom_mcp_2' ? (draft.customMcp2Url || '') : (draft.customMcpUrl || '')),
+                    onChange: (e) => patchDraft(id === 'custom_mcp_3'
+                      ? { customMcp3Url: e.target.value }
+                      : (id === 'custom_mcp_2' ? { customMcp2Url: e.target.value } : { customMcpUrl: e.target.value })),
+                  }),
+                  h('input', {
+                    className: 'dmp-input',
+                    style: { width: 115 },
+                    placeholder: L('工具名 search', 'tool name'),
+                    value: id === 'custom_mcp_3'
+                      ? (draft.customMcp3Tool || '')
+                      : (id === 'custom_mcp_2' ? (draft.customMcp2Tool || '') : (draft.customMcpTool || '')),
+                    onChange: (e) => patchDraft(id === 'custom_mcp_3'
+                      ? { customMcp3Tool: e.target.value }
+                      : (id === 'custom_mcp_2' ? { customMcp2Tool: e.target.value } : { customMcpTool: e.target.value })),
+                  }),
+                  h('input', {
+                    className: 'dmp-input',
+                    type: 'password',
+                    style: { width: 130 },
+                    placeholder: L('Bearer Token（可选）', 'Token (optional)'),
+                    value: keyDrafts[id] || '',
+                    onChange: (e) => {
+                      setKeyDrafts((prev) => ({ ...prev, [id]: e.target.value }))
+                      setClearKeys((prev) => ({ ...prev, [id]: false }))
+                      setDirty(true)
+                    },
+                  }))
+              : h('input', {
+                  className: 'dmp-input',
+                  type: 'password',
+                  style: { flex: 1, minWidth: 180 },
+                  placeholder: info.keyHint
+                    ? L(`留空保持当前（${info.keyHint}）`, `Keep current (${info.keyHint})`)
+                    : (info.docsHint || L('填写 API Key（可选）', 'API key (optional)')),
+                  value: keyDrafts[id] || '',
+                  onChange: (e) => {
+                    setKeyDrafts((prev) => ({ ...prev, [id]: e.target.value }))
+                    setClearKeys((prev) => ({ ...prev, [id]: false }))
+                    setDirty(true)
+                  },
+                }),
+          info.source === 'override' ? h('button', {
+            type: 'button',
+            className: 'dmp-btn sm',
+            onClick: () => {
+              setClearKeys((prev) => ({ ...prev, [id]: !prev[id] }))
+              setKeyDrafts((prev) => ({ ...prev, [id]: '' }))
+              setDirty(true)
+            },
+          }, willClear ? L('撤销清除', 'Undo') : L('清除 Key', 'Clear')) : null,
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: idx <= 0, onClick: () => moveEngine(idx, -1) }, '↑'),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: idx < 0 || idx >= orderedIds.length - 1, onClick: () => moveEngine(idx, 1) }, '↓'))
+      }
+
+      const layerGroups = [
+        ['keyless-web', L('第 1 层 · 免 Key 网页引擎（开箱主力，遇验证码自动冷却）', 'Layer 1 · Keyless Web HTML (out of the box)')],
+        ['open-api', L('第 2 层 · 官方免 Key 开放 API（最稳、支持 platform 定向检索）', 'Layer 2 · Official Keyless APIs (platform search)')],
+        ['meta-mcp', L('第 3 层 · 元搜索 / 免费公开 MCP 通道', 'Layer 3 · Metasearch / Public MCP')],
+        ['api-key', L('第 4 层 · BYOK 商业 API（填 Key 默认优先于免 Key 层）', 'Layer 4 · BYOK Commercial APIs (auto-prioritized)')],
+      ]
+
+      return h('div', { style: { paddingBottom: 16 } },
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('联网搜索（Web Search · 4 层多引擎 + 省积分摘要）', 'Web Search (4-Layer Multi-Engine + Credit-Saving)')),
+            runtimeBadge,
+            renderSaveTag({ dirty, busy, savedAt }),
+            h('span', { className: 'dmp-grow' }),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void loadAll() }, L('刷新状态', 'Refresh'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.enabled === true, onClick: () => void updateTopSwitch({ enabled: !cfg.enabled }) }),
+                h('span', null, L('启用联网搜索（显示页签与对话框开关）', 'Enable Web Search'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.active !== false, onClick: () => void updateTopSwitch({ active: cfg.active === false }) }),
+                h('span', null, L('开启联网搜索/抓取', 'Active'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.registerCtxWeb !== false, onClick: () => void updateTopSwitch({ registerCtxWeb: cfg.registerCtxWeb === false }) }),
+                h('span', null, L('注册 ctx.web 原生 Provider', 'Register ctx.web provider'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.enableTools !== false, onClick: () => void updateTopSwitch({ enableTools: cfg.enableTools === false }) }),
+                h('span', null, L('挂载工具 (dmp_web_search / dmp_web_fetch)', 'Enable read-only tools')))),
+            h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap', alignItems: 'center' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.showChip !== false, onClick: () => void updateTopSwitch({ showChip: cfg.showChip === false }) }),
+                h('span', null, L('对话框底下显示「搜索」', 'Show composer toggle'))),
+              h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+                h('span', { className: 'dmp-sub' }, L('对话框开关位置：', 'Composer toggle position:')),
+                h('div', { className: 'dmp-seg-group' },
+                  h('button', {
+                    type: 'button',
+                    className: 'dmp-seg-btn' + (chipPos === 'right' ? ' on' : ''),
+                    disabled: busy,
+                    onClick: () => { if (chipPos !== 'right') void updateTopSwitch({ chipPosition: 'right' }) },
+                  }, L('输入框右侧', 'Right side')),
+                  h('button', {
+                    type: 'button',
+                    className: 'dmp-seg-btn' + (chipPos === 'left' ? ' on' : ''),
+                    disabled: busy,
+                    onClick: () => { if (chipPos !== 'left') void updateTopSwitch({ chipPosition: 'left' }) },
+                  }, L('输入框左侧', 'Left side'))))),
+            h('div', { className: 'dmp-note', style: { margin: 0 } },
+              L('已内置 4 层 77 个搜索引擎（开箱默认只开少数主力保持快速：Bing / DuckDuckGo / Exa 公开 MCP / Wikipedia / GitHub + 已填 Key 自动优先）：第 1 层 18 个免 Key 网页引擎；第 2 层 37 个官方开放 API（全部默认关但随时可经 platform 定向直达）；第 3 层 8 个元搜索/MCP；第 4 层 14 个 BYOK 商业 API。抓网页逐跳防 SSRF，长网页可交低倍率模型压缩省积分。',
+                '4 layers / 77 engines (lean default chain: Bing, DDG, Exa MCP, Wikipedia, GitHub + auto-prioritized BYOK keys): L1 18 keyless web engines; L2 37 official JSON/Atom APIs (off by default, directly callable via platform); L3 8 meta-search/MCP slots; L4 14 BYOK APIs. SSRF-guarded fetch + low-cost summarizer.')),
+            h('div', { className: 'dmp-cards' },
+              h('div', { className: 'dmp-stat' }, h('b', null, `${status.readyEngines || 0} / ${engines.length}`), h('span', null, L('就绪搜索引擎', 'Ready engines'))),
+              h('div', { className: 'dmp-stat' }, h('b', null, `${st.searchCalls || 0} / ${st.fetchCalls || 0}`), h('span', null, L('搜索 / 抓取次数', 'Search / Fetch'))),
+              h('div', { className: 'dmp-stat' }, h('b', null, `${(st.searchCacheHits || 0) + (st.fetchCacheHits || 0)} / ${(cache.searchEntries || 0) + (cache.fetchEntries || 0)}`), h('span', null, L('缓存命中 / 条目', 'Hits / cached'))),
+              h('div', { className: 'dmp-stat' }, h('b', null, st.savedCharsTotal > 0 ? `${st.savedRatio || 0}%` : '—'), h('span', null, st.savedCharsTotal > 0 ? L(`累计省 ${st.savedCharsTotal} 字`, `Saved ${st.savedCharsTotal} chars`) : L('省积分压缩率', 'Credit savings')))))),
+
+        (degEng.length || degMod.length) ? h('div', { className: 'dmp-alert warn', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', null, L(
+            `冷却中：${[...degEng.map((d) => `引擎 ${d.id} (${d.remainingSec}s)`), ...degMod.map((d) => `模型 ${d.id} (${d.remainingSec}s)`)].join('，')}`,
+            `Cooling down: ${[...degEng.map((d) => `engine ${d.id} (${d.remainingSec}s)`), ...degMod.map((d) => `model ${d.id} (${d.remainingSec}s)`)].join(', ')}`,
+          )),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void clearCache() }, L('重置冷却', 'Reset cooldown'))) : null,
+
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('搜索引擎（4 层多引擎 · 开箱即用 + Key 复用）', 'Search engines (4 layers · keyless + BYOK)')),
+            h('span', { className: 'dmp-grow' }),
+            h('div', { className: 'dmp-seg-group' },
+              h('button', {
+                type: 'button',
+                className: 'dmp-seg-btn' + (draft.searchMode === 'failover' ? ' on' : ''),
+                onClick: () => patchDraft({ searchMode: 'failover' }),
+              }, L('优先回退', 'Failover')),
+              h('button', {
+                type: 'button',
+                className: 'dmp-seg-btn' + (draft.searchMode === 'fanout' ? ' on' : ''),
+                onClick: () => patchDraft({ searchMode: 'fanout' }),
+              }, L('并发 RRF 融合', 'Fan-out RRF')))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+              h(Switch, { on: draft.preferApiKeys !== false, onClick: () => patchDraft({ preferApiKeys: draft.preferApiKeys === false }) }),
+              h('span', { className: 'dmp-sub' }, L('自动优先顺序：BYOK 商业 API → 元搜索/公开 MCP → 免 Key 网页 → 官方开放 API（关闭后严格按上下排序）', 'Auto-prioritize API keys > MCP/SearXNG > Keyless web > Open APIs'))),
+            layerGroups.map(([tierKey, title]) => {
+              const ids = orderedIds.filter((id) => (engineMap[id]?.tier || 'api-key') === tierKey)
+              if (!ids.length) return null
+              return h('div', { key: tierKey, style: { display: 'grid', gap: 6 } },
+                h('div', { className: 'dmp-sub', style: { fontWeight: 600, marginTop: 4 } }, title),
+                ids.map(renderEngineRow))
+            }),
+            h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap', marginTop: 4 } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: draft.allowPrivateSearxng === true, onClick: () => patchDraft({ allowPrivateSearxng: !draft.allowPrivateSearxng }) }),
+                h('span', { className: 'dmp-sub' }, L('允许 SearXNG 使用内网地址', 'Allow local SearXNG URL'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: draft.allowPrivateMcp === true, onClick: () => patchDraft({ allowPrivateMcp: !draft.allowPrivateMcp }) }),
+                h('span', { className: 'dmp-sub' }, L('允许自定义 MCP 使用内网地址', 'Allow local custom MCP URL'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: draft.useJinaFallback === true, onClick: () => patchDraft({ useJinaFallback: !draft.useJinaFallback }) }),
+                h('span', { className: 'dmp-sub' }, L('直连失败或 JS 空壳页回退 Jina Reader（抓取始终禁内网）', 'Fallback to Jina Reader on failure/SPA')))),
+            h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap', marginTop: 6 } },
+              h('select', { className: 'dmp-select', style: { width: 'auto', minWidth: 120 }, value: testPlatform, onChange: (e) => setTestPlatform(e.target.value) },
+                h('option', { value: 'general' }, L('通用多引擎', 'General')),
+                h('option', { value: 'wikipedia' }, 'Wikipedia'),
+                h('option', { value: 'wiktionary' }, 'Wiktionary'),
+                h('option', { value: 'github' }, 'GitHub'),
+                h('option', { value: 'gitee' }, 'Gitee'),
+                h('option', { value: 'gitlab' }, 'GitLab'),
+                h('option', { value: 'codeberg' }, 'Codeberg'),
+                h('option', { value: 'bilibili' }, L('B站视频', 'Bilibili')),
+                h('option', { value: 'bilibili_article' }, L('B站专栏', 'Bilibili Article')),
+                h('option', { value: 'huggingface' }, 'HuggingFace'),
+                h('option', { value: 'hf_datasets' }, 'HF Datasets'),
+                h('option', { value: 'mdn' }, 'MDN'),
+                h('option', { value: 'wikidata' }, 'Wikidata'),
+                h('option', { value: 'stackoverflow' }, 'StackOverflow'),
+                h('option', { value: 'askubuntu' }, 'AskUbuntu'),
+                h('option', { value: 'mathoverflow' }, 'MathOverflow'),
+                h('option', { value: 'hn' }, 'Hacker News'),
+                h('option', { value: 'devto' }, 'DEV.to'),
+                h('option', { value: 'npm' }, 'npm'),
+                h('option', { value: 'pypi' }, 'PyPI'),
+                h('option', { value: 'nuget' }, 'NuGet'),
+                h('option', { value: 'crates' }, 'Crates.io'),
+                h('option', { value: 'pub_dev' }, 'pub.dev'),
+                h('option', { value: 'hex' }, 'Hex.pm'),
+                h('option', { value: 'rubygems' }, 'RubyGems'),
+                h('option', { value: 'dockerhub' }, 'Docker Hub'),
+                h('option', { value: 'maven' }, 'Maven'),
+                h('option', { value: 'packagist' }, 'Packagist'),
+                h('option', { value: 'openlibrary' }, 'Open Library'),
+                h('option', { value: 'arxiv' }, 'arXiv'),
+                h('option', { value: 'openalex' }, 'OpenAlex'),
+                h('option', { value: 'crossref' }, 'Crossref'),
+                h('option', { value: 'semanticscholar' }, 'Semantic Scholar'),
+                h('option', { value: 'pubmed' }, 'PubMed'),
+                h('option', { value: 'dblp' }, 'DBLP'),
+                h('option', { value: 'europepmc' }, 'Europe PMC'),
+                h('option', { value: 'doaj' }, 'DOAJ'),
+                h('option', { value: 'internet_archive' }, 'Internet Archive')),
+              h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 180 }, value: testQuery, placeholder: L('输入测试搜索词…', 'Test search query…'), onChange: (e) => setTestQuery(e.target.value) }),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: testing === 'search' || !testQuery.trim(), onClick: () => void runTestSearch() }, testing === 'search' ? L('搜索中…', 'Searching…') : L('测试搜索', 'Test search'))),
+            searchOut ? h('div', { className: 'dmp-alert ' + (searchOut.ok ? 'ok' : 'err'), style: { margin: 0 } },
+              searchOut.ok
+                ? h('div', null,
+                    h('div', { style: { fontWeight: 500, marginBottom: 4 } }, L(`成功（${(searchOut.enginesUsed || []).join('+')} · ${searchOut.results?.length || 0} 条 · ${searchOut.ms || 0}ms）`, `OK (${(searchOut.enginesUsed || []).join('+')} · ${searchOut.results?.length || 0} results · ${searchOut.ms || 0}ms)`)),
+                    (searchOut.results || []).slice(0, 3).map((r, i) => h('div', { key: i, style: { fontSize: 12, marginTop: 2 } }, `${i + 1}. ${r.title} — ${r.url}`)))
+                : String(searchOut.error || L('搜索失败', 'Search failed'))) : null,
+            h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap', marginTop: 4 } },
+              h('input', { className: 'dmp-input', style: { flex: 2, minWidth: 180 }, value: testUrl, placeholder: 'https://example.com', onChange: (e) => setTestUrl(e.target.value) }),
+              h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 140 }, value: testFocus, placeholder: L('关注问题（可选）', 'Focus query (optional)'), onChange: (e) => setTestFocus(e.target.value) }),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: testing === 'fetch' || !testUrl.trim(), onClick: () => void runTestFetch() }, testing === 'fetch' ? L('抓取中…', 'Fetching…') : L('测试抓取', 'Test fetch'))),
+            fetchOut ? h('div', { className: 'dmp-alert ' + (fetchOut.ok ? 'ok' : 'err'), style: { margin: 0 } },
+              fetchOut.ok
+                ? h('div', null,
+                    h('div', { style: { fontWeight: 500, marginBottom: 4 } },
+                      L(`抓取成功（${fetchOut.source || 'direct'} · 原文 ${fetchOut.rawChars || 0} 字 → 输出 ${fetchOut.outputChars || 0} 字${fetchOut.summarized ? ` · 摘要模型 ${fetchOut.summaryModel}` : ''} · ${fetchOut.ms || 0}ms）`,
+                        `OK (${fetchOut.source || 'direct'} · ${fetchOut.rawChars || 0} → ${fetchOut.outputChars || 0} chars${fetchOut.summarized ? ` · ${fetchOut.summaryModel}` : ''} · ${fetchOut.ms || 0}ms)`)),
+                    h('div', { style: { fontSize: 12, whiteSpace: 'pre-wrap', maxHeight: 140, overflow: 'auto' } }, String(fetchOut.content || '').slice(0, 600)))
+                : String(fetchOut.error || L('抓取失败', 'Fetch failed'))) : null)),
+
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('省积分摘要模型（把长网页压短再喂主模型）', 'Credit-saving summarizer (condense long pages)')),
+            h('span', { className: 'dmp-grow' }),
+            h('div', { className: 'dmp-seg-group' },
+              h('button', { type: 'button', className: 'dmp-seg-btn' + (draft.summaryMode === 'auto' ? ' on' : ''), onClick: () => patchDraft({ summaryMode: 'auto' }) }, L('超阈值自动压缩', 'Auto')),
+              h('button', { type: 'button', className: 'dmp-seg-btn' + (draft.summaryMode === 'always' ? ' on' : ''), onClick: () => patchDraft({ summaryMode: 'always' }) }, L('始终压缩', 'Always')),
+              h('button', { type: 'button', className: 'dmp-seg-btn' + (draft.summaryMode === 'off' ? ' on' : ''), onClick: () => patchDraft({ summaryMode: 'off' }) }, L('仅原文', 'Raw only')))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            recs.length ? h('div', { className: 'dmp-orch-rec-bar' },
+              recs.map((rec) => h('button', {
+                key: rec.key,
+                type: 'button',
+                className: 'dmp-orch-rec',
+                disabled: busy,
+                onClick: () => patchDraft({
+                  summaryPrimaryModel: rec.primary.id,
+                  summaryFallbackModel: rec.fallback ? rec.fallback.id : '',
+                }),
+              },
+                h('span', { className: 'dmp-orch-rec-top' },
+                  h('span', null, rec.title),
+                  h('span', { className: 'dmp-grow' }),
+                  h('span', { className: 'dmp-tag ' + (rec.tone || '') }, rec.badge)),
+                h('span', { className: 'dmp-orch-rec-pair' },
+                  `主：${stripVisionProviderPrefix(rec.primary.name || rec.primary.id, rec.primary.providerLabel)} → 备：${rec.fallback ? stripVisionProviderPrefix(rec.fallback.name || rec.fallback.id, rec.fallback.providerLabel) : '—'}`)))) : null,
+            h('input', {
+              className: 'dmp-input',
+              placeholder: L('筛选模型名或供应商（可选）…', 'Filter models or providers…'),
+              value: modelFilter,
+              onChange: (e) => setModelFilter(e.target.value),
+            }),
+            h('div', { className: 'dmp-orch-grid' },
+              h('label', { style: { display: 'grid', gap: 4 } },
+                h('span', { className: 'dmp-sub' }, L('主摘要模型（推荐低倍率/免费模型）', 'Primary summarizer (low-cost)')),
+                h('select', { className: 'dmp-select', value: draft.summaryPrimaryModel || '', onChange: (e) => patchDraft({ summaryPrimaryModel: e.target.value }) },
+                  h('option', { value: '' }, L('— 不使用摘要模型 —', '— Disabled —')),
+                  draft.summaryPrimaryModel && !filteredModels.some((m) => m.id === draft.summaryPrimaryModel) ? h('option', { value: draft.summaryPrimaryModel }, draft.summaryPrimaryModel) : null,
+                  filteredModels.map(renderModelOption))),
+              h('label', { style: { display: 'grid', gap: 4 } },
+                h('span', { className: 'dmp-sub' }, L('备用摘要模型（主用报错时自动接管）', 'Fallback summarizer')),
+                h('select', { className: 'dmp-select', value: draft.summaryFallbackModel || '', onChange: (e) => patchDraft({ summaryFallbackModel: e.target.value }) },
+                  h('option', { value: '' }, L('— 无备用 —', '— None —')),
+                  draft.summaryFallbackModel && !filteredModels.some((m) => m.id === draft.summaryFallbackModel) ? h('option', { value: draft.summaryFallbackModel }, draft.summaryFallbackModel) : null,
+                  filteredModels.map(renderModelOption)))),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 } },
+              h('label', { style: { display: 'grid', gap: 4 } },
+                h('span', { className: 'dmp-sub' }, L('自动压缩阈值（字）', 'Summary threshold (chars)')),
+                h('input', { className: 'dmp-input', type: 'number', min: 500, max: 30000, value: draft.summaryThresholdChars ?? 3500, onChange: (e) => patchDraft({ summaryThresholdChars: Number(e.target.value) || 3500 }) })),
+              h('label', { style: { display: 'grid', gap: 4 } },
+                h('span', { className: 'dmp-sub' }, L('摘要最大 Token', 'Summary max tokens')),
+                h('input', { className: 'dmp-input', type: 'number', min: 200, max: 4096, value: draft.summaryMaxOutputTokens ?? 900, onChange: (e) => patchDraft({ summaryMaxOutputTokens: Number(e.target.value) || 900 }) })),
+              h('label', { style: { display: 'grid', gap: 4 } },
+                h('span', { className: 'dmp-sub' }, L('原文裁剪上限（字）', 'Max raw chars')),
+                h('input', { className: 'dmp-input', type: 'number', min: 1500, max: 50000, value: draft.maxRawChars ?? 12000, onChange: (e) => patchDraft({ maxRawChars: Number(e.target.value) || 12000 }) })),
+              h('label', { style: { display: 'grid', gap: 4 } },
+                h('span', { className: 'dmp-sub' }, L('默认搜索条数（1–15）', 'Max results (1–15)')),
+                h('input', { className: 'dmp-input', type: 'number', min: 1, max: 15, value: draft.maxResults ?? 6, onChange: (e) => patchDraft({ maxResults: Number(e.target.value) || 6 }) })),
+              h('label', { style: { display: 'grid', gap: 4 } },
+                h('span', { className: 'dmp-sub' }, L('本地预压缩上限（字）', 'Precompress max chars')),
+                h('input', { className: 'dmp-input', type: 'number', min: 1200, max: 30000, value: draft.precompressMaxChars ?? 6000, onChange: (e) => patchDraft({ precompressMaxChars: Number(e.target.value) || 6000 }) }))),
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+              h(Switch, { on: draft.extractivePrecompress !== false, onClick: () => patchDraft({ extractivePrecompress: draft.extractivePrecompress === false }) }),
+              h('span', null, L('启用本地 BM25 段落预压缩（送摘要模型前先砍掉 60%–80% 无关段落；批量 urls 支持合并一次摘要）', 'Local BM25 pre-compression before summarizer (plus batch urls single-summary)'))),
+            h('div', { className: 'dmp-note', style: { margin: 0 } },
+              L('成本说明：本项「零缓存反噬」——网页是在进聊天记录之前先在本地压缩、再送摘要模型的，绝不会修改已有对话前缀缓存。仅当你需要保留整页原样代码/表格时再关闭。',
+                'Cost note: zero KV-cache break risk — pages are compressed locally before entering summary or chat history.')),
+            err ? h('div', { className: 'dmp-alert err' }, err) : null,
+            msg ? h('div', { className: 'dmp-alert ok' }, msg) : null)),
+
+        h('div', { className: 'dmp-sticky-save' + (dirty ? ' dirty' : ''), style: { marginTop: 18 } },
+          h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy, onClick: () => void saveAll() }, busy ? L('保存中…', 'Saving…') : L('保存配置', 'Save config')),
+          h('button', { type: 'button', className: 'dmp-btn', disabled: busy, onClick: () => void clearCache() }, L('清空缓存与冷却', 'Clear cache & cooldowns')),
+          renderSaveTag({ dirty, busy, savedAt }),
+          h('span', { className: 'dmp-sub' }, dirty
+            ? L('修改尚未保存，点击「保存配置」生效', 'Unsaved changes — click Save config to apply')
             : L('当前配置已保存生效', 'All changes saved'))))
+    }
+
+    /* ───────── Token节省（全链路省流 + 低频提醒） ───────── */
+    function TokenSaverTab () {
+      const [status, setStatus] = useState(null)
+      const [draft, setDraft] = useState(null)
+      const [audit, setAudit] = useState(null)
+      const [memos, setMemos] = useState([])
+      const [newMemoKey, setNewMemoKey] = useState('')
+      const [newMemoVal, setNewMemoVal] = useState('')
+      const [prefixText, setPrefixText] = useState('')
+      const [dirty, setDirty] = useState(false)
+      const [savedAt, setSavedAt] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [err, setErr] = useState('')
+      const [msg, setMsg] = useState('')
+      const [riskConfirm, setRiskConfirm] = useState(null)
+
+      const confirmRisk = (kind, onConfirm) => {
+        const w = getTokenRiskWarning(kind)
+        if (!w) { onConfirm(); return }
+        setRiskConfirm({ ...w, onConfirm: () => { onConfirm(); setRiskConfirm(null) } })
+      }
+
+      const applyLoaded = (st) => {
+        if (!st?.config) return
+        setStatus(st)
+        setDraft({ ...st.config })
+        setPrefixText((st.config.disabledToolPrefixes || []).join(', '))
+        setDirty(false)
+      }
+
+      const loadAll = useCallback(async () => {
+        setErr('')
+        try {
+          const [st, memoRes] = await Promise.all([
+            api('GET', '/token-saver/config'),
+            api('GET', '/token-saver/memo').catch(() => ({ items: [] })),
+          ])
+          applyLoaded(st)
+          setMemos(Array.isArray(memoRes?.items) ? memoRes.items : [])
+        } catch (e) {
+          setErr(e?.message || L('加载 Token 节省配置失败', 'Failed to load Token Saver config'))
+        }
+      }, [])
+
+      useEffect(() => { void loadAll() }, [loadAll])
+
+      const patchDraft = (patch) => {
+        setDraft((prev) => ({ ...(prev || {}), ...patch }))
+        setDirty(true)
+        setMsg('')
+      }
+
+      const saveConfig = async () => {
+        if (!draft) return
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const disabledToolPrefixes = prefixText.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean)
+          const res = await api('POST', '/token-saver/config', { ...draft, disabledToolPrefixes })
+          applyLoaded(res)
+          if (typeof window.__dmpSetTokenSaverEnabled === 'function') window.__dmpSetTokenSaverEnabled(res?.config?.enabled === true)
+          else notifyTokenSaverChanged(res?.config?.enabled === true)
+          setSavedAt(Date.now())
+          setMsg(L('已保存 Token 节省配置。', 'Token Saver config saved.'))
+        } catch (e) {
+          setErr(e?.message || L('保存失败', 'Save failed'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const runAudit = async () => {
+        setBusy(true); setErr('')
+        try {
+          setAudit(await api('GET', '/token-saver/audit'))
+        } catch (e) {
+          setErr(e?.message || L('审计失败', 'Audit failed'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const dismissAlerts = async (id = 'all') => {
+        try {
+          const res = await api('POST', '/token-saver/alert/dismiss', { id })
+          setStatus(res)
+          notifyTokenSaverChanged(res?.config?.enabled === true)
+        } catch { /* ignore */ }
+      }
+
+      const resetCounters = async () => {
+        try {
+          const res = await api('POST', '/token-saver/stats/reset', {})
+          setStatus(res)
+          setMsg(L('已清零统计计数。', 'Counters reset.'))
+        } catch { /* ignore */ }
+      }
+
+      const addMemo = async () => {
+        if (!newMemoKey.trim() || !newMemoVal.trim()) return
+        setBusy(true); setErr('')
+        try {
+          await api('POST', '/token-saver/memo', { action: 'save', key: newMemoKey.trim(), value: newMemoVal.trim() })
+          setNewMemoKey(''); setNewMemoVal('')
+          const m = await api('GET', '/token-saver/memo')
+          setMemos(Array.isArray(m?.items) ? m.items : [])
+        } catch (e) {
+          setErr(e?.message || L('保存记忆失败', 'Failed to save memo'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const delMemo = async (key) => {
+        try {
+          await api('POST', '/token-saver/memo', { action: 'delete', key })
+          setMemos((prev) => prev.filter((x) => x.key !== key))
+        } catch { /* ignore */ }
+      }
+
+      if (!draft) return h('div', { className: 'dmp-note' }, err || L('正在加载 Token 节省配置…', 'Loading Token Saver…'))
+      const st = status?.stats || {}
+      const alerts = Array.isArray(status?.alerts) ? status.alerts : []
+      const groups = Array.isArray(st.lastTopToolGroups) ? st.lastTopToolGroups : []
+
+      return h('div', { style: { display: 'grid', gap: 12, paddingBottom: 16 } },
+        h('div', { className: 'dmp-cards' },
+          h('div', { className: 'dmp-stat' }, h('b', null, fmtTokens(st.savedTokensEst || 0)), h('span', null, L('累计估算节省 Token', 'Est. tokens saved'))),
+          h('div', { className: 'dmp-stat' }, h('b', null, `${st.lastToolsCount || 0} / ~${fmtTokens(st.lastToolsTokensEst || 0)}`), h('span', null, L('最近工具数 / Schema 占用', 'Tools / Schema est.'))),
+          h('div', { className: 'dmp-stat' }, h('b', null, String(st.prefixChanges || 0)), h('span', null, L('前缀变动次数', 'Prefix churns'))),
+          h('div', { className: 'dmp-stat' }, h('b', null, String(memos.length)), h('span', null, L('事实记忆条数', 'Saved fact memos')))),
+
+        alerts.length ? h('div', { className: 'dmp-alert warn', style: { display: 'grid', gap: 6 } },
+          h('div', { className: 'dmp-inline', style: { justifyContent: 'space-between' } },
+            h('strong', null, L(`待处理省流提醒（${alerts.length}）`, `Token-saving alerts (${alerts.length})`)),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void dismissAlerts('all') }, L('全部忽略', 'Dismiss all'))),
+          alerts.slice(0, 4).map((a) => h('div', { key: a.id, style: { fontSize: 12 } },
+            `${a.message} — ${a.hint}`))) : null,
+
+        h('section', { className: 'dmp-section', style: { borderColor: 'rgba(245,158,11,.45)' } },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('成本分析：当心「省了字数，反而多花钱」（必读）', 'Cost warning: fewer chars can cost MORE (read first)')),
+            h('span', { className: 'dmp-tag warn' }, L('高缓存会话必看', 'Cache-aware'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8, fontSize: 12, lineHeight: 1.6 } },
+            h('div', null,
+              L('大多数云端 API（DeepSeek / Anthropic / OpenAI）的「缓存命中读价」只有正常输入价的 1/10（如 $0.10/1M vs $1/1M）。以第 20 轮 100K 上下文为例：',
+                'Cached reads cost ~10% of uncached input ($0.10/1M vs $1/1M). On a 100K-token, 95%-cached session:')),
+            h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+              h('thead', null, h('tr', null,
+                h('th', null, L('做法', 'Strategy')),
+                h('th', null, L('实际计费明细', 'Billing math')),
+                h('th', null, L('本轮估算费用', 'Turn cost')))),
+              h('tbody', null,
+                h('tr', null,
+                  h('td', null, L('不动旧历史（保缓存命中）', 'Keep history untouched')),
+                  h('td', null, L('命中 98K × $0.10 + 新增 2K × $1.00', '98K cached × $0.10 + 2K new × $1.00')),
+                  h('td', null, h('span', { className: 'dmp-tag ok' }, '$0.0118'))),
+                h('tr', null,
+                  h('td', null, L('强改靠前旧消息（省 30% 字数 → 70K）', 'Rewrite early msg (-30% → 70K)')),
+                  h('td', null, L('前缀断裂：70K × $1.00（缓存全废）', 'Prefix invalidated: 70K × $1.00')),
+                  h('td', null, h('span', { className: 'dmp-tag warn' }, L('$0.0700（贵近 6 倍！）', '$0.0700 (~6x more!)'))))))),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 8 } },
+              h('div', { style: { padding: '6px 9px', border: '1px solid var(--dmp-line)', borderRadius: 7 } },
+                h('strong', { style: { color: '#15803d' } }, L('安全 · 零缓存反噬：', 'Safe (zero cache break): ')),
+                L('新尾部工具输出首次到达压缩并重放、网页 BM25 预压缩、原图缓存缩放、只提示不改请求的提醒开关。', 'Fresh-tail compression with replay, web BM25 precompress, image compression, read-only alerts.')),
+              h('div', { style: { padding: '6px 9px', border: '1px solid var(--dmp-line)', borderRadius: 7 } },
+                h('strong', { style: { color: '#b45309' } }, L('高风险 · 改前缀需谨慎：', 'Risky (mutates prefix): ')),
+                L('中途改 MCP 工具表/精简描述、滑窗折叠旧历史、关闭缓存盈亏保护、中途切表达模式（建议开新会话前固定）。', 'Mid-session tool edits, sliding masking, turning off cache guard, mid-session style switch.'))),
+            h('div', { className: 'dmp-sub' },
+              L('三条铁律：① 保持「前缀缓存盈亏保护」+「分块锚点」常开；② 工具表、系统提示与表达模式只在「开新会话前」调整并固定；③ 宁可在长对话里用 /compact 或新开会话，也别每轮滑窗篡改旧历史。',
+                '3 rules: (1) Keep Cache Guard + Block Anchoring ON; (2) Lock tools/style before starting a session; (3) Prefer /compact or a new session over per-turn sliding rewrites.')))),
+
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('低打扰提醒与表达风格（保 KV 缓存 · 可关可调频）', 'Gentle alerts & concise style')),
+            h('span', { className: 'dmp-grow' }),
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+              h(Switch, { on: draft.enabled === true, onClick: () => patchDraft({ enabled: !(draft.enabled === true) }) }),
+              h('span', null, draft.enabled ? L('已启用', 'On') : L('已关闭', 'Off')))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            h('div', { className: 'dmp-inline', style: { gap: 12, flexWrap: 'wrap', alignItems: 'center' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, { on: draft.sessionAlertEnabled !== false, onClick: () => patchDraft({ sessionAlertEnabled: draft.sessionAlertEnabled === false }) }),
+                h('span', null, L('长对话提醒（建议新开会话或执行 /compact）', 'Long-session /compact alert'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, { on: draft.prefixAlertEnabled !== false, onClick: () => patchDraft({ prefixAlertEnabled: draft.prefixAlertEnabled === false }) }),
+                h('span', null, L('前缀变动提醒（保护 KV 缓存命中率）', 'Prefix-change KV cache alert')))),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 } },
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('提醒冷却间隔（分钟）', 'Alert cooldown (min)')),
+                h('input', { type: 'number', min: 2, max: 180, className: 'dmp-input', value: draft.alertCooldownMin ?? 15, onChange: (e) => patchDraft({ alertCooldownMin: Number(e.target.value) || 15 }) })),
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('长对话轮次阈值', 'Turn threshold')),
+                h('input', { type: 'number', min: 6, max: 200, className: 'dmp-input', value: draft.sessionAlertTurnThreshold ?? 20, onChange: (e) => patchDraft({ sessionAlertTurnThreshold: Number(e.target.value) || 20 }) })),
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('单轮输入估算阈值（Token）', 'Input token threshold')),
+                h('input', { type: 'number', min: 8000, max: 300000, className: 'dmp-input', value: draft.sessionAlertTokenThreshold ?? 60000, onChange: (e) => patchDraft({ sessionAlertTokenThreshold: Number(e.target.value) || 60000 }) })),
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('对话胶囊位置', 'Chip position')),
+                h('select', { className: 'dmp-select', value: draft.chipPosition || 'right', onChange: (e) => patchDraft({ chipPosition: e.target.value }) },
+                  h('option', { value: 'right' }, L('右侧', 'Right')),
+                  h('option', { value: 'left' }, L('左侧', 'Left'))))),
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+              h(Switch, { on: draft.showChip === true, onClick: () => patchDraft({ showChip: !(draft.showChip === true) }) }),
+              h('span', null, L('对话框底下显示「省流」', 'Show composer toggle'))),
+            h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+              h('span', { className: 'dmp-sub' }, L('表达模式（前缀字节级稳定，含 CoD）：', 'Output style (static prefix):')),
+              h('div', { className: 'dmp-seg-group' },
+                [['off', L('关闭', 'Off')], ['concise', L('精简模式', 'Concise')], ['caveman', L('Caveman 极简', 'Caveman')], ['cod', L('CoD 草稿思考', 'CoD Draft')]].map(([k, lb]) =>
+                  h('button', {
+                    key: k, type: 'button',
+                    className: 'dmp-seg-btn' + ((draft.conciseMode || 'off') === k ? ' on' : ''),
+                    onClick: () => {
+                      const cur = draft.conciseMode || 'off'
+                      if (k === cur) return
+                      if (k === 'off') patchDraft({ conciseMode: 'off' })
+                      else confirmRisk('concise_style_on', () => patchDraft({ conciseMode: k }))
+                    },
+                  }, lb)))),
+            h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+              h(Switch, { on: draft.routeHintEnabled === true, onClick: () => patchDraft({ routeHintEnabled: !(draft.routeHintEnabled === true) }) }),
+              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('轻量复杂度路由建议（仿 RouteLLM · 只提示不自动切模型）', 'Complexity routing hint (advisory only)')),
+              st.lastRouteHint ? h('span', { className: 'dmp-tag ' + (st.lastRouteHint.tier === 'simple' ? 'ok' : (st.lastRouteHint.tier === 'complex' ? 'warn' : '')) },
+                L(`最近：${st.lastRouteHint.tier === 'simple' ? '简单' : (st.lastRouteHint.tier === 'complex' ? '复杂' : '标准')} · 建议 ${st.lastRouteHint.suggestedEffort}`,
+                  `Last: ${st.lastRouteHint.tier} · suggest ${st.lastRouteHint.suggestedEffort}`)) : null))),
+
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' }, h('span', null, L('网关动态压缩（RTK / LLMLingua / 旧输出折叠）', 'Dynamic compression (RTK / Extractive / Masking)'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+              h(Switch, {
+                on: draft.cliCompressMode === 'smart',
+                onClick: () => {
+                  if (draft.cliCompressMode === 'smart') patchDraft({ cliCompressMode: 'off' })
+                  else confirmRisk('cli_compress_on', () => patchDraft({ cliCompressMode: 'smart' }))
+                },
+              }),
+              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('RTK 风格工具/终端日志预压缩', 'RTK-style CLI log compression')),
+              h('span', { className: 'dmp-tag ok' }, L('新尾部零代价', '0-break tail')),
+              h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('去 ANSI、合并重复行、保留报错与测试摘要；阈值(字)：', 'Threshold:')),
+              h('input', { type: 'number', min: 600, max: 40000, className: 'dmp-input', style: { width: 92 }, value: draft.cliCompressThresholdChars ?? 2500, onChange: (e) => patchDraft({ cliCompressThresholdChars: Number(e.target.value) || 2500 }) })),
+            h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+              h(Switch, {
+                on: draft.obsMaskMode === 'fold-old',
+                onClick: () => {
+                  if (draft.obsMaskMode === 'fold-old') patchDraft({ obsMaskMode: 'off' })
+                  else confirmRisk('obs_mask_on', () => patchDraft({ obsMaskMode: 'fold-old' }))
+                },
+              }),
+              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('Observation Masking（折叠旧工具输出）', 'Observation Masking')),
+              h('span', { className: 'dmp-tag warn' }, L('受缓存保护', 'Guarded')),
+              h('div', { className: 'dmp-seg-group' },
+                [['block', L('分块锚点', 'Block')], ['sliding', L('滑窗', 'Sliding')]].map(([k, lb]) =>
+                  h('button', {
+                    key: k, type: 'button',
+                    className: 'dmp-seg-btn' + ((draft.obsMaskStrategy || 'block') === k ? ' on' : ''),
+                    onClick: () => {
+                      const cur = draft.obsMaskStrategy || 'block'
+                      if (k === cur) return
+                      if (k === 'sliding') confirmRisk('obs_sliding', () => patchDraft({ obsMaskStrategy: 'sliding' }))
+                      else patchDraft({ obsMaskStrategy: 'block' })
+                    },
+                  }, lb))),
+              (draft.obsMaskStrategy || 'block') === 'block' ? h('label', { className: 'dmp-inline', style: { gap: 4, fontSize: 11.5 } },
+                h('span', { className: 'dmp-sub' }, L('攒满条数：', 'Block:')),
+                h('input', { type: 'number', min: 1, max: 20, className: 'dmp-input', style: { width: 58 }, value: draft.obsBlockSize ?? 4, onChange: (e) => patchDraft({ obsBlockSize: Number(e.target.value) || 4 }) })) : null,
+              h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('保留最近：', 'Keep:')),
+              h('input', { type: 'number', min: 1, max: 12, className: 'dmp-input', style: { width: 58 }, value: draft.obsKeepRecentTurns ?? 3, onChange: (e) => patchDraft({ obsKeepRecentTurns: Number(e.target.value) || 3 }) }),
+              h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('阈值(字)：', 'Min:')),
+              h('input', { type: 'number', min: 400, max: 30000, className: 'dmp-input', style: { width: 84 }, value: draft.obsMaskThresholdChars ?? 2000, onChange: (e) => patchDraft({ obsMaskThresholdChars: Number(e.target.value) || 2000 }) })),
+            h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center', padding: '6px 8px', border: '1px solid var(--dmp-line)', borderRadius: 7 } },
+              h(Switch, {
+                on: draft.cacheGuardEnabled !== false,
+                onClick: () => {
+                  if (draft.cacheGuardEnabled === false) patchDraft({ cacheGuardEnabled: true })
+                  else confirmRisk('cache_guard_off', () => patchDraft({ cacheGuardEnabled: false }))
+                },
+              }),
+              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('前缀缓存盈亏保护（防改写反噬 · Don’t Break the Cache）', 'Prefix cache break-even guard')),
+              h('span', { className: 'dmp-tag ok' }, L('强烈建议常开', 'Recommended')),
+              h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('命中折扣价比：', 'Read ratio:')),
+              h('input', { type: 'number', step: '0.05', min: 0.05, max: 1, className: 'dmp-input', style: { width: 68 }, value: draft.cacheHitDiscountRatio ?? 0.1, onChange: (e) => patchDraft({ cacheHitDiscountRatio: Number(e.target.value) || 0.1 }) }),
+              h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('最大回本轮数：', 'Max payback:')),
+              h('input', { type: 'number', min: 1, max: 30, className: 'dmp-input', style: { width: 58 }, value: draft.cachePaybackTurns ?? 4, onChange: (e) => patchDraft({ cachePaybackTurns: Number(e.target.value) || 4 }) })),
+            h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+              h(Switch, {
+                on: draft.extractiveCompressEnabled === true,
+                onClick: () => {
+                  if (draft.extractiveCompressEnabled === true) patchDraft({ extractiveCompressEnabled: false })
+                  else confirmRisk('extractive_on', () => patchDraft({ extractiveCompressEnabled: true }))
+                },
+              }),
+              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('LLMLingua 式零 LLM 提取压缩（仅作用于动态工具返回）', 'Extractive compression (tool outputs only)')),
+              h('span', { className: 'dmp-tag warn' }, L('可能漏细节', 'May omit lines')),
+              h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('上限(字)：', 'Max chars:')),
+              h('input', { type: 'number', min: 800, max: 20000, className: 'dmp-input', style: { width: 88 }, value: draft.extractiveMaxChars ?? 3200, onChange: (e) => patchDraft({ extractiveMaxChars: Number(e.target.value) || 3200 }) })),
+            h('div', { className: 'dmp-note', style: { margin: 0 } },
+              L(`已累计：RTK 压缩 ${st.cliCompressed || 0} 次 · 折叠旧输出 ${st.obsFolded || 0} 次（分块 ${st.blocksFolded || 0} 批）· 提取压缩 ${st.extractiveCompressed || 0} 次 · 缓存保护拦截 ${st.cacheGuardBlocked || 0} 次（避免浪费 ~${fmtTokens(st.cacheSavedEstTokens || 0)} Token）· 过滤工具 ${st.toolsRemoved || 0} 个。新工具输出首次到达零缓存代价压缩并重放；旧历史仅在盈亏划算或前缀已重置时折叠。`,
+                `Stats: RTK ${st.cliCompressed || 0} · Mask ${st.obsFolded || 0} (blocks ${st.blocksFolded || 0}) · Guard blocked ${st.cacheGuardBlocked || 0} (~${fmtTokens(st.cacheSavedEstTokens || 0)} saved) · Tools removed ${st.toolsRemoved || 0}.`)),
+            st.lastCacheDecision ? h('div', { className: 'dmp-inline', style: { gap: 6, fontSize: 11.5 } },
+              h('span', { className: 'dmp-tag ' + (st.lastCacheDecision.action === 'block' ? 'warn' : 'ok') },
+                st.lastCacheDecision.action === 'block' ? L('最近决策：保护拦截', 'Last: guard blocked') : (st.lastCacheDecision.action === 'wait' ? L('最近决策：攒块等待中', 'Last: waiting block') : L('最近决策：已放行', 'Last: allowed'))),
+              h('span', { className: 'dmp-sub' }, `${st.lastCacheDecision.reason || ''}${st.lastCacheDecision.paybackTurns ? ` · 回本约 ${st.lastCacheDecision.paybackTurns} 轮` : ''}`)) : null)),
+
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' }, h('span', null, L('MCP 工具表精简 & 可选宿主工具（Repo Map / 事实记忆）', 'MCP pruning, Repo Map & Fact Memo'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+              h('span', { className: 'dmp-sub' }, L('工具精简策略：', 'Tool pruning:')),
+              h('span', { className: 'dmp-tag warn' }, L('改最前前缀', 'Front prefix')),
+              h('div', { className: 'dmp-seg-group' },
+                [['off', L('关闭', 'Off')], ['safe-strip', L('压缩冗长描述', 'Trim desc')], ['filter-prefix', L('按前缀过滤 MCP', 'Filter prefixes')]].map(([k, lb]) =>
+                  h('button', {
+                    key: k, type: 'button',
+                    className: 'dmp-seg-btn' + ((draft.toolPruneMode || 'off') === k ? ' on' : ''),
+                    onClick: () => {
+                      const cur = draft.toolPruneMode || 'off'
+                      if (k === cur) return
+                      if (k === 'off') patchDraft({ toolPruneMode: 'off' })
+                      else confirmRisk('tool_prune_on', () => patchDraft({ toolPruneMode: k }))
+                    },
+                  }, lb)))),
+            draft.toolPruneMode === 'filter-prefix' ? h('input', {
+              className: 'dmp-input',
+              placeholder: L('停用的工具名前缀，逗号分隔（如 mcp__unused__, mcp__figma__）', 'Disabled prefixes, comma-separated (e.g. mcp__unused__)'),
+              value: prefixText,
+              onChange: (e) => { setPrefixText(e.target.value); setDirty(true) },
+            }) : null,
+            groups.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+              h('thead', null, h('tr', null, h('th', null, L('工具分组', 'Group')), h('th', null, L('数量', 'Count')), h('th', null, L('每轮估算 Token', 'Est. tokens/turn')))),
+              h('tbody', null, groups.map((g) => h('tr', { key: g.group },
+                h('td', null, g.group), h('td', null, String(g.count)), h('td', null, `~${fmtTokens(g.tokensEst)}`)))))) : null,
+            h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, { on: draft.enableRepoMapTool === true, onClick: () => confirmRisk('mount_tool_on', () => patchDraft({ enableRepoMapTool: !(draft.enableRepoMapTool === true) })) }),
+                h('span', null, L('挂载 dmp_repo_map（代码结构地图，避免盲读整库）', 'Mount dmp_repo_map (lightweight symbol map)'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, { on: draft.enableFactMemoTool === true, onClick: () => confirmRisk('mount_tool_on', () => patchDraft({ enableFactMemoTool: !(draft.enableFactMemoTool === true) })) }),
+                h('span', null, L('挂载 dmp_fact_memo（事实型外部记忆，替代背长历史）', 'Mount dmp_fact_memo (external fact memory)')))))),
+
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('MEMORY.md / 全局规则文件体积审计（只读检查）', 'Context & rules bloat audit')),
+            h('span', { className: 'dmp-grow' }),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void runAudit() }, L('立即扫描', 'Scan now'))),
+          h('div', { className: 'dmp-section-body' },
+            audit ? (audit.files?.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+              h('thead', null, h('tr', null, h('th', null, L('文件', 'File')), h('th', null, L('行数', 'Lines')), h('th', null, L('大小', 'Bytes')), h('th', null, L('估算 Token/轮', 'Est. tok/turn')), h('th', null, L('状态', 'Status')))),
+              h('tbody', null, audit.files.map((f) => h('tr', { key: f.path },
+                h('td', { title: f.path }, f.label),
+                h('td', null, String(f.lines)),
+                h('td', null, `${f.bytes} B`),
+                h('td', null, `~${f.tokensEst}`),
+                h('td', null, h('span', { className: 'dmp-tag ' + (f.bloat ? 'warn' : 'ok') }, f.bloat ? L('偏长建议精简', 'Bloated') : L('紧凑', 'Lean'))))))))
+              : h('div', { className: 'dmp-note' }, L('未检测到常见规则或记忆文件。', 'No rules or memory files found.')))
+              : h('div', { className: 'dmp-note' }, L('点击「立即扫描」检查每轮固定注入的 MEMORY.md / prompt-inject.md 等文件大小（建议控制在 50–100 行内）。', 'Click Scan now to inspect always-injected rules & memory files.')))),
+
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' }, h('span', null, L('事实型外部记忆条目', 'External fact memos'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+            h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+              h('input', { className: 'dmp-input', style: { width: 160 }, placeholder: L('键名 key', 'Key'), value: newMemoKey, onChange: (e) => setNewMemoKey(e.target.value) }),
+              h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 180 }, placeholder: L('精炼事实内容…', 'Concise fact…'), value: newMemoVal, onChange: (e) => setNewMemoVal(e.target.value) }),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !newMemoKey.trim() || !newMemoVal.trim(), onClick: () => void addMemo() }, L('添加', 'Add'))),
+            memos.length ? h('div', { style: { display: 'grid', gap: 4 } }, memos.slice(0, 15).map((m) => h('div', { key: m.key, className: 'dmp-inline', style: { gap: 8, border: '1px solid var(--dmp-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12 } },
+              h('strong', null, m.key),
+              h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: m.value }, m.value),
+              h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void delMemo(m.key) }, L('删', 'Del')))))
+              : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无条目；开启 dmp_fact_memo 后模型也可按需写入和检索。', 'No memos yet.')))),
+
+        err ? h('div', { className: 'dmp-alert err' }, err) : null,
+        msg ? h('div', { className: 'dmp-alert ok' }, msg) : null,
+
+        h('div', { className: 'dmp-sticky-save' + (dirty ? ' dirty' : '') },
+          h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy, onClick: () => void saveConfig() }, busy ? L('保存中…', 'Saving…') : L('保存配置', 'Save config')),
+          h('button', { type: 'button', className: 'dmp-btn', disabled: busy, onClick: () => void resetCounters() }, L('重置统计', 'Reset stats')),
+          renderSaveTag({ dirty, busy, savedAt }),
+          h('span', { className: 'dmp-sub' }, dirty
+            ? L('修改尚未保存，点击「保存配置」生效', 'Unsaved changes — click Save config to apply')
+            : L('当前配置已保存生效', 'All changes saved'))),
+        riskConfirm ? h(ConfirmModal, {
+          title: riskConfirm.title,
+          message: riskConfirm.message,
+          confirmText: riskConfirm.confirmText,
+          danger: riskConfirm.danger,
+          onConfirm: riskConfirm.onConfirm,
+          onCancel: () => setRiskConfirm(null),
+        }) : null)
     }
 
     /* ───────── 诊断（全局） ───────── */
@@ -6004,6 +7442,8 @@ window.__ModuleLoader__.load({
       const [showCodex, setShowCodex] = useState(false)
       const [showOrch, setShowOrch] = useState(false)
       const [showVision, setShowVision] = useState(false)
+      const [showWeb, setShowWeb] = useState(false)
+      const [showTokenSaver, setShowTokenSaver] = useState(true)
       const [showRawHealth, setShowRawHealth] = useState(false)
       useEffect(() => {
         api('GET', '/failures?limit=50').then(setF).catch(() => setF(null))
@@ -6015,6 +7455,8 @@ window.__ModuleLoader__.load({
         }).catch(() => {})
         api('GET', '/orchestrator/config').then((r) => setShowOrch(r?.config?.enabled === true)).catch(() => {})
         api('GET', '/vision-bridge/config').then((r) => setShowVision(r?.config?.enabled === true)).catch(() => {})
+        api('GET', '/web-bridge/config').then((r) => setShowWeb(r?.config?.enabled === true)).catch(() => {})
+        api('GET', '/token-saver/config').then((r) => setShowTokenSaver(r?.config?.enabled !== false)).catch(() => {})
       }, [])
       const toggleWaste = async (on) => {
         setShowWaste(on)
@@ -6048,6 +7490,26 @@ window.__ModuleLoader__.load({
           else notifyVisionChanged(on)
         } catch {
           setShowVision(!on)
+        }
+      }
+      const toggleWeb = async (on) => {
+        setShowWeb(on)
+        try {
+          await api('POST', '/web-bridge/config', { enabled: on })
+          if (window.__dmpSetWebEnabled) window.__dmpSetWebEnabled(on)
+          else notifyWebChanged(on)
+        } catch {
+          setShowWeb(!on)
+        }
+      }
+      const toggleTokenSaver = async (on) => {
+        setShowTokenSaver(on)
+        try {
+          await api('POST', '/token-saver/config', { enabled: on })
+          if (window.__dmpSetTokenSaverEnabled) window.__dmpSetTokenSaverEnabled(on)
+          else notifyTokenSaverChanged(on)
+        } catch {
+          setShowTokenSaver(!on)
         }
       }
       const items = normalizeFailures(f)
@@ -6094,7 +7556,15 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
           h(Switch, { on: showVision, onClick: () => void toggleVision(!showVision) }),
           h('span', { className: 'dmp-note', style: { margin: 0 } }, L('启用「视觉桥接 Vision Bridge」（让纯文本模型识图：网关透明转写 + dmp_inspect_image 追问工具）', 'Enable Vision Bridge (gateway image rewriting + dmp_inspect_image follow-up tool)')),
-          showVision ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('vision') }, L('前往配置视觉模型', 'Configure vision model')) : null))
+          showVision ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('vision') }, L('前往配置视觉模型', 'Configure vision model')) : null),
+        h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
+          h(Switch, { on: showWeb, onClick: () => void toggleWeb(!showWeb) }),
+          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('启用「联网搜索 Web Search」（4 层多引擎搜索与抓取 + 低倍率模型摘要省积分）', 'Enable Web Search (4-layer multi-engine search/fetch + credit-saving summary)')),
+          showWeb ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('web') }, L('前往配置联网搜索', 'Configure web search')) : null),
+        h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
+          h(Switch, { on: showTokenSaver, onClick: () => void toggleTokenSaver(!showTokenSaver) }),
+          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('启用「Token节省」（RTK 日志压缩 / 旧输出折叠 / Repo Map / 事实记忆 / 低频 /compact 与缓存提醒）', 'Enable Token Saver (RTK / masking / Repo Map / fact memo / gentle alerts)')),
+          showTokenSaver ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('tokensaver') }, L('前往配置 Token 节省', 'Configure Token Saver')) : null))
     }
 
     /* ───────── 品牌图标与错误边界 ───────── */
@@ -6121,6 +7591,8 @@ window.__ModuleLoader__.load({
       const [showCodex, setShowCodex] = useState(false)
       const [showOrchestrator, setShowOrchestrator] = useState(false)
       const [showVision, setShowVision] = useState(false)
+      const [showWeb, setShowWeb] = useState(false)
+      const [showTokenSaver, setShowTokenSaver] = useState(true)
       const [backendVer, setBackendVer] = useState('')
       const [wide, setWide] = useState(() => {
         try { return window.localStorage?.getItem('dmp:wideLayout') !== '0' } catch { return true }
@@ -6215,6 +7687,8 @@ window.__ModuleLoader__.load({
               if (req.tab === 'codex') setShowCodex(true)
               if (req.tab === 'orchestrator') setShowOrchestrator(true)
               if (req.tab === 'vision') setShowVision(true)
+              if (req.tab === 'web') setShowWeb(true)
+              if (req.tab === 'tokensaver') setShowTokenSaver(true)
               setTab(req.tab)
               openRequest.tab = ''
             }
@@ -6231,6 +7705,8 @@ window.__ModuleLoader__.load({
           if (pendingTab === 'codex') setShowCodex(true)
           if (pendingTab === 'orchestrator') setShowOrchestrator(true)
           if (pendingTab === 'vision') setShowVision(true)
+          if (pendingTab === 'web') setShowWeb(true)
+          if (pendingTab === 'tokensaver') setShowTokenSaver(true)
           setTab(pendingTab)
         }
         api('GET', '/credit/current').then((r) => {
@@ -6239,6 +7715,8 @@ window.__ModuleLoader__.load({
         }).catch(() => {})
         api('GET', '/orchestrator/config').then((r) => setShowOrchestrator(r?.config?.enabled === true)).catch(() => {})
         api('GET', '/vision-bridge/config').then((r) => setShowVision(r?.config?.enabled === true)).catch(() => {})
+        api('GET', '/web-bridge/config').then((r) => setShowWeb(r?.config?.enabled === true)).catch(() => {})
+        api('GET', '/token-saver/config').then((r) => setShowTokenSaver(r?.config?.enabled !== false)).catch(() => {})
         api('GET', '/overview').then((r) => setBackendVer(r?.backendVersion || 'old')).catch(() => {})
         window.__dmpHideWaste = (hide) => setShowWaste(!hide)
         window.__dmpSetCodexEnabled = (on) => {
@@ -6255,12 +7733,24 @@ window.__ModuleLoader__.load({
           if (!on) setTab((cur) => (cur === 'vision' ? 'providers' : cur))
           notifyVisionChanged(!!on)
         }
+        window.__dmpSetWebEnabled = (on) => {
+          setShowWeb(!!on)
+          if (!on) setTab((cur) => (cur === 'web' ? 'providers' : cur))
+          notifyWebChanged(!!on)
+        }
+        window.__dmpSetTokenSaverEnabled = (on) => {
+          setShowTokenSaver(!!on)
+          if (!on) setTab((cur) => (cur === 'tokensaver' ? 'providers' : cur))
+          notifyTokenSaverChanged(!!on)
+        }
         return () => {
           openListeners.delete(onOpenReq)
           try { delete window.__dmpHideWaste } catch { /* ignore */ }
           try { delete window.__dmpSetCodexEnabled } catch { /* ignore */ }
           try { delete window.__dmpSetOrchestratorEnabled } catch { /* ignore */ }
           try { delete window.__dmpSetVisionEnabled } catch { /* ignore */ }
+          try { delete window.__dmpSetWebEnabled } catch { /* ignore */ }
+          try { delete window.__dmpSetTokenSaverEnabled } catch { /* ignore */ }
         }
       }, [])
 
@@ -6273,8 +7763,10 @@ window.__ModuleLoader__.load({
         ['codex', L('导入到 Codex', 'Import to Codex')],
         ['orchestrator', L('双模型编排', 'Orchestrator')],
         ['vision', L('视觉桥接', 'Vision Bridge')],
+        ['web', L('联网搜索', 'Web Search')],
+        ['tokensaver', L('Token节省', 'Token Saver')],
         ['diag', L('诊断', 'Diagnostics')],
-      ].filter(([k]) => (k !== 'credit' || showWaste) && (k !== 'codex' || showCodex) && (k !== 'orchestrator' || showOrchestrator) && (k !== 'vision' || showVision))
+      ].filter(([k]) => (k !== 'credit' || showWaste) && (k !== 'codex' || showCodex) && (k !== 'orchestrator' || showOrchestrator) && (k !== 'vision' || showVision) && (k !== 'web' || showWeb) && (k !== 'tokensaver' || showTokenSaver))
 
       const cmpSemver = (a, b) => {
         if (a === 'old') return -1
@@ -6325,6 +7817,8 @@ window.__ModuleLoader__.load({
             tab === 'codex' ? h(CodexTab, { key: reloadKey }) : null,
             tab === 'orchestrator' ? h(OrchestratorTab, { key: reloadKey }) : null,
             tab === 'vision' ? h(VisionBridgeTab, { key: reloadKey }) : null,
+            tab === 'web' ? h(WebBridgeTab, { key: reloadKey }) : null,
+            tab === 'tokensaver' ? h(TokenSaverTab, { key: reloadKey }) : null,
             tab === 'diag' ? h(DiagTab, { key: reloadKey }) : null))
     }
 
@@ -6353,12 +7847,14 @@ window.__ModuleLoader__.load({
     function ModelBadge (props) {
       const model = (props && props.model) || {}
       const provider = (props && props.provider) || {}
-      const isMenu = !!(props && props.placement === 'menu')
+      const placement = String((props && props.placement) || '').toLowerCase()
+      const isMenu = placement === 'menu'
+      const isPickerItem = isMenu || placement === 'option' || placement === 'item' || placement === 'list' || placement === 'picker'
       const livePid = provider.id || provider.provider || ''
       const liveMid = model.id || model.model || ''
       useEffect(() => {
-        if (!isMenu && (livePid || liveMid)) reportActiveModelSelection(livePid, liveMid)
-      }, [isMenu, livePid, liveMid])
+        if (!isPickerItem && (livePid || liveMid)) reportActiveModelSelection(livePid, liveMid)
+      }, [isPickerItem, livePid, liveMid])
       if (isMenu) return null
       const name = model.name || model.label || model.id || ''
       if (!name) return null
@@ -6458,14 +7954,15 @@ window.__ModuleLoader__.load({
       }, [load])
 
       const wantPos = status?.chipPosition === 'left' ? 'left' : 'right'
+      const showChip = status?.showChip !== false
       const slotMatch = !slot || wantPos === slot
 
       useEffect(() => {
-        // 未启用或非当前激活槽位时不启动后台轮询定时器
-        if (!status || status.enabled !== true || !slotMatch) return undefined
-        const timer = setInterval(() => { if (!isPageHidden()) void load() }, 6000)
+        // 未启用、隐藏胶囊或非当前激活槽位时不启动后台轮询定时器；启用时每 2.5s 轮询以更快反映阶段颜色切换
+        if (!status || status.enabled !== true || !showChip || !slotMatch) return undefined
+        const timer = setInterval(() => { if (!isPageHidden()) void load() }, 2500)
         return () => clearInterval(timer)
-      }, [status && status.enabled === true, slotMatch, load])
+      }, [status && status.enabled === true, showChip, slotMatch, load])
 
       useEffect(() => {
         if (!open) return undefined
@@ -6477,7 +7974,7 @@ window.__ModuleLoader__.load({
         return () => { document.removeEventListener('mousedown', onDoc); window.removeEventListener('keydown', onEsc) }
       }, [open, load])
 
-      if (!status || status.enabled !== true || !slotMatch) return null
+      if (!status || status.enabled !== true || !showChip || !slotMatch) return null
 
       const sess = status.session || {}
       const presets = Array.isArray(status.presets) ? status.presets : []
@@ -6532,23 +8029,32 @@ window.__ModuleLoader__.load({
       const eRate = activePreset?.executorRate || ''
       const pEffort = activePreset?.planner?.effort || ''
       const eEffort = activePreset?.executor?.effort || ''
-      const chipText = !active
-        ? L('编排 · 关', 'Orch · Off')
-        : phase === 'execute'
-          ? L(`编排 · 执行${sess.execSteps > 0 ? ' · ' + sess.execSteps + '步' : ''}`, `Orch · Exec${sess.execSteps > 0 ? ' · ' + sess.execSteps : ''}`)
-          : L('编排 · 规划', 'Orch · Plan')
-      const chipCls = 'dmp-chip dmp-chip-sub dmp-chip-btn' + (active ? (phase === 'execute' ? ' dmp-chip-orch-exec' : ' dmp-chip-orch-plan') : '')
+      const hasWarning = active && (!configured || Boolean(sess.lastWarning))
+      const isReview = active && !hasWarning && phase === 'plan' && (Boolean(sess.reviewReason) || Number(sess.replanCount || 0) > 0)
+      const isWarn = hasWarning || isReview
+      const stateCls = !active ? '' : (isWarn ? ' dmp-chip-orch-warn' : (phase === 'execute' ? ' dmp-chip-orch-exec' : ' dmp-chip-orch-plan'))
+      const tagCls = !active ? '' : (isWarn ? 'warn' : (phase === 'execute' ? 'ok' : 'accent'))
+      const tagText = !active
+        ? L('未开启', 'Off')
+        : (!configured
+          ? L('未配置', 'Setup')
+          : (sess.lastWarning
+            ? L('告警', 'Warn')
+            : (isReview
+              ? L('复核', 'Review')
+              : (phase === 'execute' ? L('执行', 'Exec') : L('规划', 'Plan')))))
+      const chipText = L('编排', 'Orch')
+      const chipCls = 'dmp-chip dmp-chip-sub dmp-chip-btn' + stateCls
       const popCls = 'dmp-pop dmp-creditcard' + ((slot === 'left' || (!slot && wantPos === 'left')) ? ' dmp-pop-left' : '')
       const tipText = activePreset
-        ? L(`双模型编排（${activePreset.name}）：${pName} → ${eName}`, `Orchestrator (${activePreset.name}): ${pName} → ${eName}`)
-        : L('切换双模型编排（先规划后执行）', 'Toggle Dual-Model Orchestrator')
+        ? L(`双模型编排（${activePreset.name} · ${tagText}）：${pName} → ${eName}`, `Orchestrator (${activePreset.name} · ${tagText}): ${pName} → ${eName}`)
+        : L(`切换双模型编排（${tagText}）`, `Toggle Dual-Model Orchestrator (${tagText})`)
 
       const pop = open ? h('div', { className: popCls },
         h('div', { className: 'dmp-credit-head' },
           h(OrchIcon),
           h('span', { className: 'dmp-credit-title' }, L('双模型编排', 'Orchestrator')),
-          h('span', { className: 'dmp-tag ' + (!active ? '' : (phase === 'execute' ? 'ok' : 'accent')) },
-            !active ? L('未开启', 'Off') : (phase === 'execute' ? L('执行', 'Exec') : L('规划', 'Plan'))),
+          h('span', { className: 'dmp-tag ' + tagCls }, tagText),
           h('span', { className: 'dmp-grow' }),
           h(Switch, { on: active, onClick: () => { if (!busy) void updateSession({ active: !active }) } })),
         presets.length ? h('div', { style: { marginBottom: 6 } },
@@ -6670,6 +8176,7 @@ window.__ModuleLoader__.load({
 
       const cfg = status?.config || null
       const wantPos = cfg?.chipPosition === 'left' ? 'left' : 'right'
+      const showChip = cfg?.showChip !== false
       const slotMatch = !slot || wantPos === slot
 
       useEffect(() => {
@@ -6682,13 +8189,14 @@ window.__ModuleLoader__.load({
         return () => { document.removeEventListener('mousedown', onDoc); window.removeEventListener('keydown', onEsc) }
       }, [open, load])
 
-      if (!cfg || cfg.enabled !== true || !slotMatch) return null
+      if (!cfg || cfg.enabled !== true || !showChip || !slotMatch) return null
 
       const presets = Array.isArray(cfg.presets) ? cfg.presets : []
       const activePreset = presets.find((p) => p.id === cfg.activePresetId) || presets[0] || null
       const active = cfg.active !== false
       const mode = cfg.mode === 'always' ? 'always' : 'auto'
-      const configured = Boolean(cfg.primaryFastModel || cfg.primaryDeepModel || cfg.primaryModel || cfg.fallbackModel)
+      const readyEngines = (Array.isArray(status?.engines) ? status.engines : []).filter((e) => e && e.enabled && e.ready)
+      const configured = Boolean(cfg.primaryFastModel || cfg.primaryDeepModel || cfg.primaryModel || cfg.fallbackModel || readyEngines.length)
       const st = status?.stats || {}
       const degraded = Array.isArray(status?.degradedModels) ? status.degradedModels : []
 
@@ -6722,14 +8230,8 @@ window.__ModuleLoader__.load({
       const fastInfo = shortInfo(cfg.primaryFastModel || cfg.primaryModel)
       const deepInfo = shortInfo(cfg.primaryDeepModel)
       const fInfo = shortInfo(cfg.fallbackModel)
-      const chipText = !active
-        ? L('识图 · 关', 'Vision · Off')
-        : degraded.length
-          ? L('识图 · 备用', 'Vision · Fallback')
-          : mode === 'always'
-            ? L('识图 · 强制', 'Vision · Always')
-            : L('识图 · 自动', 'Vision · Auto')
-      const chipCls = 'dmp-chip dmp-chip-sub dmp-chip-btn' + (active ? (degraded.length ? ' dmp-chip-orch-exec' : (mode === 'always' ? ' dmp-chip-orch-exec' : ' dmp-chip-orch-plan')) : '')
+      const chipText = L('识图', 'Vision')
+      const chipCls = 'dmp-chip dmp-chip-sub dmp-chip-btn' + (active ? (degraded.length ? ' dmp-chip-orch-warn' : (mode === 'always' ? ' dmp-chip-orch-exec' : ' dmp-chip-orch-plan')) : '')
       const popCls = 'dmp-pop dmp-creditcard' + ((slot === 'left' || (!slot && wantPos === 'left')) ? ' dmp-pop-left' : '')
       const tipText = activePreset
         ? L(`视觉桥接（${activePreset.name}）：粗 ${fastInfo.name} · 细 ${deepInfo.name} → 备 ${fInfo.name}`, `Vision Bridge (${activePreset.name}): F ${fastInfo.name} · D ${deepInfo.name} → B ${fInfo.name}`)
@@ -6802,6 +8304,205 @@ window.__ModuleLoader__.load({
       return h(VisionChipBody, { ...(props || {}), slot: 'left' })
     }
 
+    function WebIcon () {
+      return h('svg', { width: 13, height: 13, viewBox: '0 0 16 16', fill: 'none', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round', style: { flex: 'none' } },
+        h('circle', { cx: 8, cy: 8, r: 6.2 }),
+        h('path', { d: 'M1.8 8h12.4M8 1.8c1.8 2 1.8 10.4 0 12.4M8 1.8c-1.8 2-1.8 10.4 0 12.4' }))
+    }
+
+    function WebBridgeChipBody ({ slot }) {
+      ensureCss()
+      const [status, setStatus] = useState(null)
+      const [open, setOpen] = useState(false)
+      const [busy, setBusy] = useState(false)
+      const [err, setErr] = useState('')
+      const wrapRef = useRef(null)
+      const reqSeq = useRef(0)
+
+      const load = useCallback(() => {
+        const seq = ++reqSeq.current
+        return api('GET', '/web-bridge/config').then((res) => {
+          if (seq === reqSeq.current) setStatus(res)
+        }).catch(() => {
+          if (seq === reqSeq.current) setStatus((prev) => prev || { config: { enabled: false } })
+        })
+      }, [])
+
+      useEffect(() => {
+        void load()
+        const onChanged = () => { void load() }
+        const onVis = () => { if (!isPageHidden()) void load() }
+        window.addEventListener('dmp:web-changed', onChanged)
+        window.addEventListener('focus', onChanged)
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', onVis)
+        }
+        return () => {
+          window.removeEventListener('dmp:web-changed', onChanged)
+          window.removeEventListener('focus', onChanged)
+          if (typeof document !== 'undefined' && document.removeEventListener) {
+            document.removeEventListener('visibilitychange', onVis)
+          }
+          reqSeq.current++
+        }
+      }, [load])
+
+      const cfg = status?.config || null
+      const wantPos = cfg?.chipPosition === 'left' ? 'left' : 'right'
+      const showChip = cfg?.showChip !== false
+      const slotMatch = !slot || wantPos === slot
+
+      useEffect(() => {
+        if (!open) return undefined
+        void load()
+        const onDoc = (e) => { if (wrapRef.current && typeof wrapRef.current.contains === 'function' && !wrapRef.current.contains(e.target)) setOpen(false) }
+        const onEsc = (e) => { if (e.key === 'Escape') setOpen(false) }
+        document.addEventListener('mousedown', onDoc)
+        window.addEventListener('keydown', onEsc)
+        return () => { document.removeEventListener('mousedown', onDoc); window.removeEventListener('keydown', onEsc) }
+      }, [open, load])
+
+      if (!cfg || cfg.enabled !== true || !showChip || !slotMatch) return null
+
+      const active = cfg.active !== false
+      const summaryMode = cfg.summaryMode || 'auto'
+      const st = status?.stats || {}
+
+      const patchConfig = async (patch, closeAfter = false) => {
+        ++reqSeq.current
+        setBusy(true); setErr('')
+        try {
+          const res = await api('POST', '/web-bridge/config', patch)
+          setStatus(res)
+          if (closeAfter) setOpen(false)
+          notifyWebChanged(res?.config?.enabled === true)
+        } catch (e) {
+          setErr(e?.message || L('更新联网搜索状态失败', 'Failed to update web search'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const chipText = L('搜索', 'Search')
+      const chipCls = 'dmp-chip dmp-chip-sub dmp-chip-btn' + (active ? (summaryMode === 'off' ? ' dmp-chip-orch-exec' : ' dmp-chip-orch-plan') : '')
+      const popCls = 'dmp-pop dmp-creditcard' + ((slot === 'left' || (!slot && wantPos === 'left')) ? ' dmp-pop-left' : '')
+
+      const pop = open ? h('div', { className: popCls },
+        h('div', { className: 'dmp-credit-head' },
+          h(WebIcon),
+          h('span', { className: 'dmp-credit-title' }, L('联网搜索', 'Web Search')),
+          h('span', { className: 'dmp-tag ' + (!active ? '' : 'ok') }, !active ? L('已暂停', 'Off') : L(`引擎 ${status.readyEngines || 0}`, `Engines ${status.readyEngines || 0}`)),
+          h('span', { className: 'dmp-grow' }),
+          h(Switch, { on: active, onClick: () => { if (!busy) void patchConfig({ active: !active }) } })),
+        h('div', { className: 'dmp-inline', style: { gap: 6, marginTop: 4, alignItems: 'center' } },
+          h('div', { className: 'dmp-seg-group' },
+            h('button', { type: 'button', className: 'dmp-seg-btn' + (summaryMode === 'auto' ? ' on' : ''), disabled: busy, onClick: () => void patchConfig({ summaryMode: 'auto' }) }, L('自动压缩', 'Auto')),
+            h('button', { type: 'button', className: 'dmp-seg-btn' + (summaryMode === 'always' ? ' on' : ''), disabled: busy, onClick: () => void patchConfig({ summaryMode: 'always' }) }, L('始终压缩', 'Always')),
+            h('button', { type: 'button', className: 'dmp-seg-btn' + (summaryMode === 'off' ? ' on exec' : ''), disabled: busy, onClick: () => void patchConfig({ summaryMode: 'off' }) }, L('仅原文', 'Raw'))),
+          h('span', { className: 'dmp-grow' }),
+          h('span', { className: 'dmp-credit-sub', style: { margin: 0 } }, L(`搜 ${st.searchCalls || 0} · 抓 ${st.fetchCalls || 0}${st.savedCharsTotal ? ` · 省 ${st.savedRatio || 0}%` : ''}`, `S ${st.searchCalls || 0} · F ${st.fetchCalls || 0}${st.savedCharsTotal ? ` · -${st.savedRatio || 0}%` : ''}`))),
+        err ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2, color: '#dc2626' } }, err) : null,
+        h('div', { className: 'dmp-credit-foot', style: { flexWrap: 'wrap' } },
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { setOpen(false); requestOpenTab('web') } }, L('配置联网搜索', 'Configure')),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void patchConfig({ chipPosition: wantPos === 'left' ? 'right' : 'left' }, true) },
+            wantPos === 'left' ? L('移到右侧', 'Move right') : L('移到左侧', 'Move left')))) : null
+
+      return h('span', { ref: wrapRef, className: 'dmp-chip-wrap' },
+        h('button', {
+          type: 'button',
+          className: chipCls,
+          title: L(
+            `联网搜索（${!active ? '已关闭' : (summaryMode === 'off' ? '仅原文' : '省积分')} · 就绪 ${status.readyEngines || 0} 引擎）`,
+            `Web Search (${!active ? 'Off' : (summaryMode === 'off' ? 'Raw' : 'Credit-saving')} · ${status.readyEngines || 0} engines)`,
+          ),
+          onClick: () => setOpen((v) => !v),
+        }, h(WebIcon), h('span', { className: 'dmp-chip-dot' }), h('span', null, chipText)),
+        pop)
+    }
+    function WebBridgeChipRight (props) {
+      return h(WebBridgeChipBody, { ...(props || {}), slot: 'right' })
+    }
+    function WebBridgeChipLeft (props) {
+      return h(WebBridgeChipBody, { ...(props || {}), slot: 'left' })
+    }
+
+    function TokenSaverChipBody ({ slot }) {
+      ensureCss()
+      const [status, setStatus] = useState(null)
+      const [open, setOpen] = useState(false)
+      const wrapRef = useRef(null)
+      const load = useCallback(() => {
+        return api('GET', '/token-saver/config').then((res) => setStatus(res)).catch(() => {})
+      }, [])
+      useEffect(() => {
+        void load()
+        const onChanged = () => { void load() }
+        window.addEventListener('dmp:token-saver-changed', onChanged)
+        window.addEventListener('focus', onChanged)
+        return () => {
+          window.removeEventListener('dmp:token-saver-changed', onChanged)
+          window.removeEventListener('focus', onChanged)
+        }
+      }, [load])
+      const cfg = status?.config || null
+      const wantPos = cfg?.chipPosition === 'left' ? 'left' : 'right'
+      const showChip = cfg?.showChip === true
+      const slotMatch = !slot || wantPos === slot
+      useEffect(() => {
+        if (!cfg || cfg.enabled !== true || !showChip || !slotMatch) return undefined
+        const timer = setInterval(() => { if (!isPageHidden()) void load() }, 15000)
+        return () => clearInterval(timer)
+      }, [cfg && cfg.enabled === true, showChip, slotMatch, load])
+      useEffect(() => {
+        if (!open) return undefined
+        void load()
+        const onDoc = (e) => { if (wrapRef.current && typeof wrapRef.current.contains === 'function' && !wrapRef.current.contains(e.target)) setOpen(false) }
+        const onEsc = (e) => { if (e.key === 'Escape') setOpen(false) }
+        document.addEventListener('mousedown', onDoc)
+        window.addEventListener('keydown', onEsc)
+        return () => { document.removeEventListener('mousedown', onDoc); window.removeEventListener('keydown', onEsc) }
+      }, [open, load])
+      if (!cfg || cfg.enabled !== true || !showChip || !slotMatch) return null
+      const alerts = Array.isArray(status?.alerts) ? status.alerts : []
+      const st = status?.stats || {}
+      const chipCls = 'dmp-chip dmp-chip-sub dmp-chip-btn' + (alerts.length ? ' dmp-chip-orch-warn' : ' dmp-chip-orch-plan')
+      const popCls = 'dmp-pop dmp-creditcard' + ((slot === 'left' || (!slot && wantPos === 'left')) ? ' dmp-pop-left' : '')
+      const dismissAll = async () => {
+        try {
+          const res = await api('POST', '/token-saver/alert/dismiss', { id: 'all' })
+          setStatus(res)
+        } catch { /* ignore */ }
+      }
+      const pop = open ? h('div', { className: popCls },
+        h('div', { className: 'dmp-credit-head' },
+          h('span', { className: 'dmp-credit-title' }, L('Token 节省', 'Token Saver')),
+          h('span', { className: 'dmp-tag ' + (alerts.length ? 'warn' : 'ok') }, alerts.length ? L(`提醒 ${alerts.length}`, `${alerts.length} alert`) : L('正常', 'OK')),
+          h('span', { className: 'dmp-grow' })),
+        h('div', { className: 'dmp-credit-sub', style: { marginLeft: 0 } },
+          L(`已省 ~${fmtTokens(st.savedTokensEst || 0)} · 缓存拦截 ${st.cacheGuardBlocked || 0} · 工具 ${st.lastToolsCount || 0} (~${fmtTokens(st.lastToolsTokensEst || 0)}) · 前缀变动 ${st.prefixChanges || 0}`,
+            `Saved ~${fmtTokens(st.savedTokensEst || 0)} · Guard ${st.cacheGuardBlocked || 0} · Tools ${st.lastToolsCount || 0} · Churn ${st.prefixChanges || 0}`)),
+        st.lastRouteHint ? h('div', { className: 'dmp-credit-sub', style: { marginLeft: 0 } },
+          L(`最近提问复杂度：${st.lastRouteHint.tier === 'simple' ? '简单' : (st.lastRouteHint.tier === 'complex' ? '复杂' : '标准')} · 建议 ${st.lastRouteHint.suggestedEffort} 档`,
+            `Last complexity: ${st.lastRouteHint.tier} · suggest ${st.lastRouteHint.suggestedEffort}`)) : null,
+        alerts.length ? h('div', { style: { display: 'grid', gap: 4, marginTop: 6 } },
+          alerts.slice(0, 2).map((a) => h('div', { key: a.id, className: 'dmp-credit-warn', style: { marginLeft: 0, color: '#b45309' } }, `${a.message} · ${a.hint}`))) : null,
+        h('div', { className: 'dmp-credit-foot', style: { flexWrap: 'wrap' } },
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { setOpen(false); requestOpenTab('tokensaver') } }, L('配置 Token 节省', 'Configure')),
+          alerts.length ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void dismissAll() }, L('知道了', 'Dismiss')) : null)) : null
+      const saveIcon = h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
+        h('path', { d: 'M13 2 3 14h9l-1 8 10-12h-9l1-8z' }))
+      return h('span', { ref: wrapRef, className: 'dmp-chip-wrap' },
+        h('button', {
+          type: 'button',
+          className: chipCls,
+          title: alerts.length ? alerts[0].message : L(`Token 节省（已省 ~${fmtTokens(st.savedTokensEst || 0)}）`, `Token Saver (~${fmtTokens(st.savedTokensEst || 0)} saved)`),
+          onClick: () => setOpen((v) => !v),
+        }, saveIcon, h('span', { className: 'dmp-chip-dot' }), h('span', null, L('省流', 'Save'))),
+        pop)
+    }
+    function TokenSaverChipRight (props) { return h(TokenSaverChipBody, { ...(props || {}), slot: 'right' }) }
+    function TokenSaverChipLeft (props) { return h(TokenSaverChipBody, { ...(props || {}), slot: 'left' }) }
+
     function CreditChipBody ({ sessionIdProp, liveProviderProp, liveModelProp }) {
       ensureCss()
       const NAMES = {
@@ -6838,8 +8539,11 @@ window.__ModuleLoader__.load({
 
       const load = useCallback((forceRefresh = false, overrideSel = null) => {
         const sid = String(sessionIdProp || readCurrentSessionId() || '').trim()
-        const wantProv = String(overrideSel?.provider || liveProviderProp || liveSelection.provider || '').trim()
-        const wantModel = String(overrideSel?.model || liveModelProp || liveSelection.model || '').trim()
+        // 严格以当前会话 reactive hook (liveProviderProp) 为第一权威；
+        // 有 sessionId 时不回退全局 liveSelection，避免识图/切会话/下拉渲染把其它供应商（如 local-qoder）串到当前会话。
+        const hasSessionSel = Boolean(liveProviderProp)
+        const wantProv = String(liveProviderProp || (!sid ? (overrideSel?.provider || liveSelection.provider) : '') || '').trim()
+        const wantModel = String((hasSessionSel ? liveModelProp : '') || (!sid ? (overrideSel?.model || liveSelection.model) : '') || '').trim()
         const nextNorm = normProv(wantProv)
         if (nextNorm && curProviderRef.current && nextNorm !== curProviderRef.current) {
           setSwitching(true)
@@ -6886,6 +8590,7 @@ window.__ModuleLoader__.load({
           if (now && now !== lastModel) { lastModel = now; void load(false) }
         }
         const onActiveModel = (ev) => {
+          if (liveProviderProp || sessionIdProp) return
           const d = (ev && ev.detail) || null
           if (!isPageHidden()) void load(false, d)
         }
@@ -6985,7 +8690,11 @@ window.__ModuleLoader__.load({
       const subLabel = useTd ? L('今日入 ', 'Today in ') : L('近24小时入 ', '24h in ')
       const label = NAMES[pid] || mt.label || (pid ? pid.charAt(0).toUpperCase() + pid.slice(1) : L('积分', 'Credits'))
       const account = data?.accountChat ? '' : data?.account || cur?.account || mt?.account || ''
-      const warn = data?.accountChat ? L('当前对话的积分消耗尚未核验。请查看服务商账单。', 'Credit use is unverified. Check the provider billing page.') : cur && Number(cur.expiring) > 0
+      const warn = data?.accountChat
+        ? L('当前对话的积分消耗尚未核验。请查看服务商账单。', 'Credit use is unverified. Check the provider billing page.')
+        : (!cur && data && pid)
+          ? L(`当前供应商（${label}）暂未返回积分余额接口，切回有余额的供应商会自动显示。`, `${label} did not report a credit balance.`)
+          : cur && Number(cur.expiring) > 0
         ? (account ? account + L('：', ': ') : '') + fmt(cur.expiring) + L(' 积分将在本周期结束时作废', ' credits expire this period')
         : ''
       const pop = open ? h('div', { className: 'dmp-pop dmp-creditcard' },
@@ -7011,7 +8720,9 @@ window.__ModuleLoader__.load({
       const btn = h('button', {
         type: 'button',
         className: 'dmp-chip dmp-chip-sub dmp-chip-btn',
-        title: L('当前模型的供应商剩余积分（随模型切换自动更新）', 'Credits of the provider serving the current model'),
+        title: (!cur && data && pid)
+          ? L(`${label} 暂未返回积分余额接口（当前模型所在供应商）`, `${label} did not report a credit balance`)
+          : L('当前模型的供应商剩余积分（随模型切换自动更新）', 'Credits of the provider serving the current model'),
         onClick: () => { const next = !open; setOpen(next); if (next) void load() },
       }, L('积分 ', 'Credits '), switching ? '…' : ((cur && fmt(cur.amount !== undefined ? cur.amount : cur.remain)) || (data ? '—' : '…')))
       return h('span', { ref: wrapRef, className: 'dmp-chip-wrap' }, btn, pop)
@@ -7105,6 +8816,14 @@ window.__ModuleLoader__.load({
         }, VisionChipLeft))
       } catch (e) { console.warn('[dsh-model-providers] 视觉桥接左侧开关注册失败', e) }
       try {
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'dsh-model-providers-web-left',
+          order: 27,
+          label: () => L('联网搜索', 'Web Search'),
+        }, WebBridgeChipLeft))
+      } catch (e) { console.warn('[dsh-model-providers] 联网搜索左侧开关注册失败', e) }
+      try {
         ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
           name: 'conversation.input.right',
           id: 'dsh-model-providers-orchestrator',
@@ -7120,6 +8839,30 @@ window.__ModuleLoader__.load({
           label: () => L('视觉桥接', 'Vision Bridge'),
         }, VisionChipRight))
       } catch (e) { console.warn('[dsh-model-providers] 视觉桥接开关注册失败', e) }
+      try {
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'dsh-model-providers-tokensaver-left',
+          order: 28,
+          label: () => L('Token 节省', 'Token Saver'),
+        }, TokenSaverChipLeft))
+      } catch (e) { console.warn('[dsh-model-providers] Token 节省左侧开关注册失败', e) }
+      try {
+        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right',
+          id: 'dsh-model-providers-web',
+          order: 37,
+          label: () => L('联网搜索', 'Web Search'),
+        }, WebBridgeChipRight))
+      } catch (e) { console.warn('[dsh-model-providers] 联网搜索开关注册失败', e) }
+      try {
+        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right',
+          id: 'dsh-model-providers-tokensaver',
+          order: 38,
+          label: () => L('Token 节省', 'Token Saver'),
+        }, TokenSaverChipRight))
+      } catch (e) { console.warn('[dsh-model-providers] Token 节省开关注册失败', e) }
       try {
         ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
           name: 'conversation.input.right',

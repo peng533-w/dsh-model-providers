@@ -38,6 +38,10 @@ const DEFAULT_PRESET = Object.freeze({
   reviewEverySteps: 25,
   maxReplans: 3,
   allowDirectQa: true,
+  autoTierRouting: false,
+  compactHandoff: true,
+  dynamicEffort: false,
+  simpleExecEffort: 'low',
 })
 
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'shell', 'run_command'])
@@ -139,6 +143,11 @@ function normalizePreset(raw, index = 0) {
   const reviewEverySteps = clampInt(src.reviewEverySteps, 25, 0, 200)
   const maxReplans = clampInt(src.maxReplans, 3, 0, 20)
   const allowDirectQa = src.allowDirectQa !== undefined ? src.allowDirectQa !== false : true
+  const autoTierRouting = src.autoTierRouting === true
+  const compactHandoff = src.compactHandoff !== undefined ? src.compactHandoff !== false : true
+  const dynamicEffort = src.dynamicEffort === true
+  const rawSimple = String(src.simpleExecEffort || 'low').trim().toLowerCase()
+  const simpleExecEffort = ['off', 'low', 'medium'].includes(rawSimple) ? rawSimple : 'low'
   return {
     id,
     name,
@@ -149,6 +158,10 @@ function normalizePreset(raw, index = 0) {
     reviewEverySteps,
     maxReplans,
     allowDirectQa,
+    autoTierRouting,
+    compactHandoff,
+    dynamicEffort,
+    simpleExecEffort,
   }
 }
 
@@ -179,6 +192,7 @@ export function normalizeOrchestratorConfig(raw) {
   const src = raw && typeof raw === 'object' ? raw : {}
   const enabled = src.enabled === true
   const defaultSessionActive = src.defaultSessionActive === true
+  const showChip = src.showChip !== undefined ? src.showChip !== false : true
   const rawPos = String(src.chipPosition || 'right').trim().toLowerCase()
   const chipPosition = VALID_CHIP_POSITIONS.has(rawPos) ? rawPos : 'right'
   const rawPresets = Array.isArray(src.presets) ? src.presets : []
@@ -203,6 +217,7 @@ export function normalizeOrchestratorConfig(raw) {
   return {
     enabled,
     defaultSessionActive,
+    showChip,
     chipPosition,
     activePresetId,
     presets,
@@ -241,6 +256,10 @@ export function isReadOnlyShellCommand(cmd) {
   const strippedRedirects = text
     .replace(/\b\d+>&\d+\b/g, ' ')
     .replace(/(?:[12]?>>?|\*>?)\s*(?:\/dev\/null|\$null)\b/gi, ' ')
+  // 单引号内内容在 POSIX/PowerShell 中不会触发命令替换；双引号内 $(...) 与反引号仍会执行（CWE-78）
+  const withoutSingleQuoted = strippedRedirects.replace(/'[^']*'/g, "''")
+  if (/\$\(/.test(withoutSingleQuoted) || /`/.test(withoutSingleQuoted)) return false
+
   // 去掉引号内字符串字面量再检测重定向符 `>` 与命令位动词，避免 grep "a>b" 或 type README.md 误报
   const withoutQuoted = strippedRedirects
     .replace(/'(?:\\.|[^'\\])*'/g, "''")
@@ -310,6 +329,9 @@ export function buildPlannerPrompt(preset = DEFAULT_PRESET) {
   ]
   if (allowDirectQa) {
     lines.push('- **Pure Q&A / review / explanation** (no file edits or external actions needed): answer directly and stop. Do NOT call `dmp_exit_plan_mode`.')
+  }
+  if (preset.autoTierRouting === true) {
+    lines.push('- **Token-saving tier routing**: for trivial single-file edits, keep exploration minimal (0–1 reads) and hand off a concise plan immediately to the cheaper execution model.')
   }
   lines.push(
     '- **Small follow-ups** whose edits are already clear: skip redundant exploration and call `dmp_exit_plan_mode` immediately with a crisp 1–2 sentence plan.',
@@ -530,6 +552,13 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
       st.lastWarning = '当前预设未配置完整模型，已回退会话当前模型。'
       return syncOnly ? false : Promise.resolve(false)
     }
+    const wantEffort = (
+      st.phase === 'execute' &&
+      preset.dynamicEffort === true &&
+      preset.simpleExecEffort &&
+      st.currentPlan &&
+      st.currentPlan.length < 400
+    ) ? preset.simpleExecEffort : target.effort
     if (syncOnly) {
       let providers = null
       try {
@@ -540,7 +569,7 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         st.lastWarning = `目标供应商 ${target.provider} 当前未注册，已回退会话当前模型。`
         return false
       }
-      const effectiveEffort = resolveValidatedEffort(target.provider, target.model, target.effort, { syncOnly: true })
+      const effectiveEffort = resolveValidatedEffort(target.provider, target.model, wantEffort, { syncOnly: true })
       return commitAgentModelSelection(agent, st, target, effectiveEffort)
     }
     return (async () => {
@@ -550,7 +579,7 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         st.lastWarning = `目标供应商 ${target.provider} 当前未注册，已回退会话当前模型。`
         return false
       }
-      const effectiveEffort = await resolveValidatedEffort(target.provider, target.model, target.effort, { signal, syncOnly: false })
+      const effectiveEffort = await resolveValidatedEffort(target.provider, target.model, wantEffort, { signal, syncOnly: false })
       if (!config.enabled || !st.active) return false
       return commitAgentModelSelection(agent, st, target, effectiveEffort)
     })()
@@ -831,10 +860,13 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         st.pendingReviewNotice = null
         st.updatedAt = Date.now()
         await applyModelSelectionForAgent(agent, { signal: exec?.signal })
+        const preset = getPresetById(st.presetId)
         return {
           ok: true,
           phase: 'execute',
-          message: 'Plan accepted. Execution phase is now active on the execution model with full tools; carry out the plan and verify.',
+          message: preset.compactHandoff !== false
+            ? 'Plan accepted. Execution phase is active with full tools. Follow ONLY the distilled plan above and avoid re-reading files already summarized in planning.'
+            : 'Plan accepted. Execution phase is now active on the execution model with full tools; carry out the plan and verify.',
         }
       },
     }
@@ -1269,6 +1301,7 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
       ok: true,
       enabled: config.enabled === true,
       defaultSessionActive: config.defaultSessionActive === true,
+      showChip: config.showChip !== false,
       chipPosition: config.chipPosition || 'right',
       runtimeReady: Boolean(rtCtx),
       runtimeMounted: mounted,
@@ -1291,6 +1324,10 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
           reviewEverySteps: p.reviewEverySteps,
           maxReplans: p.maxReplans,
           allowDirectQa: p.allowDirectQa,
+          autoTierRouting: p.autoTierRouting === true,
+          compactHandoff: p.compactHandoff !== false,
+          dynamicEffort: p.dynamicEffort === true,
+          simpleExecEffort: p.simpleExecEffort || 'low',
         }
       }),
       session: {
@@ -1396,6 +1433,7 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
     const next = structuredClone(config)
     if (typeof src.enabled === 'boolean') next.enabled = src.enabled
     if (typeof src.defaultSessionActive === 'boolean') next.defaultSessionActive = src.defaultSessionActive
+    if (typeof src.showChip === 'boolean') next.showChip = src.showChip
     if (typeof src.chipPosition === 'string') next.chipPosition = src.chipPosition
     if (Array.isArray(src.presets)) {
       next.presets = src.presets

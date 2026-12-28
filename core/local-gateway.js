@@ -1123,8 +1123,10 @@ export function createLocalGateway ({
   huaweiRetryDelaysMs = [1200, 2500, 4000],
   codeartsBaseUrl = '',
   visionBridge: initialVisionBridge = null,
+  tokenSaver: initialTokenSaver = null,
 } = {}) {
   let visionBridge = initialVisionBridge
+  let tokenSaver = initialTokenSaver
   let server = null
   let starting = null
   let listeningPort = 0
@@ -1139,6 +1141,15 @@ export function createLocalGateway ({
   const semaphores = new Map()
   const snapshotOpts = codeartsBaseUrl ? { codeartsBaseUrl } : undefined
   const usageRecorder = modelHome ? createGatewayUsageRecorder({ modelHome }) : null
+
+  function resolveCallVia (req, baseVia) {
+    const h = req?.headers
+    if (h) {
+      if (String(h['x-dmp-vision-internal'] || '').trim() === '1') return `${baseVia}-vision-internal`
+      if (String(h['x-dmp-web-internal'] || '').trim() === '1') return `${baseVia}-web-internal`
+    }
+    return baseVia
+  }
 
   function recordCall ({ entry, modelAlias, tap, usage, startedAt, failed = false, via = 'gateway' }) {
     if (!usageRecorder) return
@@ -1321,13 +1332,14 @@ export function createLocalGateway ({
   }
 
   function checkAuth (req, snap) {
-    const auth = String(req.headers.authorization || '')
-    const m = /^Bearer\s+(.+)$/i.exec(auth.trim())
+    const auth = String(req.headers.authorization || '').trim()
+    const m = /^bearer\s+(.+)$/i.exec(auth)
     const tok = m ? m[1].trim() : ''
     if (!tok) return false
     const diskKeys = Array.isArray(snap?.accessKeys) ? snap.accessKeys : (Array.isArray(snap) ? snap : [])
     const diskGwKey = snap && !Array.isArray(snap) ? String(snap.gatewayKey || '').trim() : ''
-    const valid = [activeKey, diskGwKey, String(process.env.DSH_MODEL_API_KEY || '').trim(), ...diskKeys].filter(Boolean)
+    const envKey = String(process.env.DSH_MODEL_API_KEY || '').trim()
+    const valid = [activeKey, diskGwKey, envKey, ...diskKeys].filter(Boolean)
     return valid.some((k) => safeEq(tok, k))
   }
 
@@ -1358,13 +1370,22 @@ export function createLocalGateway ({
         }
       } catch { /* bridge failure should not crash gateway */ }
     }
+    const isInternalCall = String(req.headers['x-dmp-vision-internal'] || '').trim() === '1' || String(req.headers['x-dmp-web-internal'] || '').trim() === '1'
+    if (tokenSaver && !isInternalCall) {
+      try {
+        const sessKey = String(req.headers['x-session-id'] || req.headers['x-dsh-session-id'] || payload?.session_id || target?.entry?.name || 'default')
+        const tsRes = tokenSaver.analyzeAndRewriteChatPayload(payload, { sessionKey: sessKey })
+        if (tsRes?.modified && tsRes.payload) payload = tsRes.payload
+        if (tsRes?.savedChars > 0) res.setHeader('X-Dmp-Token-Saved-Chars', String(tsRes.savedChars))
+      } catch { /* token-saver failure should never break gateway */ }
+    }
     const wantStream = payload?.stream === true
     const startedAt = Date.now()
     const modelAlias = target.model?.alias || String(payload?.model || target.upstreamModel || '')
     if (target.entry.account) {
       return serveAccountChat({
         req, res, body: payload, responses: false, target, routes: accounts, writeJson,
-        onUsage: (u, failed) => recordCall({ entry: target.entry, modelAlias, usage: u, startedAt, failed, via: 'gateway-account' }),
+        onUsage: (u, failed) => recordCall({ entry: target.entry, modelAlias, usage: u, startedAt, failed, via: resolveCallVia(req, 'gateway-account') }),
       })
     }
     const upstreamStream = target.entry.forceStream ? true : wantStream
@@ -1402,7 +1423,7 @@ export function createLocalGateway ({
         reqFailed = true
         throw e
       } finally {
-        recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: 'gateway-adapter' })
+        recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway-adapter') })
         guard.dispose()
       }
     }
@@ -1550,7 +1571,7 @@ export function createLocalGateway ({
       if (activeStream && !activeStream.destroyed) {
         try { activeStream.destroy() } catch { /* ignore */ }
       }
-      recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: 'gateway' })
+      recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway') })
       releaseSlot()
       guard.dispose()
     }
@@ -1611,7 +1632,7 @@ export function createLocalGateway ({
     if (target.entry.account) {
       return serveAccountChat({
         req, res, body: payload, responses: true, target, routes: accounts, writeJson,
-        onUsage: (u, failed) => recordCall({ entry: target.entry, modelAlias, usage: u, startedAt, failed, via: 'gateway-account-responses' }),
+        onUsage: (u, failed) => recordCall({ entry: target.entry, modelAlias, usage: u, startedAt, failed, via: resolveCallVia(req, 'gateway-account-responses') }),
       })
     }
     const wantStream = payload?.stream === true
@@ -1703,7 +1724,7 @@ export function createLocalGateway ({
         reqFailed = true
         throw e
       } finally {
-        recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: 'gateway-responses' })
+        recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway-responses') })
         guard.dispose()
       }
     }
@@ -1922,7 +1943,7 @@ export function createLocalGateway ({
       if (activeStream && !activeStream.destroyed) {
         try { activeStream.destroy() } catch { /* ignore */ }
       }
-      recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: 'gateway-responses' })
+      recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway-responses') })
       releaseSlot()
       guard.dispose()
     }
@@ -2054,6 +2075,7 @@ export function createLocalGateway ({
     status,
     accounts,
     setVisionBridge: (vb) => { visionBridge = vb || null },
+    setTokenSaver: (ts) => { tokenSaver = ts || null },
     getPendingUsageRecs: () => (usageRecorder ? usageRecorder.getPendingRecs() : []),
     flushUsage: () => (usageRecorder ? usageRecorder.flush() : Promise.resolve()),
   }

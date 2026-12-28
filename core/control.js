@@ -27,6 +27,8 @@ import { accountPrompt } from './account-chat.js'
 import { readCodexStatus, syncToCodex, unsyncFromCodex, checkNoProxyStatus, detectWindowsSystemProxy, readUserNoProxy, ensureUserNoProxy, readCodexModelSlots, normalizeCodexModelMap, CODEX_REASONING_LEVELS, DEFAULT_CODEX_REASONING_MAP, normalizeCodexReasoningMap } from './codex-sync.js'
 import { createOrchestrator } from './orchestrator.js'
 import { createVisionBridge } from './vision-bridge.js'
+import { createWebBridge } from './web-bridge.js'
+import { createTokenSaver } from './token-saver.js'
 
 const DAY_MS = 86400000
 const HOUR_MS = 3600000
@@ -356,19 +358,31 @@ export function createLocalControl(options = {}) {
     dshHome,
     getFallbackModels: buildOrchestratorFallback,
   })
+  const getGatewayTarget = async () => {
+    if (!localGateway) return null
+    const cur = localGateway.status()
+    const st = cur?.running ? cur : await localGateway.start().catch(() => cur)
+    if (!st?.running && !st?.external) return null
+    const apiKey = await ensureGatewayKey(modelHome, { applyEnv: false }).catch(() => '')
+    if (!apiKey) return null
+    return { baseURL: st.baseURL || `http://127.0.0.1:${st.port || 9934}/v1`, apiKey }
+  }
   const visionBridge = options.visionBridge || createVisionBridge({
     modelHome,
-    getGatewayTarget: async () => {
-      if (!localGateway) return null
-      const cur = localGateway.status()
-      const st = cur?.running ? cur : await localGateway.start().catch(() => cur)
-      if (!st?.running && !st?.external) return null
-      const apiKey = await ensureGatewayKey(modelHome, { applyEnv: false }).catch(() => '')
-      if (!apiKey) return null
-      return { baseURL: st.baseURL || `http://127.0.0.1:${st.port || 9934}/v1`, apiKey }
-    },
+    getGatewayTarget,
+    readSecrets: () => readJsonSafe(fp('secrets.json'), {}),
+  })
+  const webBridge = options.webBridge || createWebBridge({
+    modelHome,
+    getGatewayTarget,
+    readSecrets: () => readJsonSafe(fp('secrets.json'), {}),
+  })
+  const tokenSaver = options.tokenSaver || createTokenSaver({
+    modelHome,
+    dshHome,
   })
   try { localGateway?.setVisionBridge?.(visionBridge) } catch { /* ignore */ }
+  try { localGateway?.setTokenSaver?.(tokenSaver) } catch { /* ignore */ }
   async function buildVisionModelsCatalog () {
     const snap = loadGatewaySnapshot(modelHome, dshHome, accounts)
     const [cfgDoc, freePoolDoc, apikeyModelsDoc] = await Promise.all([
@@ -1982,7 +1996,9 @@ export function createLocalControl(options = {}) {
         before.primaryFastModel !== after.primaryFastModel ||
         before.primaryDeepModel !== after.primaryDeepModel ||
         before.primaryModel !== after.primaryModel ||
-        before.fallbackModel !== after.fallbackModel
+        before.fallbackModel !== after.fallbackModel ||
+        before.engineRoutingMode !== after.engineRoutingMode ||
+        JSON.stringify(before.enabledEngines || []) !== JSON.stringify(after.enabledEngines || [])
       )
       if (dshImpactChanged) {
         await syncDshIfEnabled({ forceRefresh: false }).catch(() => {})
@@ -2014,9 +2030,78 @@ export function createLocalControl(options = {}) {
       const testRes = await visionBridge.testModel({ model: body?.model || '', detail: body?.detail || '' })
       return ok(testRes)
     }
+    if (method === 'POST' && p === '/vision-bridge/test-engine') {
+      await visionBridge.ensureLoaded()
+      const testRes = await visionBridge.testEngine({ engine: body?.engine || '', detail: body?.detail || '' })
+      return ok(testRes)
+    }
     if (method === 'POST' && p === '/vision-bridge/cache/clear') {
       await visionBridge.ensureLoaded()
       return ok(await visionBridge.clearCache())
+    }
+    if (method === 'GET' && p === '/web-bridge/config') {
+      await webBridge.ensureLoaded()
+      return ok(webBridge.getStatus())
+    }
+    if (method === 'GET' && p === '/web-bridge/models') {
+      return ok(await buildVisionModelsCatalog())
+    }
+    if (method === 'POST' && p === '/web-bridge/config') {
+      await webBridge.ensureLoaded()
+      return ok(await webBridge.updateConfig(body || {}))
+    }
+    if (method === 'POST' && p === '/web-bridge/test-search') {
+      await webBridge.ensureLoaded()
+      return ok(await webBridge.testSearch({
+        query: body?.query || 'DeepSeek Harness',
+        engine: body?.engine || '',
+        platform: body?.platform || '',
+        mode: body?.mode || '',
+      }))
+    }
+    if (method === 'POST' && p === '/web-bridge/test-fetch') {
+      await webBridge.ensureLoaded()
+      return ok(await webBridge.testFetch({
+        url: body?.url || '',
+        query: body?.query || '',
+        summarize: body?.summarize,
+      }))
+    }
+    if (method === 'POST' && p === '/web-bridge/cache/clear') {
+      await webBridge.ensureLoaded()
+      return ok(await webBridge.clearCache())
+    }
+    if (method === 'GET' && p === '/token-saver/config') {
+      await tokenSaver.ensureLoaded()
+      await tokenSaver.listMemo()
+      return ok(tokenSaver.getStatus())
+    }
+    if (method === 'GET' && p === '/token-saver/audit') {
+      await tokenSaver.ensureLoaded()
+      return ok(await tokenSaver.auditContextFiles({ workspaceDir: String(u.searchParams.get('workspaceDir') || body?.workspaceDir || '') }))
+    }
+    if (method === 'GET' && p === '/token-saver/memo') {
+      await tokenSaver.ensureLoaded()
+      return ok(await tokenSaver.listMemo())
+    }
+    if (method === 'POST' && p === '/token-saver/config') {
+      await tokenSaver.ensureLoaded()
+      return ok(await tokenSaver.updateConfig(body || {}))
+    }
+    if (method === 'POST' && p === '/token-saver/alert/dismiss') {
+      await tokenSaver.ensureLoaded()
+      return ok(tokenSaver.dismissAlert(String(body?.id || 'all')))
+    }
+    if (method === 'POST' && p === '/token-saver/stats/reset') {
+      await tokenSaver.ensureLoaded()
+      return ok(tokenSaver.resetStats())
+    }
+    if (method === 'POST' && p === '/token-saver/memo') {
+      await tokenSaver.ensureLoaded()
+      const act = String(body?.action || 'save')
+      if (act === 'delete') return ok(await tokenSaver.deleteMemo(body?.key || ''))
+      if (act === 'search') return ok(await tokenSaver.searchMemo(body?.query || ''))
+      return ok(await tokenSaver.saveMemo({ key: body?.key, value: body?.value, tags: body?.tags }))
     }
     if (method === 'POST' && p === '/codex/no-proxy') {
       const npRes = await applyLoopbackNoProxy()
@@ -4949,6 +5034,8 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
     handle,
     orchestrator,
     visionBridge,
+    webBridge,
+    tokenSaver,
     getChannelCredential,
     getChannelCredentials,
     syncChannelCheckin,
@@ -5080,6 +5167,8 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
     async close() {
       try { orchestrator.dispose() } catch { /* ignore */ }
       try { await visionBridge.dispose() } catch { /* ignore */ }
+      try { webBridge.dispose() } catch { /* ignore */ }
+      try { tokenSaver.dispose() } catch { /* ignore */ }
     },
   }
 }

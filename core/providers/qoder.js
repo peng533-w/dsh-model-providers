@@ -735,11 +735,16 @@ function parseSseData (raw) {
     const retrySec = parseRetryAfterSeconds(rawBody)
     const isQueued = outer.statusCodeValue === 429 || retrySec > 0 || /"isQueued"\s*:\s*true|\\"isQueued\\"\s*:\s*true|"10605"|\\"10605\\"/.test(rawBody)
     if (isQueued) {
+      const q = extractQueueInfo(rawBody)
+      const waitSec = retrySec > 0 ? retrySec : (q?.retryAfterSeconds > 0 ? Math.ceil(q.retryAfterSeconds) : 0)
+      const codeTag = [q?.code || '10605', q?.subCode].filter(Boolean).join('/')
+      const modelTag = q?.modelKey ? ` · ${q.modelKey}` : ''
+      // 文案不透出原始 403 状态码，避免宿主将上游排队/资源限流误分类为 AUTH（API 密钥无效）
       throw new UpstreamError(
-        `Qoder 上游排队/限流（SSE ${outer.statusCodeValue}）${retrySec > 0 ? `，建议 ${retrySec}s 后重试` : ''}: ${summarize(rawBody)}`,
+        `Qoder 上游模型当前排队或资源受限（${codeTag}${modelTag}）${waitSec > 0 ? `，建议 ${waitSec}s 后重试` : ''}，可稍后重试或切换其他模型`,
         429,
         undefined,
-        retrySec,
+        waitSec,
       )
     }
     throw new UpstreamError(`Qoder SSE 状态 ${outer.statusCodeValue}: ${summarize(rawBody)}`, outer.statusCodeValue === 401 ? 401 : 502)
@@ -898,9 +903,30 @@ function parseRetryAfterSeconds (text, headerValue) {
     const n = Number(obj?.retryAfterSeconds ?? obj?.retry_after_seconds ?? obj?.retry_after ?? obj?.data?.retryAfterSeconds)
     if (Number.isFinite(n) && n > 0) return Math.ceil(n)
   } catch { /* ignore */ }
-  const m = /retryAfterSeconds["']?\s*[:=]\s*(\d+)/i.exec(String(text || ''))
+  const m = /retryAfterSeconds\\?["']?\s*[:=]\s*(\d+)/i.exec(String(text || ''))
   if (m) return Number(m[1])
   return 0
+}
+
+function extractQueueInfo (rawBody) {
+  let obj = null
+  try { obj = JSON.parse(String(rawBody || '')) } catch { return null }
+  if (!obj || typeof obj !== 'object') return null
+  let inner = obj
+  if (typeof obj.message === 'string') {
+    try { inner = JSON.parse(obj.message) } catch { inner = obj }
+  }
+  let detail = inner
+  if (inner && typeof inner.message === 'string') {
+    try { detail = JSON.parse(inner.message) } catch { detail = inner }
+  }
+  return {
+    code: String(inner?.code || obj?.code || '').trim(),
+    subCode: String(inner?.subCode || detail?.subCode || obj?.subCode || '').trim(),
+    isQueued: detail?.isQueued === true || inner?.isQueued === true || obj?.isQueued === true,
+    modelKey: String(detail?.modelKey || inner?.modelKey || '').trim(),
+    retryAfterSeconds: Number(detail?.retryAfterSeconds ?? inner?.retryAfterSeconds ?? obj?.retryAfterSeconds ?? detail?.waitTime ?? 0) || 0,
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1016,20 +1042,13 @@ export async function serveQoderChat ({ payload, entry, res, writeJson, signal }
       return
     }
 
-    // ---------- 流式：向 res 写标准 OpenAI SSE ----------
-    if (!res.headersSent) {
-      res.writeHead(200, {
-        'Content-Type': 'text/event-stream; charset=utf-8',
-        'Cache-Control': 'no-store, no-transform',
-        Connection: 'keep-alive',
-        'X-Accel-Buffering': 'no',
-      })
-    }
-    sendChunk({ role: 'assistant' })
+    // ---------- 流式：先预读首条事件，避免上游在 HTTP 200 SSE 内返回排队/错误时误写 200 头 ----------
+    const iter = readQoderStream(up.body, guard.signal)
+    let firstStep
     let finalUsage = null
     let finalFinish = null
     const streamTools = new Map()
-    for await (const ev of readQoderStream(up.body, guard.signal)) {
+    const handleStreamEvent = (ev) => {
       if (ev.reasoning) sendChunk({ reasoning_content: ev.reasoning })
       if (ev.content) sendChunk({ content: ev.content })
       if (ev.toolCalls.length) {
@@ -1040,6 +1059,26 @@ export async function serveQoderChat ({ payload, entry, res, writeJson, signal }
       }
       if (ev.usage) finalUsage = ev.usage
       if (ev.finish) finalFinish = ev.finish
+    }
+    try {
+      firstStep = await iter.next()
+      if (!res.headersSent) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-store, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        })
+      }
+      sendChunk({ role: 'assistant' })
+      if (!firstStep.done && firstStep.value) handleStreamEvent(firstStep.value)
+      while (!firstStep.done) {
+        const nextStep = await iter.next()
+        if (nextStep.done) break
+        if (nextStep.value) handleStreamEvent(nextStep.value)
+      }
+    } finally {
+      try { await iter.return?.() } catch { /* ignore */ }
     }
     if (finalUsage && !res.writableEnded && !res.destroyed) {
       res.write('data: ' + JSON.stringify({

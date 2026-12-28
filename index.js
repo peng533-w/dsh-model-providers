@@ -134,6 +134,11 @@ const ALLOW = [
     '^/orchestrator/status(?:\\?[^\\s]*)?$',
     '^/vision-bridge/config$',
     '^/vision-bridge/models(?:\\?refresh=1)?$',
+    '^/web-bridge/config$',
+    '^/web-bridge/models(?:\\?refresh=1)?$',
+    '^/token-saver/config$',
+    '^/token-saver/audit$',
+    '^/token-saver/memo$',
     '^/original-accounts/status$',
     '^/dsh/models$',
     '^/overview$',
@@ -181,7 +186,16 @@ const ALLOW = [
     '^/vision-bridge/config$',
     '^/vision-bridge/preset$',
     '^/vision-bridge/test$',
+    '^/vision-bridge/test-engine$',
     '^/vision-bridge/cache/clear$',
+    '^/web-bridge/config$',
+    '^/web-bridge/test-search$',
+    '^/web-bridge/test-fetch$',
+    '^/web-bridge/cache/clear$',
+    '^/token-saver/config$',
+    '^/token-saver/alert/dismiss$',
+    '^/token-saver/stats/reset$',
+    '^/token-saver/memo$',
     '^/original-accounts/(qwenwork|doubao)/(authorize|callback|disconnect)$',
     '^/original-accounts/(qwenwork|trae|qoder|doubao)/(models|select|test)$',
     '^/original-accounts/(trae|qoder)/(acp-config|acp-detect|acp-install|acp-uninstall)$',
@@ -437,6 +451,14 @@ export function apply(ctx) {
     core.visionBridge?.attachHost?.(ctx)
     ctx.effect?.(() => () => { void core.visionBridge?.dispose?.() }, 'dsh-model-providers: vision-bridge')
   } catch { /* 可选视觉桥接挂载失败不影响核心插件 */ }
+  try {
+    core.webBridge?.attachHost?.(ctx)
+    ctx.effect?.(() => () => { try { core.webBridge?.dispose?.() } catch { /* ignore */ } }, 'dsh-model-providers: web-bridge')
+  } catch { /* 可选联网桥接挂载失败不影响核心插件 */ }
+  try {
+    core.tokenSaver?.attachHost?.(ctx)
+    ctx.effect?.(() => () => { try { core.tokenSaver?.dispose?.() } catch { /* ignore */ } }, 'dsh-model-providers: token-saver')
+  } catch { /* 可选省 Token 引擎挂载失败不影响核心插件 */ }
   const channels = createChannelAccess({
     dshHome: dshHome(),
     profileDir: profileDir(),

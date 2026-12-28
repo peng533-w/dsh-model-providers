@@ -9,11 +9,21 @@
 //
 // 100% 自研实现，零第三方依赖；仅依赖 Node 内置模块与 ./store.js。
 
-import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
-import { extname, resolve } from 'node:path'
-import { join } from 'node:path'
+import { createHash, randomBytes } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { readFile, writeFile, unlink } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { extname, resolve, join } from 'node:path'
 import { withFileLock, readJsonSafe, writeBatchAtomic, writeJsonAtomic } from './store.js'
+import {
+  createVisionEngines,
+  VISION_ENGINE_MAP,
+  VALID_VISION_ROUTING_MODES,
+  normalizeVisionEngineOrder,
+  normalizeVisionEnabledEngines,
+  normalizeVisionEngineSettings,
+  mergeVisionEngineSettings,
+} from './vision-engines.js'
 
 export const INSPECT_IMAGE_TOOL = 'dmp_inspect_image'
 export const VISION_INTERNAL_HEADER = 'x-dmp-vision-internal'
@@ -57,7 +67,75 @@ const DEEP_SYSTEM_PROMPT = [
 ].join('\n')
 
 const COMPLEX_DEEP_RE = /逐字|ocr|全文|完整代码|所有文字|表格|数据提取|细节|仔细看|放大|行号|堆栈|traceback|exact text|transcribe|every word|line by line|detailed/i
+const VISUAL_LAYOUT_RE = /图表|柱状图|折线图|饼图|流程图|架构图|配色|颜色|布局|界面好不好看|图标|照片|风景|人物|物体|画|chart|graph|diagram|color|layout|photo|scene/i
 const LONG_COOLDOWN_RE = /11128|渠道校验|official client|HTTP 401|HTTP 403|HTTP 404|not found|invalid_api_key/i
+
+const WIN_IMG_COMPRESS_SCRIPT = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$inPath = $env:DMP_IMG_IN
+$outPath = $env:DMP_IMG_OUT
+$maxDim = [int]$env:DMP_IMG_MAXDIM
+$img = [System.Drawing.Image]::FromFile($inPath)
+try {
+  $w = $img.Width
+  $h = $img.Height
+  $scale = 1.0
+  if ($w -gt $maxDim -or $h -gt $maxDim) {
+    $scale = [Math]::Min($maxDim / [double]$w, $maxDim / [double]$h)
+  }
+  $nw = [Math]::Max(1, [int][Math]::Round($w * $scale))
+  $nh = [Math]::Max(1, [int][Math]::Round($h * $scale))
+  $bmp = New-Object System.Drawing.Bitmap($nw, $nh)
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  try {
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g.DrawImage($img, 0, 0, $nw, $nh)
+  } finally { $g.Dispose() }
+  try {
+    $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
+    $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
+    $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, [long]82)
+    $bmp.Save($outPath, $codec, $ep)
+  } finally { $bmp.Dispose() }
+} finally { $img.Dispose() }
+`.trim()
+
+async function maybeCompressDataUrl (dataUrl, { maxDim = 1600, maxBytes = 1048576 } = {}) {
+  const s = String(dataUrl || '')
+  const m = /^data:(image\/(?:png|jpeg|jpg|bmp));base64,([\s\S]+)$/i.exec(s)
+  if (!m) return { url: s, compressed: false, savedBytes: 0 }
+  const origBuf = Buffer.from(m[2].replace(/\s+/g, ''), 'base64')
+  if (origBuf.length <= maxBytes || process.platform !== 'win32') {
+    return { url: s, compressed: false, savedBytes: 0 }
+  }
+  const ext = /png/i.test(m[1]) ? '.png' : (/bmp/i.test(m[1]) ? '.bmp' : '.jpg')
+  const id = `${Date.now()}-${randomBytes(6).toString('hex')}`
+  const inFile = join(tmpdir(), `dmp-in-${id}${ext}`)
+  const outFile = join(tmpdir(), `dmp-out-${id}.jpg`)
+  try {
+    await writeFile(inFile, origBuf)
+    await new Promise((res, rej) => {
+      execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', WIN_IMG_COMPRESS_SCRIPT], {
+        windowsHide: true,
+        timeout: 12000,
+        env: { ...process.env, DMP_IMG_IN: inFile, DMP_IMG_OUT: outFile, DMP_IMG_MAXDIM: String(maxDim) },
+      }, (err) => (err ? rej(err) : res()))
+    })
+    const outBuf = await readFile(outFile)
+    if (outBuf.length > 0 && outBuf.length < origBuf.length * 0.92) {
+      return {
+        url: `data:image/jpeg;base64,${outBuf.toString('base64')}`,
+        compressed: true,
+        savedBytes: origBuf.length - outBuf.length,
+      }
+    }
+  } catch { /* fallback to original */ } finally {
+    try { await unlink(inFile) } catch { /* ignore */ }
+    try { await unlink(outFile) } catch { /* ignore */ }
+  }
+  return { url: s, compressed: false, savedBytes: 0 }
+}
 
 function cooldownDurationForError (msg) {
   return LONG_COOLDOWN_RE.test(String(msg || '')) ? 180000 : 60000
@@ -113,6 +191,7 @@ function normalizeVisionPreset (raw, fallbackId = 'default', fallbackName = '默
 export function normalizeVisionBridgeConfig (raw) {
   const src = raw && typeof raw === 'object' ? raw : {}
   const chipPosition = src.chipPosition === 'left' ? 'left' : 'right'
+  const showChip = src.showChip !== undefined ? src.showChip !== false : true
   const rawPresets = Array.isArray(src.presets) ? src.presets : []
   const presets = []
   const seenIds = new Set()
@@ -131,12 +210,25 @@ export function normalizeVisionBridgeConfig (raw) {
   }
   const wantedId = String(src.activePresetId || '').trim()
   const activePreset = presets.find((p) => p.id === wantedId) || presets[0]
+  const rawRoute = String(src.engineRoutingMode || 'gateway-first').trim().toLowerCase()
+  const engineRoutingMode = VALID_VISION_ROUTING_MODES.has(rawRoute) ? rawRoute : 'gateway-first'
   return {
     enabled: src.enabled === true,
     active: src.active !== undefined ? src.active !== false : true,
     enableTool: src.enableTool !== undefined ? src.enableTool !== false : true,
     exposeImageToDsh: src.exposeImageToDsh !== undefined ? src.exposeImageToDsh !== false : true,
+    showChip,
     chipPosition,
+    engineRoutingMode,
+    allowPrivateEndpoints: src.allowPrivateEndpoints === true,
+    enabledEngines: normalizeVisionEnabledEngines(src.enabledEngines),
+    engineOrder: normalizeVisionEngineOrder(src.engineOrder),
+    engineSettings: normalizeVisionEngineSettings(src.engineSettings),
+    ocrFirstHybrid: src.ocrFirstHybrid === true,
+    ocrMinChars: clampInt(src.ocrMinChars, 24, 8, 500),
+    compressImages: src.compressImages === true,
+    maxImageDim: clampInt(src.maxImageDim, 1600, 512, 4096),
+    maxImageBytes: clampInt(src.maxImageBytes, 1048576, 131072, 8388608),
     activePresetId: activePreset.id,
     presets,
     primaryFastModel: activePreset.primaryFastModel,
@@ -337,9 +429,14 @@ function hasHeaderFlag (headers, name) {
   return false
 }
 
-export function createVisionBridge ({ modelHome, getGatewayTarget } = {}) {
+export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets = null, fetchImpl = globalThis.fetch, execFileImpl = undefined } = {}) {
   const cfgPath = modelHome ? join(modelHome, CONFIG_FILE) : ''
   const cachePath = modelHome ? join(modelHome, CACHE_FILE) : ''
+  const engines = createVisionEngines({
+    readSecrets,
+    fetchImpl,
+    ...(execFileImpl ? { execFileImpl } : {}),
+  })
 
   let config = normalizeVisionBridgeConfig({})
   let loaded = false
@@ -363,6 +460,10 @@ export function createVisionBridge ({ modelHome, getGatewayTarget } = {}) {
     bridgedImages: 0,
     cacheHits: 0,
     vlmCalls: 0,
+    engineCalls: 0,
+    ocrZeroTokenCalls: 0,
+    compressedImages: 0,
+    savedImageBytes: 0,
     fastCalls: 0,
     deepCalls: 0,
     fallbacks: 0,
@@ -394,7 +495,10 @@ export function createVisionBridge ({ modelHome, getGatewayTarget } = {}) {
   }
 
   function hasAnyModel () {
-    return Boolean(config.primaryFastModel || config.primaryDeepModel || config.fallbackModel)
+    const hasGw = Boolean(config.primaryFastModel || config.primaryDeepModel || config.fallbackModel)
+    const hasEng = engines.listConfiguredEnabled(config).length > 0
+    if (config.engineRoutingMode === 'engines-only') return hasEng
+    return hasGw || hasEng
   }
 
   let rtCtx = null
@@ -497,6 +601,7 @@ export function createVisionBridge ({ modelHome, getGatewayTarget } = {}) {
       await ensureCacheLoaded()
       loaded = true
       syncRuntime()
+      void engines.probeTesseract(false).catch(() => {})
       return config
     })().finally(() => { loadingPromise = null })
     return loadingPromise
@@ -510,14 +615,36 @@ export function createVisionBridge ({ modelHome, getGatewayTarget } = {}) {
     return Boolean(config.enabled && config.exposeImageToDsh && hasAnyModel())
   }
 
+  function redactEngineSettings (rawSettings) {
+    const src = rawSettings && typeof rawSettings === 'object' ? rawSettings : {}
+    const out = {}
+    for (const [id, item] of Object.entries(src)) {
+      if (!item || typeof item !== 'object') continue
+      out[id] = {
+        ...(item.url ? { url: item.url } : {}),
+        ...(item.model ? { model: item.model } : {}),
+        hasKey: Boolean(item.apiKey),
+        hasSecret: Boolean(item.secretKey),
+      }
+    }
+    return out
+  }
+
   function getConfig () {
-    return { ...config, presets: (config.presets || []).map((p) => ({ ...p })) }
+    return {
+      ...config,
+      enabledEngines: [...(config.enabledEngines || [])],
+      engineOrder: [...(config.engineOrder || [])],
+      engineSettings: redactEngineSettings(config.engineSettings),
+      presets: (config.presets || []).map((p) => ({ ...p })),
+    }
   }
 
   function getStatus () {
     return {
       ok: true,
       config: getConfig(),
+      engines: engines.getEnginesStatus(config, modelCooldowns),
       hostReady: Boolean(rtCtx),
       toolMounted,
       degradedModels: getActiveCooldowns(),
@@ -546,6 +673,7 @@ export function createVisionBridge ({ modelHome, getGatewayTarget } = {}) {
     const merged = {
       ...config,
       ...p,
+      engineSettings: mergeVisionEngineSettings(config.engineSettings, p.engineSettings),
       presets: Array.isArray(p.presets) ? p.presets : (config.presets || []).map((x) => ({ ...x })),
     }
     const hasFlatPresetField = !Array.isArray(p.presets) && PRESET_FIELDS.some((k) => p[k] !== undefined)
@@ -718,63 +846,154 @@ export function createVisionBridge ({ modelHome, getGatewayTarget } = {}) {
       return { ok: true, imageId: resolvedId, text: hit.text, model: hit.model, detail: level, cached: true, error: '' }
     }
 
+    // 入站图片压缩（省多模态 image token，不影响 SHA-256 原始缓存键）
+    let effectiveUrl = cleanUrl
+    if (config.compressImages && !overrideModel && cleanUrl.startsWith('data:')) {
+      const comp = await maybeCompressDataUrl(cleanUrl, { maxDim: config.maxImageDim || 1600, maxBytes: config.maxImageBytes || 1048576 })
+      if (comp.compressed) {
+        effectiveUrl = comp.url
+        stats.compressedImages += 1
+        stats.savedImageBytes += comp.savedBytes
+      }
+    }
+
+    // OCR 优先混合策略：文字/报错截图先走本机 0 Token OCR，含图表/颜色/布局提问才直走 VLM
+    if (config.ocrFirstHybrid && !overrideModel && !VISUAL_LAYOUT_RE.test(`${contextText} ${question}`)) {
+      const ocrOrder = process.platform === 'win32' ? ['win_ocr', 'tesseract'] : ['tesseract']
+      for (const oid of ocrOrder) {
+        if (!engines.isEngineReady(oid, config).ready) continue
+        try {
+          const ocrOut = await engines.runEngine(oid, {
+            imageUrl: effectiveUrl,
+            detail: level,
+            timeoutMs: Math.min(config.timeoutMs || 20000, 15000),
+            config,
+            signal,
+          })
+          const txt = String(ocrOut?.text || '').trim()
+          if (txt.length >= (config.ocrMinChars || 24)) {
+            const label = `ocr-hybrid:${oid}`
+            stats.ocrZeroTokenCalls += 1
+            stats.lastModel = label
+            stats.lastStage = level
+            stats.lastError = ''
+            stats.lastAt = Date.now()
+            if (!question && !bypassCache) putDescCache(cacheKey, txt, label)
+            return { ok: true, imageId: resolvedId, text: txt, model: label, detail: level, cached: false, error: '' }
+          }
+        } catch { /* fall through to next OCR or VLM */ }
+      }
+    }
+
     let ordered = []
-    let preferredModel = ''
+    let preferredId = ''
     if (overrideModel) {
-      ordered = [String(overrideModel).trim()]
-      preferredModel = ordered[0]
+      ordered = [{ kind: 'gateway', id: String(overrideModel).trim() }]
+      preferredId = ordered[0].id
     } else {
+      const now = Date.now()
+      const splitCooling = (items, keyFn) => {
+        const healthy = []
+        const cooling = []
+        for (const it of items) {
+          const k = keyFn(it)
+          const cd = modelCooldowns.get(k)
+          if (cd && cd.until > now) cooling.push(it)
+          else {
+            if (cd) modelCooldowns.delete(k)
+            healthy.push(it)
+          }
+        }
+        return [...healthy, ...cooling]
+      }
       const rawList = level === 'deep'
         ? [config.primaryDeepModel, config.fallbackModel, config.primaryFastModel]
         : [config.primaryFastModel, config.fallbackModel, config.primaryDeepModel]
       const uniq = [...new Set(rawList.filter(Boolean))]
-      const base = (config.mode === 'auto' && skipModel && uniq.length > 1)
+      const baseGw = (config.mode === 'auto' && skipModel && uniq.length > 1)
         ? uniq.filter((m) => m !== skipModel)
         : uniq
-      preferredModel = base[0] || ''
-      const now = Date.now()
-      const healthy = []
-      const cooling = []
-      for (const m of base) {
-        const cd = modelCooldowns.get(m)
-        if (cd && cd.until > now) cooling.push(m)
-        else {
-          if (cd) modelCooldowns.delete(m)
-          healthy.push(m)
-        }
-      }
-      ordered = [...healthy, ...cooling]
+      const gwCands = splitCooling(baseGw, (m) => m).map((m) => ({ kind: 'gateway', id: m }))
+      const engIds = engines.listConfiguredEnabled(config)
+      const engCands = splitCooling(engIds, (id) => `engine:${id}`).map((id) => ({ kind: 'engine', id }))
+      if (config.engineRoutingMode === 'engines-only') ordered = engCands
+      else if (config.engineRoutingMode === 'engines-first') ordered = [...engCands, ...gwCands]
+      else ordered = [...gwCands, ...engCands]
+      preferredId = (config.engineRoutingMode === 'engines-only' ? engIds[0] : (config.engineRoutingMode === 'engines-first' ? (engIds[0] || baseGw[0]) : (baseGw[0] || engIds[0]))) || ''
     }
     if (!ordered.length) {
-      return { ok: false, imageId: resolvedId, model: '', text: '', detail: level, cached: false, error: '尚未配置主用（粗读/细读）或备用视觉模型' }
+      return { ok: false, imageId: resolvedId, model: '', text: '', detail: level, cached: false, error: '尚未配置主用/备用视觉模型，也未启用就绪的分层识图引擎' }
     }
 
+    const isDeep = level === 'deep'
+    const baseTimeout = config.timeoutMs || 45000
+    const timeoutMs = isDeep ? baseTimeout : Math.min(baseTimeout, 22000)
+    const maxTokens = isDeep ? (config.maxOutputTokens || 1024) : Math.min(config.maxOutputTokens || 1024, 512)
+    const sysPrompt = config.customPrompt || (isDeep ? DEEP_SYSTEM_PROMPT : FAST_SYSTEM_PROMPT)
+    const engPrompt = question
+      ? `请针对这张图片精确回答以下问题（如需引用图中文字/代码/报错，请逐字提取）：\n${question}`
+      : (contextText
+          ? (isDeep
+              ? `用户当前提问：${contextText}\n\n请围绕该问题进行高精度细读，完整逐字提取文字、代码、报错、行号、数值与界面状态。`
+              : `用户当前提问：${contextText}\n\n请快速概括图片要点，并提取最关键的文字、报错或状态。`)
+          : (isDeep
+              ? '请进行高精度细读，结构化描述这张图片并逐字提取其中的关键文字、代码、报错或数值。'
+              : '请快速概括这张图片的主要内容与最显眼的文字/报错/状态。'))
+
     let lastErr = ''
-    let failedFrom = preferredModel && ordered[0] !== preferredModel ? preferredModel : ''
+    const firstCand = ordered[0]
+    let failedFrom = preferredId && firstCand.id !== preferredId ? preferredId : ''
     for (let i = 0; i < ordered.length; i++) {
-      const model = ordered[i]
-      if (i > 0 || (failedFrom && model !== preferredModel)) stats.fallbacks += 1
-      stats.vlmCalls += 1
+      const cand = ordered[i]
+      const label = cand.kind === 'engine' ? `engine:${cand.id}` : cand.id
+      const cdKey = cand.kind === 'engine' ? `engine:${cand.id}` : cand.id
+      if (i > 0 || (failedFrom && cand.id !== preferredId)) stats.fallbacks += 1
+      if (cand.kind === 'engine') stats.engineCalls += 1
+      else stats.vlmCalls += 1
       if (level === 'deep') stats.deepCalls += 1
       else stats.fastCalls += 1
       try {
-        const text = await callSingleVlm({ model, imageUrl: cleanUrl, contextText, question, detail: level, signal })
-        modelCooldowns.delete(model)
-        stats.lastModel = model
+        let text = ''
+        if (cand.kind === 'engine') {
+          const out = await engines.runEngine(cand.id, {
+            imageUrl: effectiveUrl,
+            prompt: engPrompt,
+            sysPrompt,
+            detail: level,
+            maxTokens,
+            timeoutMs,
+            config,
+            signal,
+          })
+          if (out.emptyText) {
+            const hasLaterVlm = ordered.slice(i + 1).some((c) => c.kind === 'gateway' || VISION_ENGINE_MAP[c.id]?.kind === 'vlm')
+            if (hasLaterVlm) {
+              lastErr = `${cand.id} 未识别到文字，转交多模态模型`
+              continue
+            }
+            text = '[OCR 未检测到文字]'
+          } else {
+            text = out.text
+          }
+        } else {
+          text = await callSingleVlm({ model: cand.id, imageUrl: effectiveUrl, contextText, question, detail: level, signal })
+        }
+        modelCooldowns.delete(cdKey)
+        stats.lastModel = label
         stats.lastStage = level
         stats.lastError = ''
         stats.lastAt = Date.now()
-        if (failedFrom && model !== failedFrom) {
-          stats.lastFailover = { from: failedFrom, to: model, stage: level, reason: lastErr || 'primary_cooldown', at: stats.lastAt }
+        if (failedFrom && cand.id !== failedFrom) {
+          stats.lastFailover = { from: failedFrom, to: label, stage: level, reason: lastErr || 'primary_cooldown', at: stats.lastAt }
         }
-        if (!question && !bypassCache) putDescCache(cacheKey, text, model)
-        return { ok: true, imageId: resolvedId, text, model, detail: level, cached: false, error: '' }
+        if (!question && !bypassCache) putDescCache(cacheKey, text, label)
+        return { ok: true, imageId: resolvedId, text, model: label, detail: level, cached: false, error: '' }
       } catch (e) {
         lastErr = String(e?.message || e)
         stats.lastError = lastErr
         stats.lastAt = Date.now()
-        if (!failedFrom) failedFrom = model
-        if (!overrideModel) markModelCooldown(model, lastErr)
+        if (!failedFrom) failedFrom = label
+        if (!overrideModel) markModelCooldown(cdKey, lastErr)
       }
     }
     stats.errors += 1
@@ -1163,6 +1382,37 @@ export function createVisionBridge ({ modelHome, getGatewayTarget } = {}) {
     }
   }
 
+  async function testEngine ({ engine = '', detail = 'fast', signal } = {}) {
+    await ensureLoaded()
+    const id = String(engine || '').trim()
+    const def = VISION_ENGINE_MAP[id]
+    if (!def) {
+      return { ok: false, engine: id, detail, ms: 0, answer: '', error: `未知的识图引擎：${id || '(空)'}` }
+    }
+    if (id === 'tesseract') await engines.probeTesseract(true).catch(() => {})
+    const level = detail === 'deep' ? 'deep' : 'fast'
+    const t0 = Date.now()
+    try {
+      const out = await engines.runEngine(id, {
+        imageUrl: TEST_PNG_DATA_URL,
+        prompt: 'Please reply with "OK" and identify the single solid color of this 32x32 image.',
+        sysPrompt: FAST_SYSTEM_PROMPT,
+        detail: level,
+        maxTokens: 256,
+        timeoutMs: Math.min(config.timeoutMs || 30000, 30000),
+        config,
+        signal,
+      })
+      modelCooldowns.delete(`engine:${id}`)
+      const answer = out.emptyText
+        ? '引擎连通正常（纯色测试图无文字）'
+        : out.text
+      return { ok: true, engine: id, label: def.label, kind: out.kind, detail: level, ms: Date.now() - t0, answer, emptyText: Boolean(out.emptyText), error: '' }
+    } catch (e) {
+      return { ok: false, engine: id, label: def.label, kind: def.kind, detail: level, ms: Date.now() - t0, answer: '', error: String(e?.message || e) }
+    }
+  }
+
   async function dispose () {
     disposed = true
     unmountRuntime()
@@ -1186,6 +1436,7 @@ export function createVisionBridge ({ modelHome, getGatewayTarget } = {}) {
     buildInspectTool,
     attachHost,
     testModel,
+    testEngine,
     dispose,
   }
 }
