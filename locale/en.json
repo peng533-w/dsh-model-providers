@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Model provider hub",
+    "description": "Manage every provider connectable to dsh in one place in Settings: toggle sources, sign in to accounts, save API keys, pick models and view usage."
+  }
+}

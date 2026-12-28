@@ -1,0 +1,47 @@
+{
+  "name": "dsh-model-providers",
+  "version": "1.21.29",
+  "description": "在设置里一站式管理可接入 DSH 的全部提供商：开关来源、登录账号、保存 API Key、挑选模型、查看用量，并可直接接管网关配置。",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/peng533-w/dsh-model-providers.git"
+  },
+  "homepage": "https://github.com/peng533-w/dsh-model-providers",
+  "bugs": {
+    "url": "https://github.com/peng533-w/dsh-model-providers/issues"
+  },
+  "icon": "icon.svg",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json",
+    "./package.json": "./package.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "channels.js",
+    "core",
+    "docs/account-chat.md",
+    "cordis.patch.yml",
+    "locale",
+    "icon.svg"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
+    }
+  }
+}

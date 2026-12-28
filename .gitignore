@@ -1,0 +1,25 @@
+# Dependencies & build artifacts
+node_modules/
+*.tgz
+*.tar.gz
+*.zip
+
+# Local debug & scratch scripts
+_t_*.mjs
+_readme_patch.cjs
+
+# Logs, backups & OS files
+*.log
+*.bak
+*.bak-*
+*.tmp
+*.tmp-*
+.DS_Store
+Thumbs.db
+
+# Local secrets & environment files
+.env
+.env.*
+secrets.json
+*.pem
+*.key

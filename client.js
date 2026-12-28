@@ -1,0 +1,7136 @@
+/* global window, document, fetch, navigator, setTimeout, clearTimeout, setInterval, clearInterval, FileReader */
+// dsh-model-providers/client.js — 模型提供商中心（v1.6.0）
+// 100% 自研实现，保留熟悉的双分区/双槽位观感与白底积分弹窗；
+// 所有接口仅经同源 /api-model-providers/call 访问宿主控制核心。
+window.__ModuleLoader__.load({
+  id: 'dsh-model-providers',
+  factory: (require) => {
+    const module = { exports: {} }
+    const React = require('react')
+    const { useCallback, useEffect, useMemo, useRef, useState } = React
+    const h = React.createElement
+
+    const PLUGIN_VERSION = '1.21.29'
+    const isPageHidden = () => typeof document !== 'undefined' && document.hidden === true
+
+    /* ───────── 跨组件跳转（积分/编排弹窗 → 设置详情页） ───────── */
+    const openRequest = { provider: '', tab: '' }
+    const openListeners = new Set()
+    const pendingOpenTimers = new Set()
+    let hostCtx = null
+    function clearPendingOpenTimers () {
+      for (const id of pendingOpenTimers) clearTimeout(id)
+      pendingOpenTimers.clear()
+    }
+    function scheduleOpenTimer (fn, ms) {
+      const id = setTimeout(() => {
+        pendingOpenTimers.delete(id)
+        try { fn() } catch { /* ignore */ }
+      }, ms)
+      pendingOpenTimers.add(id)
+      return id
+    }
+    function requestOpenProvider (id) {
+      if (!id) return
+      openRequest.provider = id
+      openRequest.tab = ''
+      for (const fn of openListeners) {
+        try { fn({ provider: id, tab: '' }) } catch { /* ignore */ }
+      }
+      openSettingsPanel()
+    }
+    function requestOpenTab (tabName) {
+      if (!tabName) return
+      openRequest.provider = ''
+      openRequest.tab = tabName
+      for (const fn of openListeners) {
+        try { fn({ provider: '', tab: tabName }) } catch { /* ignore */ }
+      }
+      openSettingsPanel()
+    }
+    function consumeOpenProvider () {
+      const want = openRequest.provider
+      openRequest.provider = ''
+      return want
+    }
+    function consumeOpenTab () {
+      const want = openRequest.tab
+      openRequest.tab = ''
+      return want
+    }
+    function openSettingsPanel (sectionId = 'dsh-model-providers') {
+      clearPendingOpenTimers()
+      if (typeof document === 'undefined') return
+      const inOurRoot = (el) => Boolean(el && typeof el.closest === 'function' && el.closest('.dmp-root'))
+      const textOf = (el) => String((el && (el.innerText || el.textContent)) || '').trim()
+      const isOurSettingsMounted = () => Boolean(document.querySelector('.dmp-root'))
+      const isSettingsDialogOpen = () => {
+        if (document.querySelector('[data-shortcut-modal="settings"], .bt-settings-item')) return true
+        const dialogs = Array.prototype.slice.call(document.querySelectorAll('[role="dialog"]'))
+        return dialogs.some((d) => /模型提供商中心|Model provider hub/.test(textOf(d)))
+      }
+      const clickOurSettingsSection = () => {
+        if (isOurSettingsMounted()) return true
+        const dialogs = Array.prototype.slice.call(document.querySelectorAll('[data-shortcut-modal="settings"], [role="dialog"]'))
+        const candidates = []
+        for (const dlg of dialogs) {
+          if (!dlg || typeof dlg.querySelectorAll !== 'function') continue
+          const nodes = Array.prototype.slice.call(dlg.querySelectorAll('nav button, [role="tab"], [role="menuitem"], aside button, button'))
+          for (const el of nodes) {
+            if (!el || inOurRoot(el)) continue
+            const txt = textOf(el)
+            if (txt) candidates.push({ el, txt })
+          }
+        }
+        const exact = candidates.find((c) => /^(模型提供商中心|Model provider hub)$/.test(c.txt))
+        if (exact && typeof exact.el.click === 'function') { exact.el.click(); return true }
+        const fuzzy = candidates.find((c) => /模型提供商中心|Model provider hub/.test(c.txt) && c.txt.length <= 40)
+        if (fuzzy && typeof fuzzy.el.click === 'function') { fuzzy.el.click(); return true }
+        const legacyItems = Array.prototype.slice.call(document.querySelectorAll('.bt-settings-item'))
+        const legacyHit = legacyItems.find((e) => !inOurRoot(e) && /模型提供商中心|Model provider hub/.test(textOf(e)))
+        if (legacyHit && typeof legacyHit.click === 'function') { legacyHit.click(); return true }
+        return false
+      }
+      const openViaHostSlot = (targetId) => {
+        try {
+          if (!hostCtx || !hostCtx.slots || typeof hostCtx.slots.entries !== 'function') return false
+          const entries = hostCtx.slots.entries('sidebar.settings')
+          if (!Array.isArray(entries)) return false
+          for (const entry of entries) {
+            const store = entry && entry.options && entry.options.store
+            if (!store) continue
+            const inst = typeof store.create === 'function' ? store.create() : store
+            const actions = inst && inst.actions
+            if (!actions) continue
+            if (typeof actions.openSection === 'function') {
+              actions.openSection(targetId)
+              return true
+            }
+            if (typeof actions.open === 'function') {
+              actions.open()
+              if (typeof actions.select === 'function') actions.select(targetId)
+              return true
+            }
+          }
+        } catch { /* fallback to DOM */ }
+        return false
+      }
+      const tryClickSettingsMenuItem = () => {
+        if (isOurSettingsMounted() || isSettingsDialogOpen()) return true
+        const menuItems = Array.prototype.slice.call(document.querySelectorAll('[role="menuitem"]'))
+        for (const item of menuItems) {
+          if (!item || inOurRoot(item)) continue
+          const leafNodes = typeof item.querySelectorAll === 'function'
+            ? Array.prototype.slice.call(item.querySelectorAll('span, div'))
+            : []
+          const leafHit = leafNodes.some((n) => (!n.children || n.children.length === 0) && /^(设置|Settings)$/i.test(textOf(n)))
+          const firstLine = textOf(item).split(/\r?\n/).map((s) => s.trim()).find(Boolean) || ''
+          if (leafHit || /^(设置|Settings)$/i.test(firstLine)) {
+            if (typeof item.click === 'function') { item.click(); return true }
+          }
+        }
+        const all = Array.prototype.slice.call(document.querySelectorAll('button, li, span, div'))
+        const hit = all.find((e) => !inOurRoot(e) && (!e.children || e.children.length === 0) && /^(设置|Settings)$/.test(textOf(e)))
+        if (!hit) return false
+        const btn = (typeof hit.closest === 'function' && hit.closest('button, [role="menuitem"]')) || hit.parentElement || hit
+        if (btn && typeof btn.click === 'function') { btn.click(); return true }
+        return false
+      }
+      const findDirectSettingsTrigger = () => {
+        const nodes = Array.prototype.slice.call(document.querySelectorAll(
+          'button[aria-haspopup="dialog"][aria-label="设置"], button[aria-haspopup="dialog"][aria-label="Settings"], button[aria-label="打开设置"], button[aria-label="Open settings"]'
+        ))
+        return nodes.find((el) => !inOurRoot(el) && !(typeof el.closest === 'function' && el.closest('[role="dialog"]'))) || null
+      }
+      const findAccountLauncher = () => {
+        const nodes = Array.prototype.slice.call(document.querySelectorAll(
+          '.bt-account, button[aria-haspopup="menu"][aria-label*="账户"], button[aria-haspopup="menu"][aria-label*="账号"], button[aria-haspopup="menu"][aria-label*="Account"], [aria-label="账户菜单"], [aria-label="Account menu"], [aria-label="账户"], [aria-label="Account"]'
+        ))
+        return nodes.find((el) => !inOurRoot(el)) || null
+      }
+      const runDomFallback = () => {
+        try {
+          if (isOurSettingsMounted()) { clearPendingOpenTimers(); return }
+          if (isSettingsDialogOpen()) {
+            clickOurSettingsSection()
+            ;[60, 180, 400].forEach((ms) => scheduleOpenTimer(() => {
+              if (isOurSettingsMounted()) clearPendingOpenTimers()
+              else clickOurSettingsSection()
+            }, ms))
+            return
+          }
+          const direct = findDirectSettingsTrigger()
+          if (direct && typeof direct.click === 'function') {
+            direct.click()
+          } else {
+            const acct = findAccountLauncher()
+            if (acct && typeof acct.click === 'function' && (typeof acct.getAttribute !== 'function' || acct.getAttribute('aria-expanded') !== 'true')) {
+              acct.click()
+            }
+            ;[60, 200, 480].forEach((ms) => scheduleOpenTimer(() => {
+              if (isOurSettingsMounted() || isSettingsDialogOpen()) return
+              tryClickSettingsMenuItem()
+            }, ms))
+          }
+          scheduleOpenTimer(() => {
+            if (isOurSettingsMounted() || isSettingsDialogOpen() || document.querySelector('[role="menu"]')) return
+            if (typeof KeyboardEvent !== 'function') return
+            const isMac = typeof navigator !== 'undefined' && /mac/i.test(String(navigator.platform || navigator.userAgent || ''))
+            const ev = new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: !isMac, metaKey: isMac, bubbles: true, cancelable: true })
+            if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') window.dispatchEvent(ev)
+            else if (typeof document.dispatchEvent === 'function') document.dispatchEvent(ev)
+          }, 220)
+          ;[80, 220, 450, 800, 1300].forEach((ms) => scheduleOpenTimer(() => {
+            if (isOurSettingsMounted()) clearPendingOpenTimers()
+            else clickOurSettingsSection()
+          }, ms))
+        } catch { /* ignore */ }
+      }
+      if (isOurSettingsMounted()) return
+      if (openViaHostSlot(sectionId)) {
+        scheduleOpenTimer(() => {
+          if (!isOurSettingsMounted()) runDomFallback()
+        }, 120)
+        return
+      }
+      runDomFallback()
+    }
+
+    /* ───────── 语言与传输层 ───────── */
+    const isZh = () => {
+      const l = (document.documentElement.lang || navigator.language || 'zh').toLowerCase()
+      return l.startsWith('zh')
+    }
+    const L = (zh, en) => (isZh() ? zh : en)
+    const tv = (v) => (typeof v === 'function' ? v() : v)
+
+    let token = window.__DSH_MODEL_PROVIDERS_TOKEN__ || ''
+    async function refreshToken () {
+      const r = await fetch('/api-model-providers/token', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{}',
+        credentials: 'same-origin',
+      })
+      const j = await r.json().catch(() => ({}))
+      if (j && j.token) token = j.token
+    }
+    async function api (method, path, body, retried) {
+      const envelope = { method, path, lang: isZh() ? 'zh' : 'en' }
+      if (body !== undefined) envelope.body = body
+      const r = await fetch('/api-model-providers/call', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-model-providers-token': token },
+        credentials: 'same-origin',
+        body: JSON.stringify(envelope),
+      })
+      const j = await r.json().catch(() => ({}))
+      if (!retried && r.status === 403 && j?.error?.code === 'refused' && j.error.message === 'wrong token') {
+        await refreshToken()
+        return api(method, path, body, true)
+      }
+      if (!r.ok || (j && j.error && typeof j.error === 'object')) {
+        const msg = (typeof j?.error === 'string' ? j.error : j?.error?.message) || ('HTTP ' + r.status)
+        const e = new Error(msg)
+        e.code = (j && typeof j.error === 'object' && j.error.code) || ''
+        e.hint = (j && typeof j.error === 'object' && j.error.hint) || ''
+        throw e
+      }
+      return j
+    }
+
+    /* ───────── 样式表 ───────── */
+    const CSS = `
+.dmp-root{--dmp-line:rgba(127,127,127,.22);--dmp-dim:rgba(127,127,127,.78);--dmp-bg:transparent;--dmp-card:rgba(127,127,127,.05);--dmp-card-strong:rgba(127,127,127,.09);--dmp-accent:#3b82f6;--dmp-ok:#16a34a;--dmp-warn:#d97706;--dmp-bad:#dc2626;color:inherit;font-size:13px;line-height:1.5;max-width:100%;min-width:0}
+.dmp-root *{box-sizing:border-box}
+.dmp-head{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.dmp-title{font-size:16px;font-weight:600}
+.dmp-sub{font-size:12px;color:var(--dmp-dim)}
+.dmp-grow{flex:1}
+.dmp-tabs{display:flex;gap:6px;flex-wrap:wrap;border-bottom:1px solid var(--dmp-line);padding-bottom:8px;margin-bottom:12px}
+.dmp-tab{border:1px solid var(--dmp-line);background:transparent;color:inherit;border-radius:8px;padding:5px 12px;font-size:13px;cursor:pointer;transition:.12s}
+.dmp-tab:hover{background:var(--dmp-card)}
+.dmp-tab.on{background:var(--dmp-accent);border-color:var(--dmp-accent);color:#fff}
+.dmp-chip-wrap{position:relative;display:inline-flex}
+.dmp-chip{display:inline-flex;align-items:center;gap:3px;border:1px solid var(--dmp-line);border-radius:999px;padding:1px 8px;font-size:11px;color:var(--dmp-dim);white-space:nowrap;background:transparent}
+.dmp-chip-btn{cursor:pointer;font:inherit}
+.dmp-chip-btn:hover{background:var(--dmp-card)}
+.dmp-chip-x{color:var(--dmp-accent);font-weight:600}
+.dmp-chip-sub{border-color:transparent;background:var(--dmp-card);color:var(--dmp-dim);padding:1px 7px;gap:5px}
+.dmp-chip-sub:hover{background:rgba(127,127,127,.14)}
+.dmp-chip-orch-plan{border-color:rgba(59,130,246,.45);background:rgba(59,130,246,.1);color:var(--dmp-accent)}
+.dmp-chip-orch-exec{border-color:rgba(22,163,74,.45);background:rgba(22,163,74,.1);color:var(--dmp-ok)}
+.dmp-pop{position:absolute;bottom:26px;right:0;z-index:80;min-width:296px;max-width:360px;background:#fff !important;border:1px solid #e5e7eb;border-radius:12px;box-shadow:0 12px 32px rgba(15,23,42,.18);padding:10px;color:#1f2329 !important;font-size:12px;color-scheme:light;opacity:1 !important}
+.dmp-pop *{color:inherit}
+.dmp-creditcard{background:#fff !important;color:#1f2329 !important}
+.dmp-pop .dmp-credit-row,.dmp-pop .dmp-credit-foot{border-color:#eef0f3}
+.dmp-pop .dmp-credit-row:hover{background:#f6f8fa}
+.dmp-pop .dmp-row-meta,.dmp-pop .dmp-credit-sub,.dmp-pop .dmp-credit-foot{color:#6b7280}
+.dmp-credit-head{display:flex;align-items:center;gap:6px;padding:2px 4px 8px}
+.dmp-credit-title{font-size:14px;font-weight:700}
+.dmp-credit-row{padding:8px 6px;border-top:1px solid #eef0f3;border-radius:6px}
+.dmp-credit-top{display:flex;align-items:center;gap:6px}
+.dmp-credit-dot{width:7px;height:7px;border-radius:50%;background:#22c55e;flex:none}
+.dmp-credit-name{flex:1;min-width:0;font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dmp-credit-amt{font-size:14px;font-weight:700;font-variant-numeric:tabular-nums}
+.dmp-credit-sub{font-size:11px;margin-top:3px;margin-left:13px}
+.dmp-credit-warn{font-size:11px;color:#d97706 !important;margin:6px 0 0 13px;line-height:1.45}
+.dmp-credit-foot{padding-top:8px;font-size:11px;border-top:1px solid #eef0f3;margin-top:4px;display:flex;align-items:center;gap:6px}
+.dmp-section{border:1px solid var(--dmp-line);border-radius:12px;margin:10px 0;background:var(--dmp-card);overflow:hidden}
+.dmp-section-title{display:flex;align-items:center;gap:8px;padding:9px 12px;font-size:13px;font-weight:600;border-bottom:1px solid var(--dmp-line);flex-wrap:wrap}
+.dmp-section-body{padding:12px}
+.dmp-row-meta{font-size:11px;color:var(--dmp-dim)}
+.dmp-detail-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.dmp-btn{border:1px solid var(--dmp-line);background:transparent;color:inherit;border-radius:7px;padding:4px 10px;font-size:12px;cursor:pointer;white-space:nowrap;transition:.12s}
+.dmp-btn:hover:not([disabled]){background:var(--dmp-card-strong)}
+.dmp-btn[disabled]{opacity:.45;cursor:default}
+.dmp-btn.primary{background:var(--dmp-accent);border-color:var(--dmp-accent);color:#fff}
+.dmp-btn.primary:hover:not([disabled]){filter:brightness(1.06)}
+.dmp-btn.danger{color:var(--dmp-bad);border-color:rgba(220,38,38,.45)}
+.dmp-btn.sm{padding:2px 8px;font-size:11px}
+.dmp-input,.dmp-select,.dmp-textarea{border:1px solid var(--dmp-line);background:transparent;color:inherit;border-radius:7px;padding:5px 9px;font-size:12px;width:100%;min-width:0}
+.dmp-input:focus,.dmp-select:focus,.dmp-textarea:focus{outline:none;border-color:var(--dmp-accent)}
+.dmp-textarea{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;resize:vertical}
+.dmp-group{margin:6px 0 14px}
+.dmp-group-title{font-size:12px;font-weight:600;color:var(--dmp-dim);margin:10px 2px 6px}
+.dmp-row{display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--dmp-line);border-radius:10px;margin-bottom:6px;background:var(--dmp-card);transition:.12s}
+.dmp-row:hover{border-color:rgba(59,130,246,.5)}
+.dmp-avatar{width:28px;height:28px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#fff;flex:none;letter-spacing:.02em}
+.dmp-main{flex:1;min-width:0;cursor:pointer}
+.dmp-name{font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dmp-tags{display:flex;gap:4px;flex-wrap:wrap;margin-top:3px}
+.dmp-tag{display:inline-flex;align-items:center;gap:3px;font-size:11px;border:1px solid var(--dmp-line);border-radius:5px;padding:0 6px;color:var(--dmp-dim);white-space:nowrap}
+.dmp-tag.ok{color:var(--dmp-ok);border-color:rgba(22,163,74,.4);background:rgba(22,163,74,.08)}
+.dmp-tag.warn{color:var(--dmp-warn);border-color:rgba(217,119,6,.4);background:rgba(217,119,6,.08)}
+.dmp-tag.bad{color:var(--dmp-bad);border-color:rgba(220,38,38,.4);background:rgba(220,38,38,.08)}
+.dmp-tag.accent{color:var(--dmp-accent);border-color:rgba(59,130,246,.45);background:rgba(59,130,246,.08)}
+.dmp-meta{font-size:11.5px;color:var(--dmp-dim);margin-top:3px;display:flex;gap:10px;flex-wrap:wrap}
+.dmp-switch{width:36px;height:20px;border-radius:10px;border:1px solid var(--dmp-line);background:rgba(127,127,127,.22);position:relative;cursor:pointer;flex:none;transition:.15s}
+.dmp-switch::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.15s;box-shadow:0 1px 2px rgba(0,0,0,.2)}
+.dmp-switch.on{background:var(--dmp-accent);border-color:var(--dmp-accent)}
+.dmp-switch.on::after{left:18px}
+.dmp-empty{padding:22px;text-align:center;color:var(--dmp-dim);font-size:12px}
+.dmp-note{font-size:11.5px;color:var(--dmp-dim);margin:6px 0;line-height:1.5}
+.dmp-alert{padding:8px 10px;border-radius:8px;font-size:12px;margin:8px 0;border:1px solid var(--dmp-line);background:var(--dmp-card)}
+.dmp-alert.ok{border-color:rgba(22,163,74,.4);background:rgba(22,163,74,.08);color:var(--dmp-ok)}
+.dmp-alert.err{border-color:rgba(220,38,38,.4);background:rgba(220,38,38,.08);color:var(--dmp-bad)}
+.dmp-alert.warn{border-color:rgba(217,119,6,.4);background:rgba(217,119,6,.08);color:var(--dmp-warn)}
+.dmp-table{width:100%;border-collapse:collapse;font-size:12px}
+.dmp-table th{text-align:left;font-weight:500;color:var(--dmp-dim);padding:6px 6px;border-bottom:1px solid var(--dmp-line);white-space:nowrap}
+.dmp-table td{padding:6px 6px;border-bottom:1px solid rgba(127,127,127,.12);vertical-align:middle}
+[data-dmp-widen="dialog"]{width:min(1180px,94vw) !important;max-width:min(1180px,94vw) !important;height:min(860px,90vh) !important;max-height:min(860px,90vh) !important}
+[data-dmp-widen="content"]{max-width:100% !important;min-width:0 !important}
+.dmp-root.dmp-wide .dmp-scroll{max-height:min(56vh,540px)}
+.dmp-table tr:hover td{background:var(--dmp-card)}
+.dmp-num{font-variant-numeric:tabular-nums}
+.dmp-detail{border:1px solid var(--dmp-line);border-radius:12px;padding:12px}
+.dmp-field{display:flex;align-items:center;gap:8px;margin:6px 0}
+.dmp-field label{width:96px;color:var(--dmp-dim);font-size:12px;flex:none}
+.dmp-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:8px;margin:8px 0}
+.dmp-stat{border:1px solid var(--dmp-line);border-radius:10px;padding:10px;background:var(--dmp-card);display:flex;flex-direction:column;gap:4px}
+.dmp-stat b{font-size:15px;display:block}
+.dmp-stat span{font-size:11px;color:var(--dmp-dim)}
+.dmp-bar{height:6px;border-radius:3px;background:rgba(127,127,127,.2);overflow:hidden;margin-top:4px}
+.dmp-bar>i{display:block;height:100%;background:var(--dmp-accent)}
+.dmp-inline{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.dmp-scroll{max-height:360px;overflow:auto}
+.dmp-pre{font-size:11px;background:rgba(127,127,127,.08);border-radius:8px;padding:8px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.dmp-feat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px 14px}
+.dmp-feat-item{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dmp-feat-label{font-size:11px;color:var(--dmp-dim)}
+.dmp-feat-value{font-size:13.5px;font-weight:600;overflow-wrap:anywhere}
+.dmp-region-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px;margin:8px 0 10px}
+.dmp-region-card{border:1px solid var(--dmp-line);border-radius:9px;padding:8px 10px;background:var(--dmp-bg);display:flex;flex-direction:column;gap:3px}
+.dmp-acct-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.dmp-acct-item{display:flex;align-items:center;gap:8px;padding:7px 10px;border:1px solid var(--dmp-line);border-radius:9px;background:var(--dmp-bg)}
+.dmp-acct-item.active{border-color:rgba(59,130,246,.55);background:rgba(59,130,246,.05)}
+.dmp-dot{width:8px;height:8px;border-radius:50%;flex:none;background:#22c55e}
+.dmp-dot.err{background:var(--dmp-bad)}
+.dmp-account-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:12px}
+.dmp-slot-card{min-width:0;border:1px solid var(--dmp-line);border-radius:11px;padding:12px;background:var(--dmp-bg);display:flex;flex-direction:column;gap:8px;transition:.15s}
+.dmp-slot-card.active{border-color:rgba(59,130,246,.65);box-shadow:0 0 0 1px rgba(59,130,246,.18) inset;background:rgba(59,130,246,.035)}
+.dmp-slot-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dmp-slot-rows{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:5px 12px;margin:0;font-size:12px}
+.dmp-slot-rows dt{color:var(--dmp-dim)}
+.dmp-slot-rows dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.dmp-slot-drawer{border-top:1px dashed var(--dmp-line);padding-top:10px;display:grid;gap:8px}
+.dmp-slot-drawer label{display:grid;gap:4px;font-size:11.5px;color:var(--dmp-dim)}
+.dmp-secret-row{display:flex;gap:6px;align-items:center}
+.dmp-oauth-box{border:1px solid rgba(59,130,246,.45);background:rgba(59,130,246,.06);border-radius:10px;padding:10px 12px;margin-top:10px;display:grid;gap:8px}
+.dmp-code-pill{display:inline-flex;align-items:center;gap:8px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:16px;font-weight:700;letter-spacing:.12em;padding:4px 10px;border-radius:8px;border:1px solid rgba(59,130,246,.4);background:rgba(255,255,255,.7);color:#1e3a8a}
+.dmp-gw-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border:1px solid var(--dmp-line);border-radius:10px;padding:10px 12px;margin-top:10px;background:var(--dmp-card)}
+.dmp-modal-backdrop{position:fixed;inset:0;background:rgba(15,23,42,.48);z-index:12000;display:flex;align-items:center;justify-content:center;padding:16px}
+.dmp-modal-card{width:min(640px,96vw);max-height:88vh;overflow:auto;background:#fff;color:#1f2329;border:1px solid #e5e7eb;border-radius:14px;padding:16px 18px;box-shadow:0 20px 60px rgba(0,0,0,.35);color-scheme:light}
+.dmp-modal-card .dmp-input,.dmp-modal-card .dmp-select,.dmp-modal-card .dmp-textarea{border-color:#d1d5db;color:#1f2329;background:#fff}
+.dmp-modal-card .dmp-btn{border-color:#d1d5db;color:#1f2329}
+.dmp-modal-card .dmp-btn.primary{color:#fff;border-color:#3b82f6}
+.dmp-range{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+.dmp-range-btn{padding:6px 14px;border-radius:999px;border:1px solid var(--dmp-line);background:transparent;color:inherit;font-size:13px;cursor:pointer}
+.dmp-range-btn.on{background:var(--dsw-alias-bg-elevated,#fff);color:var(--dsw-alias-label-primary,#1f2329);box-shadow:0 1px 3px rgba(0,0,0,.1);font-weight:600}
+.dmp-quota{border:1px solid var(--dmp-line);border-radius:12px;padding:14px 16px;margin-bottom:12px}
+.dmp-quota-title{font-size:12px;color:var(--dmp-dim);margin-bottom:4px}
+.dmp-quota-name{font-size:15px;font-weight:600}
+.dmp-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));border:1px solid var(--dmp-line);border-radius:12px;overflow:hidden;margin-bottom:12px}
+.dmp-metric{padding:14px 16px;border-right:1px solid var(--dmp-line)}
+.dmp-metric:last-child{border-right:none}
+.dmp-metric-label{font-size:12px;color:var(--dmp-dim);margin-bottom:6px}
+.dmp-metric-value{font-size:24px;font-weight:700;line-height:1.15;font-variant-numeric:tabular-nums}
+.dmp-metric-unit{font-size:12px;color:var(--dmp-dim);margin-left:4px;font-weight:400}
+.dmp-chart{border:1px solid var(--dmp-line);border-radius:12px;padding:14px 16px}
+.dmp-chart-head{display:flex;align-items:center;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.dmp-chart-scroll{overflow-x:auto;padding-bottom:6px}
+.dmp-chart-bars{display:flex;align-items:flex-end;gap:6px;height:184px;min-width:100%}
+.dmp-chart-col{flex:1 0 36px;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:4px;cursor:pointer;padding:2px 2px 0;border-radius:6px;transition:.12s}
+.dmp-chart-col.week{flex:1 0 68px}
+.dmp-chart-col:hover{background:rgba(59,130,246,.08)}
+.dmp-chart-col.selected{background:rgba(59,130,246,.14);outline:1px solid rgba(59,130,246,.45)}
+.dmp-chart-col.selected .dmp-chart-bar{opacity:1;filter:brightness(1.08)}
+.dmp-chart-bar{width:100%;max-width:28px;background:var(--dmp-accent);opacity:.82;border-radius:3px 3px 0 0;transition:.15s}
+.dmp-chart-bar.zero{opacity:.22;background:var(--dmp-dim)}
+.dmp-chart-bar:hover{opacity:1}
+.dmp-chart-x{font-size:10.5px;color:var(--dmp-dim);white-space:nowrap}
+.dmp-bucket-detail{margin-top:10px;padding:10px 12px;border:1px solid rgba(59,130,246,.35);border-radius:9px;background:rgba(59,130,246,.05);display:flex;flex-direction:column;gap:6px}
+.dmp-date-input{border:1px solid var(--dmp-line);background:transparent;color:inherit;border-radius:7px;padding:3px 8px;font-size:12px}
+.dmp-legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:10px;font-size:12px;color:var(--dmp-dim)}
+.dmp-legend-item{display:flex;align-items:center;gap:6px}
+.dmp-legend-dot{width:8px;height:8px;border-radius:50%}
+.dmp-section.dmp-overflow-visible{overflow:visible}
+.dmp-section.dmp-overflow-visible>.dmp-section-title{border-radius:12px 12px 0 0}
+.dmp-orch-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:12px;align-items:stretch}
+.dmp-orch-card{border:1px solid var(--dmp-line);border-radius:11px;padding:12px;background:var(--dmp-bg);display:flex;flex-direction:column;gap:10px;min-width:0}
+.dmp-orch-card.plan{border-top:3px solid var(--dmp-accent)}
+.dmp-orch-card.exec{border-top:3px solid var(--dmp-ok)}
+.dmp-orch-card-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dmp-orch-rec-bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;margin-bottom:10px}
+.dmp-orch-rec{border:1px solid var(--dmp-line);border-radius:9px;padding:8px 10px;background:var(--dmp-bg);text-align:left;cursor:pointer;color:inherit;display:flex;flex-direction:column;gap:3px;transition:.12s;min-width:0}
+.dmp-orch-rec:hover:not([disabled]){border-color:var(--dmp-accent);background:rgba(59,130,246,.05)}
+.dmp-orch-rec[disabled]{opacity:.5;cursor:default}
+.dmp-orch-rec-top{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;flex-wrap:wrap}
+.dmp-orch-rec-pair{font-size:11px;color:var(--dmp-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dmp-combo{position:relative;width:100%;min-width:0}
+.dmp-combo-btn{display:flex;align-items:center;gap:6px;width:100%;min-width:0;border:1px solid var(--dmp-line);border-radius:7px;padding:6px 9px;background:transparent;color:inherit;font-size:12px;cursor:pointer;text-align:left;transition:.12s}
+.dmp-combo-btn:hover:not([disabled]){border-color:rgba(59,130,246,.55)}
+.dmp-combo-btn[disabled]{opacity:.48;cursor:default}
+.dmp-combo-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dmp-combo-menu{position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:70;border:1px solid var(--dmp-line);border-radius:10px;background:var(--dsw-alias-bg-elevated,#fff);color:var(--dsw-alias-label-primary,#1f2329);box-shadow:0 12px 32px rgba(15,23,42,.22);overflow:hidden}
+.dmp-combo-search{display:flex;align-items:center;gap:6px;padding:7px 8px;border-bottom:1px solid var(--dmp-line)}
+.dmp-combo-list{max-height:240px;overflow-y:auto;padding:4px}
+.dmp-combo-item{display:flex;align-items:center;gap:6px;width:100%;border:0;background:transparent;color:inherit;border-radius:7px;padding:6px 8px;font-size:12px;cursor:pointer;text-align:left}
+.dmp-combo-item:hover{background:rgba(59,130,246,.08)}
+.dmp-combo-item.on{background:rgba(59,130,246,.14);font-weight:600}
+.dmp-combo-item-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+.dmp-combo-item-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dmp-combo-item-id{font-size:10.5px;color:var(--dmp-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dmp-seg-group{display:flex;flex-wrap:wrap;gap:4px}
+.dmp-seg-btn{border:1px solid var(--dmp-line);background:transparent;color:inherit;border-radius:7px;padding:4px 9px;font-size:11.5px;cursor:pointer;transition:.12s;line-height:1.25}
+.dmp-seg-btn:hover:not([disabled]){background:var(--dmp-card-strong);border-color:rgba(59,130,246,.45)}
+.dmp-seg-btn[disabled]{opacity:.45;cursor:default}
+.dmp-seg-btn.on{background:var(--dmp-accent);border-color:var(--dmp-accent);color:#fff;font-weight:600}
+.dmp-seg-btn.on.exec{background:var(--dmp-ok);border-color:var(--dmp-ok);color:#fff}
+.dmp-pop-left{left:0;right:auto}
+.dmp-sticky-save{position:sticky;bottom:0;z-index:25;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 12px;margin-top:10px;border:1px solid var(--dmp-line);border-radius:10px;background:var(--dsw-alias-bg-elevated,#fff);box-shadow:0 -4px 16px rgba(15,23,42,.08)}
+.dmp-sticky-save.dirty{border-color:rgba(217,119,6,.55);box-shadow:0 -4px 18px rgba(217,119,6,.16)}
+.dmp-chip-dot{width:6px;height:6px;border-radius:50%;flex:none;background:currentColor;opacity:.65}
+.dmp-chip-orch-plan .dmp-chip-dot,.dmp-chip-orch-exec .dmp-chip-dot{opacity:1}
+.dmp-orch-pipe{display:grid;grid-template-columns:1fr auto 1fr;gap:6px;align-items:stretch;margin:6px 0}
+.dmp-orch-pipe-box{border:1px solid #e5e7eb;border-radius:8px;padding:6px 8px;background:#f8fafc;min-width:0;display:flex;flex-direction:column;gap:2px}
+.dmp-orch-pipe-box.plan.now{border-color:#3b82f6;background:rgba(59,130,246,.08)}
+.dmp-orch-pipe-box.exec.now{border-color:#16a34a;background:rgba(22,163,74,.08)}
+.dmp-orch-pipe-role{font-size:10.5px;font-weight:700;color:#6b7280}
+.dmp-orch-pipe-box.plan.now .dmp-orch-pipe-role{color:#2563eb}
+.dmp-orch-pipe-box.exec.now .dmp-orch-pipe-role{color:#15803d}
+.dmp-orch-pipe-model{font-size:11.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dmp-orch-pipe-meta{font-size:10.5px;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dmp-orch-pipe-arrow{display:flex;align-items:center;color:#9ca3af;font-weight:700;font-size:12px}
+`
+    function ensureCss () {
+      try {
+        if (typeof document === 'undefined') return
+        if (!document.getElementById('dmp-css')) {
+          const st = document.createElement('style')
+          st.id = 'dmp-css'
+          st.textContent = CSS
+          document.head.appendChild(st)
+        }
+        const stale = document.getElementById('dmp-css2')
+        if (stale && stale.parentNode) stale.parentNode.removeChild(stale)
+      } catch { /* ignore */ }
+    }
+    ensureCss()
+
+    /* ───────── 通用格式化与数据工具 ───────── */
+    const fmt = (n) => (n === null || n === undefined || n === '' || !Number.isFinite(Number(n)) ? '—' : Number(n).toLocaleString('zh-CN', { maximumFractionDigits: 2 }))
+    const fmtTokens = (n) => {
+      const v = Number(n || 0)
+      if (v >= 1e8) return (v / 1e8).toFixed(2) + (isZh() ? ' 亿' : '00M')
+      if (v >= 1e4) return (v / 1e4).toFixed(1) + (isZh() ? ' 万' : '0K')
+      return String(Math.round(v))
+    }
+    const fmtCtx = (n) => {
+      const v = Number(n || 0)
+      if (!v) return '—'
+      if (v >= 1e6) return (v / 1e6).toFixed(v % 1e6 === 0 ? 0 : 1) + 'M'
+      if (v >= 1000) return Math.round(v / 1000) + 'K'
+      return String(v)
+    }
+    const fmtTime = (t) => {
+      if (!t) return '—'
+      const d = new Date(t)
+      return Number.isNaN(d.getTime()) ? String(t) : d.toLocaleString()
+    }
+    const normRegion = (r) => {
+      const s = String(r || '').toLowerCase()
+      if (s === 'ai' || s === 'global' || s === 'intl') return 'global'
+      if (s === 'cn' || s === 'china') return 'cn'
+      return 'unknown'
+    }
+    const regionLabel = (r) => {
+      const k = normRegion(r)
+      return k === 'global' ? L('国际', 'Global') : k === 'cn' ? L('国内', 'China') : L('未知', 'Unknown')
+    }
+
+    const CHANNELS = [
+      { id: 'trae', label: 'Trae', client: 'Trae CN', clientSync: 'manual', web: 'https://www.trae.cn', loginHint: '支持直读 Trae 桌面端登录态（国内/国际双区）与手动 Token 覆盖；登录并勾选模型后，通过内置本机网关自动接入 DSH 与 Codex。' },
+      { id: 'workbuddy', label: 'WorkBuddy', client: 'WorkBuddy', clientSync: 'direct', web: 'https://www.workbuddy.cn', loginHint: '支持直读 WorkBuddy 桌面端登录态（~/.workbuddy/auth/workbuddy-desktop.info）；登录后点「重新读取」即可。' },
+      { id: 'codearts', label: 'CodeArts', client: 'CodeArts Agent', clientSync: 'manual', web: 'https://codearts.huaweicloud.com', loginHint: '提示：打开 CodeArts Agent 客户端不会自动把登录态同步给插件（若客户端弹出 codebot.getConfig 等错误属客户端自身问题）。推荐在下方「一主一备凭据」直接填华为云 AK/SK，或点「本地浏览器登录」。' },
+      { id: 'qoder', label: 'Qoder', client: 'Qoder', clientSync: 'manual', web: 'https://qoder.com', loginHint: '支持读取 Qoder 国内/国际双区 PAT（也可在下方「一主一备」手动粘贴 PAT）；保存并勾选模型后自动接入 DSH 与 Codex。' },
+      { id: 'officeace', label: '果办 OfficeAce', client: 'OfficeAce', clientSync: 'direct', web: 'https://officeclaw.huaweicloud.com', loginHint: '支持直读果办本机 Cookie（~/.office-claw/session.cookie）；也可通过浏览器登录手动粘贴 Cookie。' },
+      { id: 'doubao', label: '豆包', client: '豆包', clientSync: 'manual', web: 'https://www.doubao.com', loginHint: '支持通过「唤起浏览器登录」或下方「一主一备」保存豆包 Cookie，用于多账号无头浏览器原生点击签到。' },
+      { id: 'xiaohuanxiong', label: '商汤小浣熊', client: '商汤小浣熊', clientSync: 'manual', web: 'https://xiaohuanxiong.com', loginHint: '提示：小浣熊桌面客户端登录态无法直接读取，请使用「唤起浏览器登录」自动抓取 xhx_token，或用「本地浏览器登录」手动粘贴。如需模型对话 API，请使用内置「商汤日日新 SenseNova」。' },
+      { id: 'meoo', label: '秒悟 Meoo', client: '', clientSync: 'direct', web: 'https://meoo.aliyun.com', loginHint: '支持直读本机 ~/.meoo/credentials.json 与 meoo 项目 .env（meoo cloud pull-env 生成）；粘贴 meoo_project_service_v1.* 项目密钥可直连 OpenAI 兼容对话端点。' },
+      { id: 'qwenwork', label: '千问办公', client: 'QwenWork', clientSync: 'direct', web: 'https://qwenwork.aliyun.com', loginHint: '支持直读千问办公桌面端登录态（国内/国际双区）或手动填入令牌/PAT；已支持多协议（OpenAI / Anthropic / Responses / Gemini）直连转发。' },
+      { id: 'lobsterai', label: '网易有道龙虾', client: 'LobsterAI', clientSync: 'direct', web: 'https://lobsterai.youdao.com', loginHint: '支持多种方式接入：① 打开 LobsterAI 桌面端登录后直读 lobsterai.sqlite；② 「唤起浏览器登录」自动抓取；③ 「本地浏览器登录」一键直接读取或粘贴 accessToken / refreshToken；④ 下方「一主一备」配置双账号。提示：若账号提示请勿在第三方使用，请优先在官方客户端使用并避免多插件同时轮询。' },
+    ]
+    const CHANNEL_MAP = Object.fromEntries(CHANNELS.map((c) => [c.id, c]))
+
+    // 浏览器登录定义（文本均延迟求值，避免模块加载早于 lang 初始化导致冻结成英文）
+    const WEB_LOGIN = {
+      trae: {
+        url: 'https://www.trae.cn', method: 'manual_token', title: 'Trae',
+        hasRegion: true, regions: [['cn', () => L('国内站 (trae.cn)', 'China (trae.cn)')], ['ai', () => L('国际站 (trae.ai)', 'Global (trae.ai)')]],
+        hint: () => L('登录后在开发者工具 Network 任选一个 api 请求，复制 Authorization 头（或 Local Storage 的 accessToken，JWT 以 eyJ 开头）。', 'After signing in, copy the Authorization header from an api request in DevTools → Network.'),
+        fields: [
+          { key: 'accessToken', label: 'Access Token / JWT', secret: true, multiline: true },
+          { key: 'deviceId', label: () => L('设备 ID（可选，签到用）', 'Device ID (optional)'), optional: true },
+        ],
+      },
+      workbuddy: {
+        url: 'https://www.workbuddy.cn', method: 'manual_token', title: 'WorkBuddy',
+        hasRegion: true, regions: [['cn', () => L('国内站', 'China')], ['global', () => L('国际站', 'Global')]],
+        hint: () => L('登录后在开发者工具里复制令牌。', 'Sign in, then copy the token from DevTools.'),
+        fields: [{ key: 'token', label: 'Token', secret: true, multiline: true }],
+      },
+      codearts: {
+        url: 'https://codearts.huaweicloud.com', method: 'manual_aks', title: 'CodeArts',
+        hint: () => L('登录码道/华为云后，在「我的凭证 → 访问密钥」新建 AK/SK 填入；临时凭证可同时填 Security Token。', 'Sign in to CodeArts/Huawei Cloud and create AK/SK under My Credentials → Access Keys.'),
+        fields: [
+          { key: 'accessKeyId', label: 'Access Key ID' },
+          { key: 'secretAccessKey', label: 'Secret Access Key', secret: true },
+          { key: 'token', label: () => L('Security Token（可选）', 'Security Token (optional)'), secret: true, multiline: true, optional: true },
+        ],
+      },
+      qoder: {
+        url: 'https://qoder.com', method: 'manual_pat', title: 'Qoder',
+        hasRegion: true, regions: [['cn', () => L('中国区', 'China')], ['global', () => L('国际区', 'Global')]],
+        hint: () => L('登录后在 Qoder 账号设置中生成 Personal Access Token（PAT）填入。', 'Sign in and generate a Personal Access Token (PAT) in Qoder settings.'),
+        fields: [{ key: 'pat', label: 'PAT', secret: true, multiline: true }],
+      },
+      officeace: {
+        url: 'https://officeclaw.huaweicloud.com', method: 'manual_cookie', title: () => L('果办', 'OfficeAce'),
+        hint: () => L('登录果办后，在开发者工具 Network 任一请求里复制 Cookie 整串。', 'Sign in to OfficeAce, then copy the full Cookie header from DevTools → Network.'),
+        fields: [{ key: 'cookie', label: 'Cookie', secret: true, multiline: true }],
+      },
+      doubao: {
+        url: 'https://www.doubao.com', method: 'manual_cookie', cookieName: 'sessionid', title: () => L('豆包', 'Doubao'),
+        hint: () => L('登录豆包网页后，开发者工具 Application → Cookies 复制整串（含 sessionid）。', 'Sign in to Doubao and copy the full Cookie string including sessionid.'),
+        fields: [{ key: 'cookie', label: 'Cookie', secret: true, multiline: true }],
+      },
+      xiaohuanxiong: {
+        url: 'https://www.xiaohuanxiong.com', method: 'slot1', cookieName: 'xhx_token', title: () => L('商汤小浣熊', 'Raccoon'),
+        hint: () => L('登录小浣熊网页后，Cookies 中复制 xhx_token（eyJ 开头，30 天有效、到期需重新复制）。', 'Sign in to SenseChat Raccoon and copy xhx_token from Cookies (valid 30 days).'),
+        fields: [{ key: 'token', label: 'xhx_token', secret: true, multiline: true }],
+      },
+      meoo: {
+        url: 'https://meoo.com', method: 'manual_token', title: '秒悟 Meoo',
+        hint: () => L('可粘贴 meoo Access Token、meoo_ak_ 开放平台密钥，或项目 meoo_project_service_v1.* 密钥（后者可直连 OpenAI 兼容对话端点，支持 Qwen/Kimi/DeepSeek/GLM/MiniMax）。', 'Paste a meoo Access Token, a meoo_ak_ OpenAPI key, or a project meoo_project_service_v1.* key (the latter enables the OpenAI-compatible chat endpoint with Qwen/Kimi/DeepSeek/GLM/MiniMax).'),
+        fields: [
+          { key: 'token', label: 'Access Token / API Key', secret: true, multiline: true },
+          { key: 'baseUrl', label: () => L('官方地址（可选，默认 https://meoo.com）', 'Official base URL (optional)'), optional: true, placeholder: 'https://meoo.com' },
+        ],
+      },
+      qwenwork: {
+        url: 'https://qwenwork.cn', method: 'manual_token', title: '千问办公',
+        hint: () => L('登录千问办公控制台后获取 Access Token 粘贴。', 'Sign in to QwenWork console and paste its Access Token.'),
+        fields: [
+          { key: 'token', label: 'Access Token', secret: true, multiline: true },
+          { key: 'apiOrigin', label: () => L('API 地址（可选，默认 https://gateway.qwenwork.cn）', 'API Origin (optional)'), optional: true, placeholder: 'https://gateway.qwenwork.cn' },
+          { key: 'deviceId', label: () => L('设备 ID（可选）', 'Device ID (optional)'), optional: true },
+        ],
+      },
+      lobsterai: {
+        url: 'https://lobsterai.youdao.com', method: 'manual_token', title: '网易有道龙虾',
+        hint: () => L('可直接点「直接读取」读取本机 LobsterAI 桌面端（lobsterai.sqlite）登录态，或打开官网登录后粘贴 accessToken（及可选 refreshToken）。', 'Click Direct read for local lobsterai.sqlite, or paste accessToken and optional refreshToken.'),
+        fields: [
+          { key: 'token', label: 'Access Token', secret: true, multiline: true },
+          { key: 'refreshToken', label: () => L('Refresh Token（可选）', 'Refresh Token (optional)'), secret: true, optional: true, multiline: true },
+          { key: 'apiOrigin', label: () => L('API 地址（可选，默认 https://lobsterai-server.youdao.com）', 'API Origin (optional)'), optional: true, placeholder: 'https://lobsterai-server.youdao.com' },
+        ],
+      },
+    }
+
+    const OFFICIAL_DOCS = {
+      trae: { doc: 'https://www.trae.cn', note: () => L('支持直读 Trae 桌面端登录态（国内/国际双区）与手动 Token 覆盖，经内置本机网关直连转发。', 'Supports local Trae desktop credentials (CN/Global) and manual token override via local gateway.') },
+      workbuddy: { doc: 'https://www.codebuddy.cn/profile/keys', note: () => L('个人可用 CodeBuddy CLI Key（CODEBUDDY_API_KEY）；企业 REST 仅企业版，非标准 Chat Completions。', 'Personal CodeBuddy CLI key available; enterprise REST only; not standard chat API.') },
+      codearts: { doc: 'https://support.huaweicloud.com/usermanual-cli/codeartsagent_cli_0026.html', note: () => L('官方 CLI 支持网页登录与华为云 AK/SK；仅提供用量/统计接口，无公开模型 API。', 'CLI supports web login and Huawei AK/SK; usage APIs only.') },
+      qoder: { doc: 'https://qoder.com', note: () => L('支持国内/国际双区 PAT 与本机目录，经内置本机网关直连转发。', 'Supports CN/Global PATs and local catalog via local gateway.') },
+      officeace: { doc: 'https://support.huaweicloud.com/usermanual-officeace/officeace_02_0018.html', note: () => L('无官方 API/CLI，仅桌面客户端内 BYOK 模型配置可用。', 'No official API/CLI; only in-client BYOK.') },
+      doubao: { doc: 'https://www.doubao.com', note: () => L('支持保存 Cookie 进行无头浏览器原生点击签到；暂不提供模型直连转发。', 'Supports headless browser native-click check-in via saved Cookie; direct model chat is not supported.') },
+      xiaohuanxiong: { doc: 'https://platform.sensenova.cn/console', note: () => L('小浣熊产品本身无公开 API；同体系 SenseNova（已内置「商汤日日新 SenseNova」）与 TokenPlan 可作标准 OpenAI 兼容接口。', 'Xiaohuanxiong has no public API; use built-in SenseNova or TokenPlan.'), copy: 'https://api.sensenova.cn/compatible-mode/v2' },
+      meoo: { doc: 'https://docs.meoo.com/open/authentication', note: () => L('个人 API Key（meoo_ak_）为 Agent OpenAPI；项目密钥（meoo_project_service_v1.*）为 OpenAI 兼容对话端点，本插件已内置接入。', 'meoo_ak_ keys are Agent OpenAPI; project meoo_project_service_v1.* keys use the OpenAI-compatible chat endpoint, which this plugin supports.') },
+      qwenwork: { doc: 'https://qwenwork.aliyun.com', note: () => L('支持直读千问办公桌面端登录态（国内/国际双区）或手动填入令牌/PAT，自动按模型协议直连转发。', 'Supports local QwenWork desktop credentials (CN/Global) or manual token/PAT with multi-protocol routing.') },
+      lobsterai: { doc: 'https://lobsterai.youdao.com', note: () => L('支持桌面端 lobsterai.sqlite 直读、浏览器抓取与手动 Token。若账号触发风控提示请勿在第三方使用，建议切回官方客户端并关闭多插件并发轮询。', 'Supports local lobsterai.sqlite, browser capture, and manual token. Stop and use official client if restricted.') },
+    }
+
+    const SWITCH_REASON_TEXT = {
+      manual: () => L('手动切换', 'Manual switch'),
+      'auto:401': () => L('鉴权失败自动切换', 'Auto-switched on auth failure'),
+      'auto:quota': () => L('额度不足自动切换', 'Auto-switched on quota limit'),
+    }
+
+    // 探测 DSH 设置侧栏里是否已存在对应渠道的独立插件页（有则直接跳转，不重复造轮子）
+    const EXTERNAL_CHANNEL_MATCH = {
+      trae: /trae/i,
+      workbuddy: /workbuddy|codebuddy/i,
+      codearts: /codearts|码道/i,
+      qoder: /qoder/i,
+      qwenwork: /qwenwork|千问办公/i,
+      lobsterai: /lobsterai|有道龙虾|网易龙虾/i,
+      doubao: /doubao|豆包/i,
+      officeace: /officeace|果办/i,
+      meoo: /meoo|秒悟/i,
+    }
+    function findExternalChannelSettingsItem (channelId) {
+      try {
+        const re = EXTERNAL_CHANNEL_MATCH[channelId]
+        if (!re || typeof document === 'undefined') return null
+        const items = Array.prototype.slice.call(document.querySelectorAll('.bt-settings-item'))
+        return items.find((el) => {
+          const text = String(el.innerText || '').trim()
+          if (!text || /模型提供商中心|Model provider hub/i.test(text)) return false
+          return re.test(text)
+        }) || null
+      } catch {
+        return null
+      }
+    }
+
+    /* ───────── 渠道响应解析 ───────── */
+    function modelsFromChannel (payload) {
+      const list = []
+      const walk = (node, hint) => {
+        if (!node) return
+        if (Array.isArray(node)) { node.forEach((n) => walk(n, hint)); return }
+        if (typeof node !== 'object') return
+        const nextHint = node.region
+          ? normRegion(node.region)
+          : node.platform === 'officeace'
+            ? 'cn'
+            : (hint || 'cn')
+        if (Array.isArray(node.models)) {
+          for (const m of node.models) {
+            list.push({ ...m, region: normRegion(m.region || nextHint) })
+          }
+        }
+        if (Array.isArray(node.platforms)) {
+          node.platforms.forEach((p) => walk(p, p.region ? normRegion(p.region) : (p.platform === 'officeace' ? 'cn' : nextHint)))
+        }
+        if (node.data) walk(node.data, nextHint)
+      }
+      walk(payload, null)
+      const seen = new Set()
+      const out = []
+      for (const m of list) {
+        const id = m.id || m.name || m.model
+        if (!id) continue
+        const reg = normRegion(m.region)
+        const dedupeKey = reg + '::' + String(id)
+        if (seen.has(dedupeKey)) continue
+        seen.add(dedupeKey)
+        out.push({
+          id: String(id),
+          name: m.name || String(id),
+          contextWindow: m.contextWindow || m.context || m.maxTokens || 0,
+          maxOutputTokens: m.maxOutputTokens || 0,
+          creditMultiplier: m.creditMultiplier || m.multiplier || 0,
+          creditDisplay: m.creditDisplay || '',
+          reasoning: !!(m.reasoning || m.thinking),
+          multimodal: !!(m.multimodal || m.vision),
+          toolCall: !!m.toolCall,
+          textCap: !!m.textCap,
+          fastMode: !!m.fastMode,
+          paid: typeof m.paid === 'boolean' ? m.paid : null,
+          group: m.group || '',
+          desc: m.desc || '',
+          health: m.health || null,
+          region: reg === 'unknown' ? 'cn' : reg,
+        })
+      }
+      return out
+    }
+
+    function channelCredit (payload) {
+      let total = 0
+      let found = false
+      const add = (v) => { if (typeof v === 'number' && Number.isFinite(v)) { total += v; found = true } }
+      const take = (c) => {
+        if (!c || typeof c !== 'object') return
+        if (typeof c.remain === 'number') return add(c.remain)
+        if (typeof c.available === 'number') return add(c.available)
+        if (typeof c.balance === 'number') return add(c.balance)
+        if (typeof c.remaining === 'number') return add(c.remaining)
+        if (typeof c.total === 'number') return add(c.total)
+        if (c.total && typeof c.total === 'object') {
+          if (typeof c.total.remain === 'number') return add(c.total.remain)
+          if (typeof c.total.total === 'number') return add(c.total.total)
+        }
+      }
+      const walk = (n) => {
+        if (!n || typeof n !== 'object') return
+        if (Array.isArray(n)) { n.forEach(walk); return }
+        take(n.credits || n.credit)
+        if (n.data) walk(n.data)
+        if (n.platforms) walk(n.platforms)
+      }
+      walk(payload)
+      return found ? Math.round(total * 100) / 100 : null
+    }
+
+    function channelRegionsSummary (payload) {
+      const out = []
+      const arr = Array.isArray(payload?.data) ? payload.data : (Array.isArray(payload) ? payload : [])
+      for (const item of arr) {
+        if (!item || typeof item !== 'object' || !item.region) continue
+        const d = item.data || null
+        out.push({
+          region: item.region,
+          signedIn: !!(d && d.status === 'signed-in'),
+          accountName: d?.accountName || '',
+          models: Array.isArray(d?.models) ? d.models.length : 0,
+          credits: channelCredit(d),
+          checkedIn: d?.checkin ? (d.checkin.checkedIn ?? d.checkin.todayCheckedIn ?? (d.checkIn?.claimable === false)) : null,
+          error: item.error || '',
+        })
+      }
+      return out
+    }
+
+    function channelAccounts (payload) {
+      const out = []
+      const push = (a, region) => {
+        if (!a || typeof a !== 'object') return
+        const id = a.id || a.accountId || a.userId || a.accountName || a.userName
+        if (!id) return
+        const rawCredit = typeof a.total === 'number' ? a.total
+          : (typeof a.available === 'number' ? a.available
+            : (typeof a.generalAvailable === 'number' ? a.generalAvailable + (Number(a.workAvailable) || 0)
+              : (typeof a.credits === 'number' ? a.credits : null)))
+        out.push({
+          id: String(id),
+          name: a.accountName || a.userName || a.label || String(id),
+          credit: rawCredit !== null && Number.isFinite(rawCredit) ? Math.round(rawCredit * 100) / 100 : null,
+          region: a.region || region || '',
+          active: typeof a.selected === 'boolean' ? a.selected : a.active === true,
+          hasExplicitSel: typeof a.selected === 'boolean',
+          primaryActive: a.primaryActive === true,
+          fromManual: a.fromManual === true,
+          sourceSlot: a.sourceSlot || '',
+          status: a.error ? 'error' : 'ok',
+          error: a.error || '',
+          unfreezeUrl: typeof a.unfreezeUrl === 'string' && /^https:\/\//.test(a.unfreezeUrl) ? a.unfreezeUrl : '',
+        })
+      }
+      const walk = (n, region) => {
+        if (!n || typeof n !== 'object') return
+        if (Array.isArray(n)) { n.forEach((x) => walk(x, region)); return }
+        const r = n.region || region
+        if (Array.isArray(n.accounts)) n.accounts.forEach((a) => push(a, r))
+        else if (n.accountName && typeof n.accountName === 'string') push({ accountName: n.accountName, id: n.accountName, region: r, active: true }, r)
+        if (Array.isArray(n.platforms)) n.platforms.forEach((p) => walk(p, p.region || (p.platform === 'officeace' ? 'cn' : r)))
+        if (n.data) walk(n.data, r)
+      }
+      walk(payload, '')
+      const seen = new Set()
+      const deduped = out.filter((a) => {
+        const key = (a.region || '') + '::' + a.id
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      if (deduped.some((a) => a.hasExplicitSel)) {
+        // 支持多选与全不选（selected 为布尔值时严格按后端状态）
+        return deduped
+      }
+      if (deduped.some((a) => a.primaryActive === true)) {
+        for (const a of deduped) a.active = a.primaryActive === true
+      } else {
+        let picked = false
+        for (const a of deduped) {
+          if (!picked && a.active === true) { picked = true }
+          else { a.active = false }
+        }
+      }
+      return deduped
+    }
+
+    function channelAccountFacts (payload, models) {
+      const statuses = []
+      const accounts = channelAccounts(payload)
+      const walk = (node) => {
+        if (!node) return
+        if (Array.isArray(node)) { node.forEach(walk); return }
+        if (typeof node !== 'object') return
+        if (typeof node.status === 'string') statuses.push(node.status.toLowerCase())
+        walk(node.data); walk(node.platforms)
+      }
+      walk(payload)
+      const signedIn = statuses.some((s) => /^(signed[_ -]?in|logged[_ -]?in)$/.test(s))
+      const signedOut = statuses.some((s) => /^(signed[_ -]?out|logged[_ -]?out|not[_ -]?logged[_ -]?in)$/.test(s))
+      const cr = channelCredit(payload)
+      const facts = { models: models.length }
+      if (accounts.length) facts.accounts = accounts.length
+      if (cr != null) facts.credits = { amount: cr }
+      if (signedIn || signedOut) facts.loggedIn = signedIn
+      return facts
+    }
+
+    function modelsFromSource (payload) {
+      const arr = (payload && (payload.models || (payload.data && payload.data.models))) || []
+      const out = []
+      const seen = new Set()
+      for (const m of arr) {
+        const id = typeof m === 'string' ? m : (m.id || m.name || m.model)
+        if (!id || seen.has(id)) continue
+        seen.add(id)
+        out.push({
+          id: String(id),
+          name: (m && (m.name || m.id)) || String(id),
+          contextWindow: (m && (m.contextWindow || m.context || m.maxTokens)) || 0,
+          maxOutputTokens: (m && m.maxOutputTokens) || 0,
+          creditMultiplier: (m && (m.creditMultiplier || m.multiplier)) || 0,
+          creditDisplay: (m && m.creditDisplay) || '',
+          reasoning: !!(m && (m.reasoning || m.thinking)),
+          multimodal: !!(m && (m.multimodal || m.vision)),
+          toolCall: !!(m && m.toolCall),
+          textCap: !!(m && m.textCap),
+          fastMode: !!(m && m.fastMode),
+          group: (m && m.group) || '',
+          desc: (m && m.desc) || '',
+          health: (m && m.health) || null,
+          region: normRegion(m && m.region),
+          paid: typeof m?.paid === 'boolean' ? m.paid : null,
+        })
+      }
+      return out
+    }
+
+    /* ───────── 基础原子组件 ───────── */
+    function avatarHue (seed) {
+      let x = 0
+      for (const c of String(seed || '')) x = (x * 31 + c.charCodeAt(0)) % 360
+      return x
+    }
+    function Avatar ({ name, id }) {
+      const ch = String(name || '?').replace(/[^\p{L}\p{N}]/gu, '').slice(0, 1).toUpperCase() || '?'
+      const hue = avatarHue(id || name)
+      return h('span', {
+        className: 'dmp-avatar',
+        style: { background: `linear-gradient(135deg, hsl(${hue} 62% 54%), hsl(${(hue + 36) % 360} 62% 42%))` },
+      }, ch)
+    }
+    function Tag ({ text, tone }) {
+      return h('span', { className: 'dmp-tag' + (tone ? ' ' + tone : '') }, text)
+    }
+    function Switch ({ on, onClick, disabled, title }) {
+      return h('div', {
+        className: 'dmp-switch' + (on ? ' on' : ''),
+        role: 'switch',
+        'aria-checked': !!on,
+        title: title || '',
+        style: disabled ? { opacity: 0.5, cursor: 'default' } : undefined,
+        onClick: disabled ? undefined : onClick,
+      })
+    }
+    function CopyBtn ({ text, label }) {
+      const [done, setDone] = useState(false)
+      const copy = () => {
+        try {
+          navigator.clipboard.writeText(String(text || '')).then(() => {
+            setDone(true)
+            setTimeout(() => setDone(false), 1500)
+          }).catch(() => {})
+        } catch { /* ignore */ }
+      }
+      return h('button', { type: 'button', className: 'dmp-btn sm', onClick: copy }, done ? L('已复制 ✓', 'Copied ✓') : (label || L('复制', 'Copy')))
+    }
+    function SecretInput ({ value, onChange, placeholder, disabled, multiline }) {
+      const [show, setShow] = useState(false)
+      if (multiline) {
+        return h('textarea', {
+          className: 'dmp-textarea',
+          rows: 3,
+          value,
+          placeholder: placeholder || '',
+          disabled,
+          spellCheck: false,
+          autoComplete: 'off',
+          onChange,
+        })
+      }
+      return h('div', { className: 'dmp-secret-row' },
+        h('input', {
+          className: 'dmp-input',
+          type: show ? 'text' : 'password',
+          value,
+          placeholder: placeholder || '',
+          disabled,
+          autoComplete: 'off',
+          spellCheck: false,
+          onChange,
+        }),
+        h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setShow((v) => !v) }, show ? L('隐藏', 'Hide') : L('显示', 'Show')))
+    }
+
+    function Modal ({ title, onClose, children }) {
+      useEffect(() => {
+        const onKey = (e) => { if (e.key === 'Escape') onClose?.() }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [onClose])
+      return h('div', {
+        className: 'dmp-modal-backdrop',
+        onClick: (e) => { if (e.target === e.currentTarget) onClose?.() },
+      },
+      h('div', { className: 'dmp-modal-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+        h('div', { style: { display: 'flex', alignItems: 'center', marginBottom: 12, gap: 8 } },
+          h('strong', { style: { fontSize: 15 } }, title),
+          h('span', { style: { flex: 1 } }),
+          h('button', { type: 'button', className: 'dmp-btn', onClick: onClose }, L('关闭', 'Close'))),
+        children))
+    }
+
+    function ConfirmModal ({ title, message, confirmText, cancelText, danger, busy, onConfirm, onCancel }) {
+      return h(Modal, { title: title || L('请确认', 'Confirm'), onClose: busy ? () => {} : onCancel },
+        h('p', { style: { margin: '0 0 14px', fontSize: 13, lineHeight: 1.6 } }, message),
+        h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
+          h('button', { type: 'button', className: 'dmp-btn', disabled: busy, onClick: onCancel }, cancelText || L('取消', 'Cancel')),
+          h('button', {
+            type: 'button',
+            className: 'dmp-btn ' + (danger ? 'danger' : 'primary'),
+            style: danger ? { background: '#dc2626', color: '#fff', borderColor: '#dc2626' } : undefined,
+            disabled: busy,
+            onClick: onConfirm,
+          }, busy ? L('处理中…', 'Working…') : (confirmText || L('确认', 'Confirm')))))
+    }
+
+    function openSafeUrl (url) {
+      const u = new URL(url)
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error(L('不支持的链接协议。', 'Unsupported URL scheme.'))
+      if (u.username || u.password) throw new Error(L('链接不能包含用户名或密码。', 'URL must not include credentials.'))
+      window.open(u.href, '_blank', 'noopener,noreferrer')
+    }
+
+    /* ───────── 统一启用/停用（处理 riskNotice 与 needsKey） ───────── */
+    async function toggleSourceWithNotice (id, enable) {
+      let res = await api('POST', '/sources/' + encodeURIComponent(id) + '/' + (enable ? 'enable' : 'disable'), {})
+      if (enable && res && res.riskNotice) {
+        if (!window.confirm(res.riskNotice)) return { cancelled: true, message: '' }
+        res = await api('POST', '/sources/' + encodeURIComponent(id) + '/enable', { acceptRisk: true })
+      }
+      return res || {}
+    }
+
+    /* ───────── 提供商列表 ───────── */
+    const TESTING_PROVIDERS = new Set([
+      'codearts', 'workbuddy', 'officeace', 'lobsterai', 'qwenwork',
+      'qoder', 'meoo', 'trae', 'doubao', 'xiaohuanxiong',
+    ])
+    const providersCache = { ov: null, chan: {} }
+
+    function ProvidersTab ({ onOpen, reloadKey }) {
+      const [ov, setOv] = useState(() => providersCache.ov)
+      const [chan, setChan] = useState(() => providersCache.chan)
+      const [err, setErr] = useState('')
+      const [notice, setNotice] = useState('')
+      const [busy, setBusy] = useState({})
+      const [q, setQ] = useState('')
+      const [syncBusy, setSyncBusy] = useState(false)
+      const [showHidden, setShowHidden] = useState(() => {
+        try { return window.localStorage?.getItem('dmp:showHiddenTesting') === '1' } catch { return false }
+      })
+      const toggleShowHidden = () => {
+        setShowHidden((prev) => {
+          const next = !prev
+          try { window.localStorage?.setItem('dmp:showHiddenTesting', next ? '1' : '0') } catch { /* ignore */ }
+          return next
+        })
+      }
+      const sourceModelsRef = useRef({})
+      const [sourceModelsVer, setSourceModelsVer] = useState(0)
+
+      const load = useCallback(async () => {
+        try {
+          setErr('')
+          const nextOv = await api('GET', '/overview')
+          providersCache.ov = nextOv
+          setOv(nextOv)
+        } catch (e) { setErr(e.message) }
+        await Promise.all(CHANNELS.map(async (c) => {
+          let res
+          try { res = await api('POST', '/channel/load', { id: c.id }) }
+          catch (e) { res = { __error: e.message } }
+          providersCache.chan = { ...providersCache.chan, [c.id]: res }
+          setChan((prev) => ({ ...prev, [c.id]: res }))
+        }))
+      }, [])
+
+      useEffect(() => { void load() }, [load, reloadKey])
+
+      // 输入搜索词时，懒加载非渠道来源的模型池（仅拉一次并缓存）
+      useEffect(() => {
+        const term = q.trim()
+        if (!term || !ov || !Array.isArray(ov.rows)) return
+        let gone = false
+        const need = ov.rows.filter((r) => !CHANNEL_MAP[r.id] && !sourceModelsRef.current[r.id] && (r.models > 0 || r.loggedIn))
+        if (!need.length) return
+        Promise.all(need.slice(0, 30).map(async (r) => {
+          try {
+            const res = await api('GET', '/sources/' + encodeURIComponent(r.id) + '/models')
+            sourceModelsRef.current[r.id] = modelsFromSource(res)
+          } catch {
+            sourceModelsRef.current[r.id] = []
+          }
+        })).then(() => { if (!gone) setSourceModelsVer((v) => v + 1) })
+        return () => { gone = true }
+      }, [q, ov])
+
+      const rows = useMemo(() => {
+        if (!ov || !Array.isArray(ov.rows)) return []
+        const list = ov.rows.map((r) => ({ ...r }))
+        const have = new Set(list.map((r) => r.id))
+        for (const c of CHANNELS) {
+          if (have.has(c.id)) continue
+          list.push({
+            id: c.id, label: c.label, kind: 'channel', region: 'cn', tags: {},
+            accounts: 0, models: 0, selectedModels: 0, credits: null, available: null,
+            enabled: true, loggedIn: null, hasClient: !!c.client,
+            hasCheckin: ['trae', 'workbuddy', 'codearts', 'qoder', 'officeace'].includes(c.id),
+            canWebLogin: true, pricing: null,
+          })
+        }
+        for (const r of list) {
+          const st = chan[r.id]
+          if (st === undefined) { if (CHANNEL_MAP[r.id]) r.__loading = true; continue }
+          if (st && st.__error) { r.__error = st.__error; continue }
+          const ms = modelsFromChannel(st)
+          if (ms.length) r.models = Math.max(r.models || 0, ms.length)
+          const facts = channelAccountFacts(st, ms)
+          if (facts.accounts) r.accounts = Math.max(r.accounts || 0, facts.accounts)
+          if (typeof facts.loggedIn === 'boolean') r.loggedIn = facts.loggedIn
+          if (facts.loggedIn === true && r.enabled !== false && r.available === false) r.available = null
+          if (facts.credits) r.credits = facts.credits
+        }
+        return list
+      }, [ov, chan])
+
+      const toggle = async (r, on) => {
+        setBusy((b) => ({ ...b, [r.id]: true }))
+        setNotice(''); setErr('')
+        try {
+          const res = await toggleSourceWithNotice(r.id, on)
+          if (res.cancelled) return
+          if (res.message) setNotice(res.message)
+          if (res.needsKey) setNotice((res.message || L('请先填写 API Key', 'Add an API key first')) + ' → ' + L('点击「管理」前往登录页', 'Click Manage to sign in'))
+          if (res.login?.url) onOpen(r.id)
+          await load()
+        } catch (e) { setErr(e.message) }
+        finally { setBusy((b) => ({ ...b, [r.id]: false })) }
+      }
+
+      const configured = (r) => !!(r.loggedIn === true || (r.accounts || 0) > 0)
+      const byRank = (a, b) => Number(configured(b)) - Number(configured(a)) || (b.requests30d || 0) - (a.requests30d || 0) || String(a.label || a.id).localeCompare(String(b.label || b.id), 'zh')
+      const hiddenCount = rows.filter((r) => TESTING_PROVIDERS.has(r.id)).length
+      const visibleRows = showHidden ? rows : rows.filter((r) => !TESTING_PROVIDERS.has(r.id))
+      const term = q.trim().toLowerCase()
+      const modelHits = useMemo(() => {
+        if (!term) return []
+        const out = []
+        for (const r of visibleRows) {
+          const ms = CHANNEL_MAP[r.id] ? modelsFromChannel(chan[r.id]) : (sourceModelsRef.current[r.id] || [])
+          const hits = ms.filter((m) => String(m.name || '').toLowerCase().includes(term) || String(m.id || '').toLowerCase().includes(term))
+          if (hits.length) out.push({ row: r, models: hits })
+        }
+        return out
+      }, [term, visibleRows, chan, sourceModelsVer])
+
+      const shown = term
+        ? visibleRows.filter((r) => String(r.label || r.id).toLowerCase().includes(term) || String(r.id).toLowerCase().includes(term) || modelHits.some((x) => x.row.id === r.id))
+        : visibleRows
+      const cn = shown.filter((r) => r.region === 'cn').sort(byRank)
+      const gl = shown.filter((r) => r.region !== 'cn').sort(byRank)
+
+      const rowEl = (r) => h('div', { key: r.id, className: 'dmp-row' },
+        h(Avatar, { name: r.label || r.id, id: r.id }),
+        h('div', { className: 'dmp-main', onClick: () => onOpen(r.id) },
+          h('div', { className: 'dmp-name' },
+            r.label || r.id,
+            r.hasClient ? h(Tag, { text: L('本机客户端', 'Client') }) : null,
+            TESTING_PROVIDERS.has(r.id) ? h('span', { style: { fontWeight: 400, fontSize: 12, color: 'var(--dmp-warn)' } }, L('（测试中）', ' (Beta)')) : null),
+          h('div', { className: 'dmp-tags' },
+            h(Tag, { text: (r.tags && r.tags.method) || L('直连 API Key', 'API key') }),
+            h(Tag, {
+              text: r.loggedIn === true ? L('已登录', 'Signed in') : r.loggedIn === false ? L('未登录', 'Not signed in') : (r.accounts > 0 ? L('已配置', 'Configured') : L('未配置', 'Not set')),
+              tone: r.loggedIn === true || r.accounts > 0 ? 'ok' : 'warn',
+            }),
+            h(Tag, { text: r.tags?.cost || L('免费/付费未知', 'Pricing unknown'), tone: r.pricing?.tier === 'free' ? 'ok' : '' })),
+          h('div', { className: 'dmp-meta' },
+            h('span', null, L('账号 ', 'Accounts ') + (r.__loading && !r.accounts ? '…' : fmt(r.accounts))),
+            h('span', null, L('模型 ', 'Models ') + (r.__loading && !r.models ? '…' : fmt(r.models))),
+            h('span', null, L('积分 ', 'Credits ') + (r.credits && r.credits.amount !== undefined ? fmt(r.credits.amount) : '—')),
+            h('span', null, r.__error ? L('读取失败', 'Read failed') : r.enabled === false ? L('已停用', 'Disabled') : r.available === true ? L('可用', 'Available') : r.available === false ? L('当前不可用', 'Unavailable') : (r.loggedIn ? L('已接入', 'Ready') : L('待登录', 'Sign-in needed'))))),
+        h('button', { className: 'dmp-btn', onClick: () => onOpen(r.id) }, L('管理', 'Manage')),
+        h(Switch, { on: r.enabled !== false, disabled: !!busy[r.id], onClick: () => void toggle(r, r.enabled === false) }))
+
+      const toggleAutoSync = async () => {
+        const next = !(ov && ov.autoSyncDsh)
+        setSyncBusy(true); setErr(''); setNotice('')
+        try {
+          const r = await api('POST', '/dsh/auto-sync', { on: next })
+          const updatedOv = { ...(ov || {}), autoSyncDsh: next }
+          providersCache.ov = updatedOv
+          setOv(updatedOv)
+          if (next) {
+            const added = r?.sync?.added || 0
+            setNotice(L(
+              added ? `已开启自动写回并同步 ${added} 个服务商到 DSH（重启 DSH 后生效）。` : '已开启自动写回 DSH 服务商（后续变更将自动同步；当前无新增项）。',
+              added ? `Auto-sync ON: synced ${added} provider(s) to DSH.` : 'Auto-sync ON.',
+            ))
+          } else {
+            const rm = r?.unsync?.removed || 0
+            setNotice(L(
+              rm ? `已关闭自动写回并自动删除本插件写入的 ${rm} 个服务商（已备份原文件，重启 DSH 后生效）。` : '已关闭自动写回（当前 DSH 中无本插件写入的 dsh-model-* 服务商）。',
+              rm ? `Auto-sync OFF: removed ${rm} provider(s).` : 'Auto-sync OFF.',
+            ))
+          }
+        } catch (e) { setErr(e.message) }
+        finally { setSyncBusy(false) }
+      }
+      if (err && !ov) return h('div', { className: 'dmp-empty' }, err)
+      if (!ov) return h('div', { className: 'dmp-empty' }, L('正在读取提供商…', 'Loading…'))
+      return h('div', null,
+        err ? h('div', { className: 'dmp-alert err' }, err) : null,
+        notice ? h('div', { className: 'dmp-alert warn' }, notice) : null,
+        h('div', { className: 'dmp-inline', style: { marginBottom: 8, flexWrap: 'wrap', gap: 8 } },
+          h('span', { className: 'dmp-sub' },
+            L('共 ', 'Total ') + visibleRows.length + L(' 个提供商', ' providers') +
+            (!showHidden && hiddenCount > 0 ? L('（已隐藏 ' + hiddenCount + ' 个测试中）', ' (' + hiddenCount + ' beta hidden)') : '')),
+          h('span', {
+            className: 'dmp-inline',
+            style: { gap: 6, marginLeft: 8 },
+            title: L('开启后自动把本插件已配置服务商写回 DSH；关闭时自动删除本插件写入的 dsh-model-* 条目（不影响其他插件和手动添加的服务商）', 'When ON, auto-syncs dsh-model-* providers to DSH; when OFF, removes them.'),
+          },
+          h(Switch, { on: !!ov.autoSyncDsh, disabled: syncBusy, onClick: () => void toggleAutoSync() }),
+          h('span', { className: 'dmp-sub' }, L('自动写回 DSH 服务商', 'Auto-sync to DSH'))),
+          h('span', { className: 'dmp-grow' }),
+          h('input', {
+            className: 'dmp-input',
+            style: { maxWidth: 250 },
+            placeholder: L('搜索提供商或模型…', 'Search provider or model…'),
+            value: q,
+            onChange: (e) => setQ(e.target.value),
+          }),
+          h('button', { className: 'dmp-btn', onClick: () => void load() }, L('刷新', 'Refresh'))),
+        term && modelHits.length ? h('div', { className: 'dmp-group', style: { marginBottom: 10 } },
+          h('div', { className: 'dmp-group-title' }, L('模型匹配', 'Matching models') + ' · ' + modelHits.reduce((a, x) => a + x.models.length, 0)),
+          modelHits.map((x) => h('div', { key: x.row.id, className: 'dmp-row', style: { alignItems: 'flex-start' } },
+            h('div', { className: 'dmp-main', onClick: () => onOpen(x.row.id) },
+              h('div', { className: 'dmp-name' },
+                x.row.label || x.row.id,
+                TESTING_PROVIDERS.has(x.row.id) ? h('span', { style: { fontWeight: 400, fontSize: 12, color: 'var(--dmp-warn)' } }, L('（测试中）', ' (Beta)')) : null),
+              h('div', { className: 'dmp-tags' }, x.models.slice(0, 12).map((m) => h(Tag, { key: m.region + ':' + m.id, text: m.name }))),
+              x.models.length > 12 ? h('div', { className: 'dmp-sub', style: { marginTop: 4 } }, L('还有 ', 'and ') + (x.models.length - 12) + L(' 个…', ' more…')) : null),
+            h('button', { className: 'dmp-btn', onClick: () => onOpen(x.row.id) }, L('管理', 'Manage'))))) : null,
+        h('div', { className: 'dmp-group' },
+          h('div', { className: 'dmp-group-title', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 } },
+            h('span', null, L('国内供应商', 'China') + ' · ' + cn.length),
+            hiddenCount > 0 ? h('span', {
+              className: 'dmp-inline',
+              style: { gap: 6, fontWeight: 400, cursor: 'pointer' },
+              title: L('打开显示测试中的供应商，关闭隐藏', 'Turn on to show beta providers, off to hide'),
+              onClick: toggleShowHidden,
+            },
+            h('span', { className: 'dmp-sub' }, L('已隐藏', 'Hidden') + '（' + hiddenCount + '）'),
+            h(Switch, {
+              on: showHidden,
+              onClick: (e) => { if (e && typeof e.stopPropagation === 'function') e.stopPropagation(); toggleShowHidden() },
+            })) : null),
+          cn.length ? cn.map(rowEl) : h('div', { className: 'dmp-note' }, L('没有匹配的国内供应商', 'No matching China providers'))),
+        h('div', { className: 'dmp-group' }, h('div', { className: 'dmp-group-title' }, L('国外供应商', 'Global') + ' · ' + gl.length), gl.length ? gl.map(rowEl) : h('div', { className: 'dmp-note' }, L('没有匹配的国外供应商', 'No matching Global providers'))))
+    }
+
+    /* ───────── 模型表（统一 Trae 排版 + 实时连通性检测） ───────── */
+    const NO_CATALOG_GUIDANCE = {
+      doubao: {
+        text: () => L('上方「豆包工作（官方 OpenAPI）」面板可授权并使用豆包工作对话模型（默认助手 doubao/account-agent）；网页 Cookie 仅用于签到，不提供模型直连。如需按量 API Key 直连豆包大模型，可使用内置「火山方舟」。', 'Use the Doubao Work (Official OpenAPI) panel above for Doubao Work chat models (default doubao/account-agent). Web cookies are only for check-in.'),
+      },
+      xiaohuanxiong: {
+        text: () => L('商汤小浣熊网页令牌仅用于识别登录态与有效期，不提供独立模型目录。如需在 DSH 中调用商汤模型，可使用内置的「商汤日日新 SenseNova」。', 'SenseNova Raccoon token does not expose a model catalog; use built-in SenseNova instead.'),
+        targetId: 'sensenova',
+        targetLabel: () => L('前往「商汤日日新 SenseNova」 →', 'Open SenseNova →'),
+      },
+      meoo: {
+        text: () => L('本插件已内置秒悟 Meoo 项目密钥对话：meoo 项目（meoo cloud pull-env 生成的 .env）里的 meoo_project_service_v1.* 密钥可直连 https://api.meoo.host/meoo-ai/compatible-mode/v1/chat/completions（OpenAI 兼容，生产网关；pre-api.meoo.host 为预发环境不可用），模型以 GET /models 动态返回为准（2026-12 实测：qwen3.8-flash / qwen4-max / qwen3.8-max / deepseek-v4.1-flash-1017 / deepseek-v4-pro-0813，默认 qwen3.8-flash）。若对话返回 403「项目不存在或未处于可用状态」，请到秒悟网页端解冻项目。meoo_ak_ 密钥仍仅限开放平台 OpenAPI（建站/应用生成），不支持标准对话。', 'Meoo project keys (meoo_project_service_v1.* from a project .env) connect to the OpenAI-compatible production gateway https://api.meoo.host/meoo-ai/compatible-mode/v1; available models come from GET /models dynamically. If chat returns 403 "project unavailable", unfreeze the project on the Meoo web console. meoo_ak_ keys remain OpenAPI-only.'),
+        targetId: 'meoo',
+        targetLabel: () => L('前往「秒悟 Meoo」控制台解冻项目 →', 'Open Meoo console →'),
+      },
+    }
+
+    const CTX_PRESETS = [32768, 65536, 131072, 200000, 262144, 524288, 1000000]
+    function contextOptionsFor (m, savedVal) {
+      const maxCtx = Number(m?.contextWindow || 0) || 0
+      const vals = []
+      const seen = new Set()
+      for (const p of CTX_PRESETS) {
+        if (maxCtx > 0 && p >= maxCtx) continue
+        if (seen.has(p)) continue
+        seen.add(p)
+        vals.push(p)
+      }
+      const sv = Number(savedVal || 0) || 0
+      if (sv > 0 && sv !== maxCtx && !seen.has(sv)) {
+        vals.push(sv)
+        vals.sort((a, b) => a - b)
+      }
+      return { maxCtx, vals }
+    }
+
+    function ModelTable ({ sourceId, models, selected, contextOverrides, onSelect, searchable, onOpenProvider }) {
+      const [q, setQ] = useState('')
+      const [region, setRegion] = useState('all')
+      const [onlyPassed, setOnlyPassed] = useState(false)
+      const [sel, setSel] = useState(() => new Set(selected || []))
+      const [ctxMap, setCtxMap] = useState({})
+      const [tests, setTests] = useState({})
+      const [batchState, setBatchState] = useState({ running: false, done: 0, total: 0, ok: 0, fail: 0 })
+      const stopBatchRef = useRef(false)
+      useEffect(() => {
+        const nextCtx = {}
+        const ov = contextOverrides && typeof contextOverrides === 'object' ? contextOverrides : {}
+        const ovLower = {}
+        for (const [k, v] of Object.entries(ov)) {
+          const n = Number(v)
+          if (Number.isFinite(n) && n >= 1024) ovLower[String(k).toLowerCase()] = Math.floor(n)
+        }
+        for (const m of models) {
+          const idStr = String(m.id || '')
+          const bare = idStr.replace(/^[^/]+\//, '')
+          const full = sourceId ? `${sourceId}/${bare}` : idStr
+          const hit = ovLower[idStr.toLowerCase()] ?? ovLower[full.toLowerCase()] ?? ovLower[bare.toLowerCase()]
+          if (hit) nextCtx[m.id] = hit
+        }
+        setCtxMap(nextCtx)
+      }, [contextOverrides, models, sourceId])
+      useEffect(() => {
+        const exact = new Set()
+        const lower = new Set()
+        for (const s of (selected || [])) {
+          const str = String(s || '').trim()
+          if (!str) continue
+          const bare = str.replace(/^[^/]+\//, '')
+          exact.add(str); exact.add(bare)
+          lower.add(str.toLowerCase()); lower.add(bare.toLowerCase())
+        }
+        setSel(new Set(models.filter((m) => {
+          const idStr = String(m.id || '')
+          const bare = idStr.replace(/^[^/]+\//, '')
+          return exact.has(idStr) || exact.has(bare) || (sourceId && exact.has(sourceId + '/' + bare)) || lower.has(bare.toLowerCase())
+        }).map((m) => m.id)))
+      }, [selected, models, sourceId])
+      useEffect(() => () => { stopBatchRef.current = true }, [])
+
+      const rowKey = (m) => m.region + '::' + m.id
+      const isRowPassed = (m) => {
+        const tr = tests[rowKey(m)]
+        return tr ? tr.state === 'ok' : m.health?.status === 'ok'
+      }
+      const classifyFailReason = (msg) => {
+        const s = String(msg || '')
+        if (!s) return ''
+        if (/access_rejected|unapproved channel|渠道校验|渠道拒绝/i.test(s)) return L('上游渠道拒绝', 'Channel rejected')
+        if (/Free quota exhausted|free tier only/i.test(s)) return L('免费额度已尽', 'Quota exhausted')
+        if (/not activated|activate/i.test(s)) return L('模型未开通', 'Not activated')
+        if (/Unsupported model|model_not_supported|does not support/i.test(s)) return L('接口不支持', 'Unsupported')
+        if (/insufficient_quota|quota|balance|credit/i.test(s)) return L('额度/余额不足', 'Low quota')
+        if (/\b429\b|\b4011\b|rate.?limit|too many|限流|排队/i.test(s)) return L('触发限流', 'Rate limited')
+        if (/\b401\b|invalid.*key|unauthorized|鉴权失败/i.test(s)) return L('鉴权失败', 'Auth error')
+        if (/\b403\b|forbidden|permission/i.test(s)) return L('无权限', 'Forbidden')
+        if (/\b404\b|not found/i.test(s)) return L('未找到/不支持', 'Not found')
+        if (/timeout|timed out|abort/i.test(s)) return L('超时', 'Timeout')
+        return s.replace(/^直连测试失败（|）$/g, '').slice(0, 18)
+      }
+
+      const regionShown = models.filter((m) => {
+        const r = normRegion(m.region)
+        if (region !== 'all' && r !== region) return false
+        if (!q) return true
+        const ql = q.toLowerCase()
+        return m.name.toLowerCase().includes(ql) || m.id.toLowerCase().includes(ql) || String(m.group || '').toLowerCase().includes(ql) || String(m.desc || '').toLowerCase().includes(ql)
+      })
+      const passedInView = regionShown.filter(isRowPassed)
+      const shown = onlyPassed ? passedInView : regionShown
+      const flip = (id) => setSel((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n })
+      const failBreakdown = useMemo(() => {
+        const counts = {}
+        for (const m of regionShown) {
+          const tr = tests[rowKey(m)]
+          if (tr?.state !== 'fail') continue
+          const r = classifyFailReason(tr.message) || L('其他失败', 'Other')
+          counts[r] = (counts[r] || 0) + 1
+        }
+        return Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 4)
+      }, [tests, regionShown])
+
+      const testOne = async (m) => {
+        const k = rowKey(m)
+        setTests((prev) => ({ ...prev, [k]: { state: 'testing', message: L('测试中…', 'Testing…') } }))
+        try {
+          const r = await api('POST', '/models/test', {
+            model: m.id,
+            sourceId: sourceId || '',
+            region: m.region === 'global' && sourceId === 'trae' ? 'ai' : (m.region || 'cn'),
+          })
+          const ok = r?.ok === true
+          const message = r?.message || (ok ? L('连通正常', 'OK') : L('未通过', 'Failed'))
+          const next = { state: ok ? 'ok' : 'fail', ms: r?.ms ?? null, via: r?.via || '', message }
+          setTests((prev) => ({ ...prev, [k]: next }))
+          return { ok, message }
+        } catch (e) {
+          const message = e.message || String(e)
+          setTests((prev) => ({ ...prev, [k]: { state: 'fail', ms: null, via: '', message } }))
+          return { ok: false, message }
+        }
+      }
+
+      const testBatch = async () => {
+        const picked = shown.filter((m) => sel.has(m.id))
+        const queue = picked.length ? picked : shown
+        if (!queue.length) return
+        stopBatchRef.current = false
+        setBatchState({ running: true, done: 0, total: queue.length, ok: 0, fail: 0, stopReason: '' })
+        let okCount = 0
+        let failCount = 0
+        let streakReject = 0
+        let stopReason = ''
+        for (let i = 0; i < queue.length; i++) {
+          if (stopBatchRef.current) break
+          const { ok, message } = await testOne(queue[i])
+          if (ok) {
+            okCount++
+            streakReject = 0
+          } else {
+            failCount++
+            if (/access_rejected|unapproved channel|渠道拒绝|未检测到.*可用凭据/i.test(String(message || ''))) {
+              streakReject++
+              if (streakReject >= 2 && i + 1 < queue.length) {
+                stopReason = L('检测到上游渠道拒绝访问，已提前停止剩余测试', 'Upstream channel rejection detected; stopped remaining tests early')
+                setBatchState({ running: false, done: i + 1, total: queue.length, ok: okCount, fail: failCount, stopReason })
+                return
+              }
+            } else {
+              streakReject = 0
+            }
+          }
+          setBatchState({ running: !stopBatchRef.current && i + 1 < queue.length, done: i + 1, total: queue.length, ok: okCount, fail: failCount, stopReason })
+        }
+        setBatchState((prev) => ({ ...prev, running: false, stopReason }))
+      }
+
+      const renderCaps = (m) => {
+        const tags = []
+        if (m.reasoning) tags.push(h(Tag, { key: 'r', text: L('推理', 'Reasoning'), tone: 'accent' }))
+        if (m.multimodal) tags.push(h(Tag, { key: 'v', text: L('多模态', 'Vision'), tone: 'ok' }))
+        if (m.toolCall) tags.push(h(Tag, { key: 't', text: L('工具', 'Tools'), tone: 'accent' }))
+        if (m.fastMode) tags.push(h(Tag, { key: 'fm', text: L('极速', 'Fast'), tone: 'ok' }))
+        if (!tags.length && m.textCap) tags.push(h(Tag, { key: 'tx', text: L('文本', 'Text') }))
+        if (m.paid === false) tags.push(h(Tag, { key: 'f', text: L('免费', 'Free'), tone: 'ok' }))
+        else if (m.paid === true) tags.push(h(Tag, { key: 'p', text: L('计费', 'Paid') }))
+        return tags.length ? h('div', { className: 'dmp-tags' }, tags) : null
+      }
+
+      const renderRate = (m) => {
+        if (m.creditDisplay) return m.creditDisplay
+        if (m.creditMultiplier) return '×' + m.creditMultiplier
+        return ''
+      }
+
+      const renderConn = (m) => {
+        const k = rowKey(m)
+        const tr = tests[k]
+        let badge
+        if (tr?.state === 'testing') {
+          badge = h(Tag, { text: L('测试中…', 'Testing…'), tone: 'accent' })
+        } else if (tr?.state === 'ok') {
+          const prefix = tr.via === 'channel-catalog' ? L('接口可用', 'Available') : L('连通', 'OK')
+          badge = h('span', { title: tr.message }, h(Tag, { text: prefix + (tr.ms != null ? ' ' + tr.ms + 'ms' : ''), tone: 'ok' }))
+        } else if (tr?.state === 'fail') {
+          const shortReason = classifyFailReason(tr.message)
+          badge = h('span', { title: tr.message, style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+            h(Tag, { text: L('失败', 'Failed'), tone: 'bad' }),
+            shortReason ? h('span', { className: 'dmp-row-meta', style: { fontSize: 11, maxWidth: 96, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, shortReason) : null)
+        } else if (m.health?.status === 'ok') {
+          badge = h('span', { title: L('上次验证：', 'Verified: ') + fmtTime(m.health.at) }, h(Tag, { text: L('已验证', 'Verified'), tone: 'ok' }))
+        } else if (m.health?.status === 'broken') {
+          badge = h('span', { title: m.health.message || m.health.reason || '' }, h(Tag, { text: L('异常', 'Broken'), tone: 'bad' }))
+        } else {
+          badge = h(Tag, { text: L('未测', 'Untested') })
+        }
+        return h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'nowrap' } },
+          badge,
+          h('button', {
+            type: 'button',
+            className: 'dmp-btn sm',
+            disabled: tr?.state === 'testing' || batchState.running,
+            onClick: () => void testOne(m),
+          }, L('测一下', 'Test')))
+      }
+
+      return h('div', null,
+        h('div', { className: 'dmp-inline', style: { marginBottom: 8 } },
+          searchable ? h('input', { className: 'dmp-input', style: { maxWidth: 200 }, placeholder: L('搜索模型…', 'Search models'), value: q, onChange: (e) => setQ(e.target.value) }) : null,
+          h('button', { className: 'dmp-btn' + (region === 'all' ? ' primary' : ''), onClick: () => setRegion('all') }, L('全部', 'All')),
+          h('button', { className: 'dmp-btn' + (region === 'cn' ? ' primary' : ''), onClick: () => setRegion('cn') }, L('国内', 'China')),
+          h('button', { className: 'dmp-btn' + (region === 'global' ? ' primary' : ''), onClick: () => setRegion('global') }, L('国际', 'Global')),
+          h('span', { className: 'dmp-grow' }),
+          h('span', { className: 'dmp-row-meta' }, L('已选 ', 'Selected ') + sel.size),
+          batchState.running
+            ? h('button', { className: 'dmp-btn danger', onClick: () => { stopBatchRef.current = true } }, L('停止测试', 'Stop') + ` (${batchState.done}/${batchState.total})`)
+            : h('button', { className: 'dmp-btn', disabled: !shown.length, onClick: () => void testBatch() }, sel.size ? L('测试已选', 'Test selected') : L('测试全部', 'Test all')),
+          h('button', {
+            className: 'dmp-btn' + (onlyPassed ? ' primary' : ''),
+            disabled: !passedInView.length && !onlyPassed,
+            title: L('仅显示当前区域中已测试通过或已验证的模型', 'Filter to show only passed/verified models'),
+            onClick: () => setOnlyPassed((v) => !v),
+          }, L(`仅看通过 (${passedInView.length})`, `Passed only (${passedInView.length})`)),
+          h('button', {
+            className: 'dmp-btn',
+            disabled: !passedInView.length,
+            title: L('把当前区域勾选状态更新为：只勾选测试通过 / 已验证的模型', 'Select only passed/verified models in the current view'),
+            onClick: () => setSel((prev) => {
+              const next = new Set(prev)
+              for (const m of regionShown) {
+                if (isRowPassed(m)) next.add(m.id)
+                else next.delete(m.id)
+              }
+              return next
+            }),
+          }, L(`选择已通过 (${passedInView.length})`, `Select passed (${passedInView.length})`)),
+          h('button', { className: 'dmp-btn', onClick: () => setSel((prev) => new Set([...prev, ...shown.map((m) => m.id)])) }, L('全选当前', 'Select shown')),
+          h('button', { className: 'dmp-btn', onClick: () => setSel((prev) => { const next = new Set(prev); for (const m of shown) next.delete(m.id); return next }) }, L('取消当前', 'Deselect shown')),
+          h('button', { className: 'dmp-btn', onClick: () => setSel(new Set()) }, L('全部取消', 'Clear all')),
+          h('button', {
+            className: 'dmp-btn primary',
+            onClick: () => {
+              const overridesPayload = {}
+              const metaList = []
+              for (const m of models) {
+                const bare = String(m.id || '').replace(/^[^/]+\//, '')
+                const normKey = sourceId ? `${sourceId}/${bare}` : String(m.id || '')
+                overridesPayload[normKey] = ctxMap[m.id] ? Number(ctxMap[m.id]) : null
+                const hasFriendlyName = !!(m.name && String(m.name).trim() && String(m.name).trim().toLowerCase() !== bare.toLowerCase())
+                if (hasFriendlyName || m.contextWindow || m.maxOutputTokens || m.creditDisplay || m.creditMultiplier || m.multimodal || m.reasoning) {
+                  metaList.push({
+                    id: bare,
+                    ...(hasFriendlyName ? { name: String(m.name).trim() } : {}),
+                    ...(m.contextWindow > 0 ? { contextWindow: Number(m.contextWindow) } : {}),
+                    ...(m.maxOutputTokens > 0 ? { maxOutputTokens: Number(m.maxOutputTokens) } : {}),
+                    ...(m.creditDisplay ? { creditDisplay: m.creditDisplay } : {}),
+                    ...(m.creditMultiplier > 0 ? { creditMultiplier: Number(m.creditMultiplier) } : {}),
+                    ...(m.multimodal ? { multimodal: true } : {}),
+                    ...(m.reasoning ? { reasoning: true } : {}),
+                  })
+                }
+              }
+              onSelect(Array.from(sel), overridesPayload, metaList)
+            },
+          }, L('保存选择', 'Save'))),
+        batchState.total > 0 ? h('div', { className: 'dmp-note', style: { marginTop: 0, marginBottom: 6 } },
+          L(`连通性测试进度：${batchState.done}/${batchState.total} · 通过 ${batchState.ok} · 失败 ${batchState.fail}`,
+            `Connectivity test: ${batchState.done}/${batchState.total} · OK ${batchState.ok} · Failed ${batchState.fail}`) +
+          (failBreakdown.length ? '（' + failBreakdown.map(([k, n]) => `${k} ${n}`).join(' · ') + '）' : '') +
+          (batchState.stopReason ? ' · ' + batchState.stopReason : '')) : null,
+        h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+          h('thead', null, h('tr', null,
+            h('th', { style: { width: 32 } }, ''),
+            h('th', null, L('模型', 'Model')),
+            h('th', null, L('上下文', 'Context')),
+            h('th', null, L('倍率', 'Rate')),
+            h('th', null, L('能力', 'Capability')),
+            h('th', null, L('区域', 'Region')),
+            h('th', null, L('连通性', 'Connectivity')))),
+          h('tbody', null, shown.length ? shown.map((m) => h('tr', { key: rowKey(m) },
+            h('td', null, h('input', { type: 'checkbox', checked: sel.has(m.id), onChange: () => flip(m.id) })),
+            (() => {
+              const bareId = String(m.id || '').replace(/^[^/]+\//, '')
+              const showId = bareId && m.name && bareId.toLowerCase() !== String(m.name).trim().toLowerCase()
+              const subText = [showId ? bareId : '', m.desc || m.group || ''].filter(Boolean).join(' · ')
+              const tipText = [m.name, showId ? `(${bareId})` : '', m.desc || ''].filter(Boolean).join(' ')
+              return h('td', { title: tipText || m.id },
+                h('div', { style: { fontWeight: 500, whiteSpace: 'normal', wordBreak: 'break-word' } }, m.name),
+                subText ? h('div', { className: 'dmp-sub', style: { maxWidth: 'clamp(160px, 28vw, 340px)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: subText }, subText) : null)
+            })(),
+            h('td', {
+              className: 'dmp-num',
+              title: (m.contextWindow ? L('最大上下文：', 'Max context: ') + fmt(m.contextWindow) : '') + (m.maxOutputTokens ? L(' · 最大输出：', ' · Max out: ') + fmt(m.maxOutputTokens) : ''),
+            },
+              (() => {
+                  const { maxCtx, vals } = contextOptionsFor(m, ctxMap[m.id])
+                  return h('select', {
+                    className: 'dmp-input',
+                    style: { padding: '2px 6px', fontSize: 12, minWidth: 88, maxWidth: 120 },
+                    'aria-label': L('上下文长度', 'Context window'),
+                    value: ctxMap[m.id] ? String(ctxMap[m.id]) : '',
+                    onChange: (e) => {
+                      const val = e.target.value ? Number(e.target.value) : 0
+                      setCtxMap((prev) => {
+                        const next = { ...(prev || {}) }
+                        if (val > 0) next[m.id] = val
+                        else delete next[m.id]
+                        return next
+                      })
+                    },
+                  },
+                    h('option', { value: '' }, maxCtx > 0 ? L('最大 (' + fmtCtx(maxCtx) + ')', 'Max (' + fmtCtx(maxCtx) + ')') : L('默认', 'Default')),
+                    vals.map((v) => h('option', { key: v, value: String(v) }, fmtCtx(v))))
+                })(),
+              m.maxOutputTokens ? h('div', { className: 'dmp-row-meta' }, L('出 ', 'Out ') + fmtCtx(m.maxOutputTokens)) : null),
+            h('td', { className: 'dmp-num', style: { whiteSpace: 'nowrap' } }, renderRate(m)),
+            h('td', null, renderCaps(m)),
+            h('td', { style: { whiteSpace: 'nowrap' } }, regionLabel(m.region)),
+            h('td', { style: { whiteSpace: 'nowrap' } }, renderConn(m))))
+            : h('tr', null, h('td', { colSpan: 7, className: 'dmp-empty' }, L('暂无模型数据', 'No models')))))),
+        !models.length && NO_CATALOG_GUIDANCE[sourceId] ? h('div', { className: 'dmp-alert warn', style: { marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' } },
+          h('span', null, NO_CATALOG_GUIDANCE[sourceId].text()),
+          NO_CATALOG_GUIDANCE[sourceId].targetId && onOpenProvider
+            ? h('button', {
+              type: 'button',
+              className: 'dmp-btn primary sm',
+              onClick: () => onOpenProvider(NO_CATALOG_GUIDANCE[sourceId].targetId),
+            }, NO_CATALOG_GUIDANCE[sourceId].targetLabel())
+            : null) : null)
+    }
+
+    /* ───────── 用量面板（支持本地日历对齐、补零、周视图、自定义日期、柱状图点击筛选） ───────── */
+    function toYmd (ts) {
+      const d = new Date(ts)
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+    }
+
+    const USAGE_AUTO_REFRESH_MS = 60000
+    const USAGE_FOCUS_THROTTLE_MS = 15000
+    const USAGE_PROVIDER_LABELS = {
+      codearts: 'CodeArts',
+      officeace: '果办 OfficeAce',
+      workbuddy: 'WorkBuddy',
+      'workbuddy-global': 'WorkBuddy 国际站',
+      'workbuddy-ai': 'WorkBuddy 国际站',
+      trae: 'Trae',
+      'trae-global': 'Trae Global',
+      'trae-ai': 'Trae Global',
+      'trae-cdp': 'Trae CDP',
+      qoder: 'Qoder',
+      'qoder-global': 'Qoder Global',
+      qwenwork: '千问办公',
+      'qwenwork-global': '千问办公国际站',
+      lobsterai: '网易有道龙虾',
+      meoo: '秒悟 Meoo',
+      doubao: '豆包',
+      xiaohuanxiong: '商汤小浣熊',
+      dashscope: '阿里云百炼',
+      siliconflow: '硅基流动',
+      deepseek: 'DeepSeek',
+      'deepseek-account': 'DeepSeek 账号',
+      zhipu: '智谱',
+      moonshot: 'Moonshot / Kimi',
+      minimax: 'MiniMax',
+      modelscope: '魔搭 ModelScope',
+      openrouter: 'OpenRouter',
+      scnet: '国家超算',
+    }
+    function usageProviderLabel (raw) {
+      const k = String(raw || '').replace(/^dsh-model-/i, '')
+      return USAGE_PROVIDER_LABELS[k] || k || raw
+    }
+
+    function UsagePane ({ provider, credits }) {
+      const [range, setRange] = useState('7d')
+      const [groupBy, setGroupBy] = useState('day')
+      const [fromDate, setFromDate] = useState(() => toYmd(Date.now() - 6 * 86400000))
+      const [toDate, setToDate] = useState(() => toYmd(Date.now()))
+      const [customQuery, setCustomQuery] = useState({ from: '', to: '' })
+      const [selectedSlot, setSelectedSlot] = useState(null)
+      const [d, setD] = useState(null)
+      const [lines, setLines] = useState([])
+      const [err, setErr] = useState('')
+      const [loading, setLoading] = useState(false)
+      const [updatedAt, setUpdatedAt] = useState(null)
+      const scrollRef = useRef(null)
+      const reqSeqRef = useRef(0)
+      const lastFetchRef = useRef(0)
+      const prevProviderRef = useRef(provider)
+
+      const loadCredits = useCallback(() => {
+        return api('GET', '/credit/lines').then((r) => setLines((r && r.lines) || [])).catch(() => {})
+      }, [])
+
+      const loadUsage = useCallback(({ silent = false, refreshCredits = false } = {}) => {
+        const seq = ++reqSeqRef.current
+        lastFetchRef.current = Date.now()
+        setLoading(true)
+        if (!silent) setErr('')
+        if (refreshCredits) void loadCredits()
+        const qs = new URLSearchParams()
+        qs.set('range', range)
+        if (provider) qs.set('provider', provider)
+        if (groupBy) qs.set('groupBy', groupBy)
+        if (range === 'custom' && customQuery.from) qs.set('from', customQuery.from)
+        if (range === 'custom' && customQuery.to) qs.set('to', customQuery.to)
+        return api('GET', '/usage/query?' + qs.toString())
+          .then((r) => {
+            if (seq !== reqSeqRef.current) return
+            setErr('')
+            setD(r)
+            setUpdatedAt(new Date())
+            if (range !== 'custom' && !silent && r?.from && r?.to) {
+              setFromDate(toYmd(r.from))
+              setToDate(toYmd(r.to))
+            }
+          })
+          .catch((e) => {
+            if (seq !== reqSeqRef.current) return
+            if (e?.code === 'invalid_range' && range === 'custom') {
+              setErr(L('不支持的用量时间段（后端服务尚未重启到最新代码，请完全退出并重新启动 DSH 后再试）。', 'Unsupported range (backend still running old version; restart DSH).'))
+            } else {
+              setErr(e.message)
+            }
+          })
+          .finally(() => {
+            if (seq === reqSeqRef.current) setLoading(false)
+          })
+      }, [range, provider, groupBy, customQuery.from, customQuery.to, loadCredits])
+
+      useEffect(() => {
+        if (prevProviderRef.current !== provider) {
+          prevProviderRef.current = provider
+          setD(null)
+        }
+        void loadUsage({ silent: false })
+        return () => { reqSeqRef.current++ }
+      }, [loadUsage, provider])
+
+      useEffect(() => { void loadCredits() }, [loadCredits])
+
+      useEffect(() => {
+        const timer = setInterval(() => {
+          if (!isPageHidden()) void loadUsage({ silent: true, refreshCredits: true })
+        }, USAGE_AUTO_REFRESH_MS)
+        const onVisible = () => {
+          if (isPageHidden()) return
+          if (Date.now() - lastFetchRef.current >= USAGE_FOCUS_THROTTLE_MS) {
+            void loadUsage({ silent: true, refreshCredits: true })
+          }
+        }
+        window.addEventListener('focus', onVisible)
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', onVisible)
+        }
+        return () => {
+          clearInterval(timer)
+          window.removeEventListener('focus', onVisible)
+          if (typeof document !== 'undefined' && document.removeEventListener) {
+            document.removeEventListener('visibilitychange', onVisible)
+          }
+        }
+      }, [loadUsage])
+
+      useEffect(() => {
+        if (scrollRef.current && d?.series?.length) {
+          scrollRef.current.scrollLeft = scrollRef.current.scrollWidth
+        }
+      }, [d?.series?.length, range, groupBy])
+
+      const selectPreset = (k) => {
+        setSelectedSlot(null)
+        setCustomQuery({ from: '', to: '' })
+        setRange(k)
+        if (k === '1d') setGroupBy('hour')
+        else if (k === '12w' || k === '12m') setGroupBy('week')
+        else setGroupBy('day')
+      }
+
+      const applyCustomDates = (nextFrom, nextTo) => {
+        const f = nextFrom != null ? nextFrom : fromDate
+        const t = nextTo != null ? nextTo : toDate
+        if (!f || !t) return
+        setSelectedSlot(null)
+        setRange('custom')
+        setCustomQuery({ from: f, to: t })
+        const spanDays = Math.abs(Date.parse(t) - Date.parse(f)) / 86400000
+        if (spanDays <= 2 && groupBy !== 'hour') setGroupBy('day')
+        else if (spanDays > 90 && groupBy === 'hour') setGroupBy('week')
+      }
+
+      const RANGES = [['1d', L('24 小时', '24h')], ['7d', L('7 天', '7d')], ['30d', L('30 天', '30d')], ['12w', L('12 周', '12w')], ['12m', L('12 个月', '12m')]]
+      const t = (d && d.totals) || {}
+      const series = (d && d.series) || []
+      const effGroup = d?.groupBy || groupBy
+      const maxTok = Math.max(1, ...series.map((x) => x.tokens || 0))
+      const hit = !d ? '—'
+        : typeof t.cacheHitRate === 'number' ? t.cacheHitRate
+          : (t.promptTokens || t.input) ? Math.min(100, Math.round(((t.cached || 0) / (t.promptTokens || t.input)) * 1000) / 10) : 0
+      const rangeLabel = range === 'custom'
+        ? `${fromDate} ~ ${toDate}`
+        : (range === '1d' ? L('最近 24 小时', 'Last 24h') : range === '7d' ? L('最近 7 天', 'Last 7d') : range === '30d' ? L('最近 30 天', 'Last 30d') : range === '12w' ? L('最近 12 周', 'Last 12w') : L('最近 12 个月', 'Last 12m'))
+      const line = provider ? lines.find((x) => (x.sourceId || x.id) === provider) : null
+      const liveCredit = line && line.amount != null ? line.amount : (credits && credits.amount != null ? credits.amount : null)
+      const fmtShortDay = (ts) => {
+        const x = new Date(ts)
+        return (x.getMonth() + 1) + '/' + x.getDate()
+      }
+      const bucketLabel = (b) => {
+        const x = new Date(b.t)
+        if (effGroup === 'hour') return fmtShortDay(b.t) + ' ' + String(x.getHours()).padStart(2, '0') + ':00'
+        if (effGroup === 'week') return fmtShortDay(b.t) + '~' + fmtShortDay(b.endT || (b.t + 6 * 86400000))
+        return fmtShortDay(b.t)
+      }
+      const bucketAxisLabel = (b) => {
+        const x = new Date(b.t)
+        if (effGroup === 'hour') return String(x.getHours()).padStart(2, '0') + ':00'
+        if (effGroup === 'week') return fmtShortDay(b.t) + '~' + fmtShortDay(b.endT || (b.t + 6 * 86400000))
+        return fmtShortDay(b.t)
+      }
+      const activeBucket = selectedSlot != null ? series.find((x) => x.t === selectedSlot) || null : null
+      const activeHit = activeBucket && activeBucket.promptTokens > 0
+        ? Math.min(100, Math.round(((activeBucket.cached || 0) / activeBucket.promptTokens) * 1000) / 10)
+        : 0
+      const tableModels = activeBucket ? (activeBucket.models || []) : (d?.byModel || [])
+      const canShowHour = range === '1d' || (range === 'custom' && fromDate && toDate && Math.abs(Date.parse(toDate) - Date.parse(fromDate)) <= 13 * 86400000)
+
+      return h('div', null,
+        h('div', { className: 'dmp-inline', style: { marginBottom: 8 } },
+          h('div', { className: 'dmp-range', style: { marginBottom: 0 } },
+            RANGES.map(([k, lb]) => h('button', { key: k, className: 'dmp-range-btn' + (range === k ? ' on' : ''), onClick: () => selectPreset(k) }, lb))),
+          h('span', { className: 'dmp-grow' }),
+          updatedAt ? h('span', { className: 'dmp-row-meta' }, L('更新于 ' + updatedAt.toLocaleTimeString('zh-CN', { hour12: false }) + ' · 每分钟自动更新', 'Updated ' + updatedAt.toLocaleTimeString('en-US', { hour12: false }) + ' · auto 1m')) : null,
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: loading, onClick: () => void loadUsage({ silent: true, refreshCredits: true }) }, loading ? L('刷新中…', 'Refreshing…') : L('刷新', 'Refresh')),
+          d?.source ? h(Tag, {
+            text: d.source === 'ledger+gateway'
+              ? L('来源：调用账本 + 实时网关', 'Source: Ledger + Live')
+              : d.source === 'ledger'
+                ? L('来源：调用账本', 'Source: Ledger')
+                : L('来源：本机网关统计', 'Source: Local gateway'),
+          }) : null),
+        h('div', { className: 'dmp-inline', style: { marginBottom: 10, fontSize: 12 } },
+          h('span', { className: 'dmp-row-meta' }, L('开始', 'From')),
+          h('input', {
+            type: 'date',
+            className: 'dmp-date-input',
+            value: fromDate,
+            max: toDate || undefined,
+            onChange: (e) => { const v = e.target.value; setFromDate(v); if (v && toDate) applyCustomDates(v, toDate) },
+          }),
+          h('span', { className: 'dmp-row-meta' }, L('截至', 'To')),
+          h('input', {
+            type: 'date',
+            className: 'dmp-date-input',
+            value: toDate,
+            min: fromDate || undefined,
+            onChange: (e) => { const v = e.target.value; setToDate(v); if (fromDate && v) applyCustomDates(fromDate, v) },
+          }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => applyCustomDates() }, L('查看', 'Apply')),
+          range === 'custom' ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => selectPreset('7d') }, L('重置', 'Reset')) : null),
+        err ? h('div', { className: 'dmp-alert err' }, err) : null,
+        h('div', { className: 'dmp-quota' },
+          h('div', { className: 'dmp-quota-title' }, L('额度', 'Quota')),
+          h('div', { className: 'dmp-quota-name' }, (line && (line.label || line.id)) || provider || L('全部供应商', 'All providers')),
+          h('div', { className: 'dmp-row-meta', style: { marginTop: 4 } },
+            liveCredit != null
+              ? L('剩余积分 ' + fmtTokens(liveCredit), 'Credits ' + fmtTokens(liveCredit))
+              : provider
+                ? L('该供应商暂无可统计积分', 'No recorded credits for this provider')
+                : (lines.length ? L('合计剩余 ' + fmtTokens(lines.reduce((a, b) => a + (Number(b.amount) || 0), 0)), 'Total ' + fmtTokens(lines.reduce((a, b) => a + (Number(b.amount) || 0), 0))) : L('还没有可统计的积分线路', 'No credit lines yet')))),
+        h('div', { className: 'dmp-metrics' },
+          h('div', { className: 'dmp-metric' }, h('div', { className: 'dmp-metric-label' }, rangeLabel), h('div', { className: 'dmp-metric-value' }, d ? fmtTokens(t.tokens) : '—', h('span', { className: 'dmp-metric-unit' }, 'Token'))),
+          h('div', { className: 'dmp-metric' }, h('div', { className: 'dmp-metric-label' }, L('缓存命中率', 'Cache hit')), h('div', { className: 'dmp-metric-value' }, String(hit), h('span', { className: 'dmp-metric-unit' }, '%'))),
+          h('div', { className: 'dmp-metric' }, h('div', { className: 'dmp-metric-label' }, L('输出', 'Output')), h('div', { className: 'dmp-metric-value' }, d ? fmtTokens(t.output) : '—')),
+          h('div', { className: 'dmp-metric' }, h('div', { className: 'dmp-metric-label' }, L('调用次数', 'Requests')), h('div', { className: 'dmp-metric-value' }, d ? fmt(t.requests) : '—'))),
+        !d
+          ? h('div', { className: 'dmp-note' }, err ? L('读取失败', 'Load failed') : L('正在读取用量…', 'Loading usage…'))
+          : series.length
+            ? h('div', { className: 'dmp-chart' },
+              h('div', { className: 'dmp-chart-head' },
+                h('b', null, L('Token 走势', 'Token trend')),
+                h('span', { className: 'dmp-row-meta' },
+                  (effGroup === 'hour' ? L('按小时', 'by hour') : effGroup === 'week' ? L('按周', 'by week') : L('按天', 'by day')) +
+                  ' · ' + series.length + (effGroup === 'hour' ? L(' 小时', 'h') : effGroup === 'week' ? L(' 周', 'w') : L(' 天', 'd')) +
+                  L('（点击柱子看详情，多时可左右滑动）', ' (click bar for details; scroll horizontally)')),
+                h('span', { className: 'dmp-grow' }),
+                canShowHour ? h('button', { type: 'button', className: 'dmp-btn sm' + (effGroup === 'hour' ? ' primary' : ''), onClick: () => { setSelectedSlot(null); setGroupBy('hour') } }, L('按小时', 'Hour')) : null,
+                h('button', { type: 'button', className: 'dmp-btn sm' + (effGroup === 'day' ? ' primary' : ''), onClick: () => { setSelectedSlot(null); setGroupBy('day') } }, L('按天', 'Day')),
+                h('button', { type: 'button', className: 'dmp-btn sm' + (effGroup === 'week' ? ' primary' : ''), onClick: () => { setSelectedSlot(null); setGroupBy('week') } }, L('按周', 'Week'))),
+              h('div', { ref: scrollRef, className: 'dmp-chart-scroll' },
+                h('div', { className: 'dmp-chart-bars', style: { minWidth: Math.max(100, series.length * (effGroup === 'week' ? 74 : 42)) + 'px' } },
+                  series.map((x) => {
+                    const isSel = selectedSlot === x.t
+                    const zero = !(x.tokens > 0)
+                    return h('div', {
+                      key: x.t,
+                      className: 'dmp-chart-col' + (effGroup === 'week' ? ' week' : '') + (isSel ? ' selected' : ''),
+                      title: bucketLabel(x) + ' · ' + fmtTokens(x.tokens || 0) + (x.requests ? ' · ' + fmt(x.requests) + ' req' : ''),
+                      onClick: () => setSelectedSlot((prev) => (prev === x.t ? null : x.t)),
+                    },
+                    h('div', {
+                      className: 'dmp-chart-bar' + (zero ? ' zero' : ''),
+                      style: { height: zero ? 3 : Math.max(5, (x.tokens / maxTok) * 148) },
+                    }),
+                    h('div', { className: 'dmp-chart-x' }, bucketAxisLabel(x)))
+                  }))),
+              activeBucket ? h('div', { className: 'dmp-bucket-detail' },
+                h('div', { className: 'dmp-inline' },
+                  h('strong', { style: { fontSize: 12.5 } }, L('已选时段：', 'Selected: ') + bucketLabel(activeBucket)),
+                  h('span', { className: 'dmp-grow' }),
+                  h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setSelectedSlot(null) }, L('查看全部', 'Show all'))),
+                h('div', { className: 'dmp-meta', style: { marginTop: 0 } },
+                  h('span', null, 'Token ' + fmtTokens(activeBucket.tokens || 0)),
+                  h('span', null, L('输入 ', 'In ') + fmtTokens(activeBucket.input || 0)),
+                  h('span', null, L('缓存读 ', 'Cache ') + fmtTokens(activeBucket.cached || 0) + ' (' + activeHit + '%)'),
+                  h('span', null, L('输出 ', 'Out ') + fmtTokens(activeBucket.output || 0)),
+                  h('span', null, L('请求 ', 'Req ') + fmt(activeBucket.requests || 0)))) : null,
+              d.byProvider?.length ? h('div', { className: 'dmp-legend' }, d.byProvider.slice(0, 6).map((x, i) => {
+                const cc = ['#3b82f6', '#22c55e', '#f59e0b', '#a855f7', '#ef4444', '#06b6d4'][i % 6]
+                return h('div', { key: x.provider, className: 'dmp-legend-item' }, h('span', { className: 'dmp-legend-dot', style: { background: cc } }), (x.label || usageProviderLabel(x.provider)) + ' · ' + fmtTokens(x.tokens) + (x.share != null ? ' · ' + x.share + '%' : ''))
+              })) : null)
+            : h('div', { className: 'dmp-note' }, L('这段时间没有用量记录。', 'No usage in this range.')),
+        (tableModels.length > 0 || activeBucket) ? h('div', { style: { marginTop: 12 } },
+          h('div', { className: 'dmp-sub', style: { marginBottom: 4 } }, activeBucket
+            ? L('按模型明细（已筛选：' + bucketLabel(activeBucket) + '）', 'By model (' + bucketLabel(activeBucket) + ')')
+            : L('按模型明细', 'By model')),
+          tableModels.length
+            ? h('table', { className: 'dmp-table' },
+              h('thead', null, h('tr', null, h('th', null, L('模型', 'Model')), h('th', null, L('请求', 'Req')), h('th', null, L('输入', 'In')), h('th', null, L('缓存读', 'Cache')), h('th', null, L('输出', 'Out')), h('th', null, 'Token'))),
+              h('tbody', null, tableModels.slice(0, 25).map((m) => h('tr', { key: JSON.stringify([m.provider, m.model]) },
+                h('td', null, provider ? m.model : usageProviderLabel(m.provider || '') + ' / ' + m.model),
+                h('td', { className: 'dmp-num' }, fmt(m.requests)),
+                h('td', { className: 'dmp-num' }, fmtTokens(m.input)),
+                h('td', { className: 'dmp-num' }, fmtTokens(m.cached || 0)),
+                h('td', { className: 'dmp-num' }, fmtTokens(m.output)),
+                h('td', { className: 'dmp-num' }, fmtTokens(m.tokens))))))
+            : h('div', { className: 'dmp-note' }, L('该时段没有调用记录。', 'No calls in this period.'))) : null)
+    }
+
+    /* ───────── 浏览器登录弹窗（本地浏览器 + 独立受控浏览器） ───────── */
+    function BrowserLogin ({ ch, mode, defaultTarget = 'primary', onClose, onSaved }) {
+      const meta = WEB_LOGIN[ch.id]
+      const [url, setUrl] = useState(meta ? meta.url : '')
+      const [targetSlot, setTargetSlot] = useState(defaultTarget === 'secondary' ? 'secondary' : 'primary')
+      const [region, setRegion] = useState(meta?.regions?.[0]?.[0] || 'cn')
+      const [label, setLabel] = useState('')
+      const [vals, setVals] = useState({})
+      const [err, setErr] = useState('')
+      const [msg, setMsg] = useState('')
+      const [captureMeta, setCaptureMeta] = useState(null)
+      const [saving, setSaving] = useState(false)
+      const [sess, setSess] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const sessRef = useRef(null)
+      sessRef.current = sess
+
+      const closeSessRemote = useCallback((sObj) => {
+        if (sObj && sObj.id) {
+          void api('POST', '/channels/' + encodeURIComponent(ch.id) + '/web-login/auto/' + encodeURIComponent(sObj.id) + '/close', {}).catch(() => {})
+        }
+      }, [ch.id])
+
+      useEffect(() => () => {
+        if (sessRef.current) {
+          closeSessRemote(sessRef.current)
+          sessRef.current = null
+        }
+      }, [closeSessRemote])
+
+      if (!meta) return null
+      const first = meta.fields[0]
+      const handleClose = () => {
+        if (sessRef.current) { closeSessRemote(sessRef.current); sessRef.current = null }
+        onClose()
+      }
+      const openLocal = () => {
+        try {
+          const targetUrl = region === 'ai' && ch.id === 'trae' && url === 'https://www.trae.cn' ? 'https://www.trae.ai' : (url || meta.url)
+          openSafeUrl(targetUrl)
+        } catch (e) { setErr(e.message) }
+      }
+      const pasteClip = async () => {
+        try {
+          const t = await navigator.clipboard.readText()
+          if (t && first) {
+            setVals((v) => ({ ...v, [first.key]: t.trim() }))
+            setMsg(L('已从剪贴板读取（' + t.trim().length + ' 字符）。', 'Pasted from clipboard (' + t.trim().length + ' chars).'))
+          } else {
+            setMsg(L('剪贴板为空，请先复制凭据。', 'Clipboard is empty.'))
+          }
+        } catch { setErr(L('读不到剪贴板，请直接粘贴到输入框。', 'Cannot read clipboard; please paste manually.')) }
+      }
+      const startControlled = async () => {
+        setErr(''); setCaptureMeta(null); setBusy(true); setMsg(L('正在唤起独立浏览器…', 'Launching a dedicated browser…'))
+        if (sessRef.current) { closeSessRemote(sessRef.current); sessRef.current = null; setSess(null) }
+        try {
+          const targetUrl = region === 'ai' && ch.id === 'trae' && url === 'https://www.trae.cn' ? 'https://www.trae.ai' : (url || meta.url)
+          const r = await api('POST', '/channels/' + encodeURIComponent(ch.id) + '/web-login/auto/start', { url: targetUrl })
+          const s = (r && r.session) || r || {}
+          if (!s.id) throw new Error(L('没有拿到浏览器会话。', 'No browser session returned.'))
+          setSess(s)
+          setMsg(L('独立浏览器已打开，请在窗口里完成登录后点「抓取凭据」。', 'Browser launched. Sign in there, then click Capture.'))
+        } catch (e) { setErr(e.message); setMsg('') } finally { setBusy(false) }
+      }
+      const readLocal = async () => {
+        setErr(''); setBusy(true); setMsg(L('正在读取本机浏览器 / 客户端登录态…', 'Reading local browser / client credentials…'))
+        try {
+          const raw = await api('POST', '/channel/action', { id: ch.id, action: 'read-local', region })
+          const r = (raw && raw.data && typeof raw.data === 'object') ? raw.data : raw
+          if (r && r.ok && r.fields && Object.keys(r.fields).length) {
+            setVals((v) => ({ ...v, ...r.fields }))
+            if (r.label && !/^(Edge|Chrome|Brave|Chromium)\s+(Default|Profile\s*\d+)$/i.test(String(r.label).trim()) && !label.trim()) setLabel(String(r.label))
+            setMsg(L('已直接读取（' + (r.source || ch.label) + '），请核对后点「保存并启用」。', 'Loaded from ' + (r.source || ch.label) + '.'))
+          } else {
+            setMsg('')
+            setErr((r && r.hint) || L('未在本机 Edge / Chrome 浏览器或客户端里检测到有效登录态，请使用「唤起浏览器登录」或手动粘贴。', 'No local browser/client credential found.'))
+          }
+        } catch (e) { setMsg(''); setErr(e.message) }
+        finally { setBusy(false) }
+      }
+      const capture = async () => {
+        if (!sess || !sess.id) return
+        setErr(''); setBusy(true); setMsg(L('正在读取浏览器登录信息…', 'Reading browser session…'))
+        try {
+          const d = await api('POST', '/channels/' + encodeURIComponent(ch.id) + '/web-login/auto/' + encodeURIComponent(sess.id) + '/capture', {})
+          setCaptureMeta(d)
+          let filled = ''
+          if (meta.cookieName && d?.cookieMap?.[meta.cookieName]) filled = d.cookieMap[meta.cookieName]
+          else if (first && first.key === 'cookie' && d?.cookieHeader) filled = d.cookieHeader
+          else filled = (d && (d.tokenGuess || d.cookieHeader)) || ''
+          if (filled && first && ch.id !== 'codearts') setVals((v) => ({ ...v, [first.key]: filled }))
+          else if (ch.id === 'codearts' && filled) setVals((v) => ({ ...v, token: v.token || filled }))
+          setMsg(filled
+            ? (ch.id === 'codearts'
+              ? L('已检测到会话令牌；华为云 AK/SK 仍需在控制台「访问密钥」里创建并填入。', 'Session token detected; AK/SK still needs to be created in Access Keys.')
+              : L('已抓取到凭据，请核对后点「保存并启用」。', 'Captured. Review and click Save & enable.'))
+            : L('没抓到可用凭据（站点：' + ((d && d.host) || '?') + '）。请确认已登录并停留在登录后的页面再重试，或手动粘贴。', 'No credential found on ' + ((d && d.host) || '?') + '. Make sure you are signed in, then retry or paste manually.'))
+        } catch (e) { setErr(e.message); setMsg('') } finally { setBusy(false) }
+      }
+      const save = async () => {
+        setErr('')
+        const method = targetSlot === 'secondary' && ch.id === 'xiaohuanxiong' ? 'slot2' : meta.method
+        const body = { method }
+        if (meta.hasRegion) body.region = region
+        if (label.trim()) body.label = label.trim()
+        for (const f of meta.fields) {
+          const v = String(vals[f.key] || '').trim()
+          const fl = tv(f.label)
+          if (!v && !f.optional) { setErr(L('请填写「' + fl + '」', 'Please fill in ' + fl)); return }
+          if (v) body[f.key] = v
+        }
+        setSaving(true)
+        try {
+          const endpoint = '/channels/' + encodeURIComponent(ch.id) + '/auth-methods/' + (targetSlot === 'secondary' ? 'secondary' : 'primary-method')
+          await api('POST', endpoint, body)
+          if (sessRef.current) { closeSessRemote(sessRef.current); sessRef.current = null }
+          onSaved?.(); onClose()
+        } catch (e) { setErr(e.message) } finally { setSaving(false) }
+      }
+      const title = (mode === 'local' ? L('本地浏览器登录 · ', 'Local browser sign-in · ') : L('唤起浏览器登录 · ', 'Dedicated browser sign-in · ')) + ch.label
+      return h(Modal, { title, onClose: handleClose },
+        h('p', { style: { margin: '0 0 10px', fontSize: 12, opacity: 0.82, lineHeight: 1.55 } }, tv(meta.hint)),
+        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 } },
+          h('select', { className: 'dmp-select', style: { flex: '0 0 130px' }, value: targetSlot, onChange: (e) => setTargetSlot(e.target.value) },
+            h('option', { value: 'primary' }, L('存为主用凭据', 'Save as primary')),
+            h('option', { value: 'secondary' }, L('存为备用凭据', 'Save as secondary'))),
+          meta.hasRegion ? h('select', { className: 'dmp-select', style: { flex: '0 0 160px' }, value: region, onChange: (e) => {
+            const next = e.target.value
+            setRegion(next)
+            if (ch.id === 'trae') setUrl(next === 'ai' ? 'https://www.trae.ai' : 'https://www.trae.cn')
+          } }, meta.regions.map(([rv, rl]) => h('option', { key: rv, value: rv }, tv(rl)))) : null,
+          h('input', { className: 'dmp-input', style: { flex: '1 1 200px' }, value: label, placeholder: L('备注名（可选）', 'Label (optional)'), onChange: (e) => setLabel(e.target.value) })),
+        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 10 } },
+          h('input', { className: 'dmp-input', value: url, onChange: (e) => setUrl(e.currentTarget.value), placeholder: meta.url, style: { flex: '1 1 240px' } }),
+          mode === 'local'
+            ? h('button', { type: 'button', className: 'dmp-btn primary', onClick: openLocal }, L('打开登录页', 'Open login page'))
+            : h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy, onClick: () => void startControlled() }, sess ? L('重新唤起', 'Relaunch') : L('唤起浏览器', 'Launch browser'))),
+        mode === 'local'
+          ? h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 10 } },
+            h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy, onClick: () => void readLocal() }, L('直接读取', 'Read local')),
+            h('button', { type: 'button', className: 'dmp-btn', onClick: () => void pasteClip() }, L('读剪贴板', 'Paste clipboard')),
+            h('span', { style: { opacity: 0.72, fontSize: 12 } }, '直接读取本机 Edge / Chrome 浏览器登录态（未命中时回退读取本机客户端凭据）；也可复制后点「读剪贴板」。'))
+          : h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10 } },
+            h('button', { type: 'button', className: 'dmp-btn', disabled: busy || !sess, onClick: () => void capture() }, L('抓取凭据', 'Capture credential')),
+            h('span', { style: { opacity: 0.72, fontSize: 12 } }, L('独立临时浏览器窗口，不动你日常浏览器的登录态。', 'Isolated temporary profile.'))),
+        msg ? h('div', { className: 'dmp-alert ok', style: { color: '#166534' } }, msg) : null,
+        captureMeta ? h('div', { style: { fontSize: 11, opacity: 0.72, marginBottom: 8 } },
+          L('站点：', 'Host: ') + (captureMeta.host || '—') +
+          ' · Cookie: ' + ((captureMeta.cookieNames || []).join(', ') || L('无', 'none')) +
+          ((captureMeta.storageKeys || []).length ? ' · Storage: ' + captureMeta.storageKeys.join(', ') : '')) : null,
+        meta.fields.map((f) => h('div', { key: f.key, style: { marginBottom: 8 } },
+          h('div', { style: { fontSize: 12, opacity: 0.78, marginBottom: 4 } }, tv(f.label)),
+          f.multiline
+            ? h('textarea', { className: 'dmp-textarea', rows: 3, value: vals[f.key] || '', placeholder: f.placeholder || '', onChange: (e) => setVals((v) => ({ ...v, [f.key]: e.currentTarget.value })) })
+            : h('input', { className: 'dmp-input', type: f.secret ? 'password' : 'text', value: vals[f.key] || '', placeholder: f.placeholder || '', onChange: (e) => setVals((v) => ({ ...v, [f.key]: e.currentTarget.value })) }))),
+        err ? h('div', { className: 'dmp-alert err', role: 'alert' }, err) : null,
+        h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 12 } },
+          h('button', { type: 'button', className: 'dmp-btn', disabled: saving, onClick: handleClose }, L('取消', 'Cancel')),
+          h('button', { type: 'button', className: 'dmp-btn primary', disabled: saving, onClick: () => void save() }, saving ? L('保存中…', 'Saving…') : L('保存并启用', 'Save & enable'))))
+    }
+
+    /* ───────── 凭据槽位卡片（支持全部 API / Engine / Channel 一主一备） ───────── */
+    function channelFieldSpecs (channelId, method) {
+      if (!method || method.startsWith('local_') || method === 'scan_cookie') return []
+      if (channelId === 'trae') {
+        return [
+          { key: 'accessToken', label: 'Access Token / JWT', secret: true, multiline: true },
+          { key: 'deviceId', label: L('设备 ID（可选）', 'Device ID (optional)'), optional: true },
+        ]
+      }
+      if (channelId === 'codearts') {
+        return [
+          { key: 'accessKeyId', label: 'Access Key ID' },
+          { key: 'secretAccessKey', label: 'Secret Access Key', secret: true },
+          { key: 'token', label: L('Security Token（可选）', 'Security Token (optional)'), secret: true, optional: true },
+        ]
+      }
+      if (channelId === 'qoder') return [{ key: 'pat', label: 'PAT', secret: true, multiline: true }]
+      if (channelId === 'officeace' || channelId === 'doubao') return [{ key: 'cookie', label: 'Cookie', secret: true, multiline: true }]
+      if (channelId === 'xiaohuanxiong') return [{ key: 'token', label: 'xhx_token', secret: true, multiline: true }]
+      if (channelId === 'meoo') {
+        return [
+          { key: 'token', label: 'Access Token', secret: true, multiline: true },
+          { key: 'baseUrl', label: L('官方地址（可选，默认 https://meoo.com）', 'Base URL (optional)'), optional: true, placeholder: 'https://meoo.com' },
+        ]
+      }
+      if (channelId === 'qwenwork') {
+        return [
+          { key: 'token', label: 'Access Token', secret: true, multiline: true },
+          { key: 'apiOrigin', label: L('API 地址（可选，默认 https://gateway.qwenwork.cn）', 'API Origin (optional)'), optional: true, placeholder: 'https://gateway.qwenwork.cn' },
+          { key: 'deviceId', label: L('设备 ID（可选）', 'Device ID (optional)'), optional: true },
+        ]
+      }
+      if (channelId === 'lobsterai') {
+        return [
+          { key: 'token', label: 'Access Token', secret: true, multiline: true },
+          { key: 'refreshToken', label: L('Refresh Token（可选）', 'Refresh Token (optional)'), secret: true, optional: true, multiline: true },
+          { key: 'apiOrigin', label: L('API 地址（可选，默认 https://lobsterai-server.youdao.com）', 'API Origin (optional)'), optional: true, placeholder: 'https://lobsterai-server.youdao.com' },
+        ]
+      }
+      return [{ key: 'token', label: 'Token', secret: true, multiline: true }]
+    }
+
+    function AccountSlot ({ id, slot, slotId, active, kind, busy, officialUrl, onSave, onSwitch, onClear, onOAuth, onImportOAuth }) {
+      const options = (slot?.availableMethods || []).filter((o) => o && typeof o.method === 'string')
+      const [expanded, setExpanded] = useState(false)
+      const [method, setMethod] = useState(slot?.method || options[0]?.method || '')
+      const [secret, setSecret] = useState('')
+      const [base, setBase] = useState('')
+      const [label, setLabel] = useState('')
+      const [region, setRegion] = useState(slot?.region || (id === 'trae' || id === 'qoder' ? 'cn' : ''))
+      const [chVals, setChVals] = useState({})
+      const [oauthJson, setOauthJson] = useState('')
+      const [showImport, setShowImport] = useState(false)
+      const fileRef = useRef(null)
+
+      useEffect(() => {
+        setMethod(slot?.method || options[0]?.method || '')
+        if (slot?.region) setRegion(slot.region)
+      }, [slot?.method, slot?.region])
+
+      const isChannel = kind === 'channel'
+      const isAutoChannel = isChannel && (method.startsWith('local_') || method === 'scan_cookie')
+      const isSourceKey = !isChannel && ['key', 'apikey', 'token', 'remote'].includes(method)
+      const isSourceOAuth = !isChannel && method === 'oauth'
+      const isLocalNoKey = !isChannel && (method === 'local' || method === 'vault')
+      const chFields = isChannel ? channelFieldSpecs(id, method) : []
+
+      const configured = slot?.configured === true
+      const isActive = active === slotId
+      const title = slotId === 'primary' ? L('主用凭据', 'Primary credential') : L('备用凭据', 'Secondary credential')
+      const safeOfficialUrl = typeof officialUrl === 'string' && /^https?:\/\//i.test(officialUrl) ? officialUrl : ''
+      const showOfficialBtn = !!safeOfficialUrl && (slotId === 'primary' || (expanded && isSourceKey))
+      const officialLabel = isChannel
+        ? L('官方 API / 文档', 'Official docs')
+        : (kind === 'apikey' || kind === 'opencode' ? L('官方 API 页面', 'Official API page') : L('打开官网', 'Official site'))
+
+      const submitSource = () => {
+        if (isLocalNoKey) {
+          onSave(slotId, { method }).then((ok) => { if (ok) setExpanded(false) })
+          return
+        }
+        const body = { method, key: secret.trim() }
+        if (base.trim()) body.baseUrl = base.trim()
+        else if (slot?.baseUrl && method === 'remote') body.baseUrl = slot.baseUrl
+        if (label.trim()) body.label = label.trim()
+        onSave(slotId, body).then((ok) => {
+          if (ok) { setSecret(''); setBase(''); setLabel(''); setExpanded(false) }
+        })
+      }
+
+      const submitChannel = () => {
+        const body = { method }
+        if (label.trim()) body.label = label.trim()
+        if (id === 'trae' || id === 'qoder') body.region = region || 'cn'
+        if (!isAutoChannel) {
+          for (const f of chFields) {
+            const v = String(chVals[f.key] || '').trim()
+            if (v) body[f.key] = v
+          }
+        }
+        onSave(slotId, body).then((ok) => {
+          if (ok) { setChVals({}); setLabel(''); setExpanded(false) }
+        })
+      }
+
+      const submitImport = () => {
+        const txt = oauthJson.trim()
+        if (!txt) return
+        onImportOAuth(txt, label.trim()).then((ok) => {
+          if (ok) { setOauthJson(''); setShowImport(false); setExpanded(false) }
+        })
+      }
+
+      const pickJsonFile = (ev) => {
+        const file = ev.target.files && ev.target.files[0]
+        if (!file) return
+        const reader = new FileReader()
+        reader.onload = () => setOauthJson(String(reader.result || ''))
+        reader.readAsText(file)
+      }
+
+      const chMissingRequired = isChannel && !isAutoChannel && chFields.some((f) => !f.optional && !String(chVals[f.key] || '').trim())
+      const srcMissingRequired = isSourceKey && ((method !== 'remote' && !secret.trim()) || (method === 'remote' && !(base.trim() || slot?.baseUrl)))
+
+      return h('div', { className: 'dmp-slot-card' + (isActive ? ' active' : '') },
+        h('div', { className: 'dmp-slot-head' },
+          h('b', { style: { fontSize: 13 } }, title),
+          h('span', { className: 'dmp-grow' }),
+          isActive ? h(Tag, { text: L('当前生效', 'Active'), tone: 'accent' }) : h(Tag, { text: L('未启用', 'Standby') }),
+          h(Tag, { text: configured ? L('已配置', 'Configured') : L('未配置', 'Not set'), tone: configured ? 'ok' : 'warn' })),
+        h('dl', { className: 'dmp-slot-rows' },
+          h('dt', null, L('登录方式', 'Method')), h('dd', null, slot?.methodLabel || '—'),
+          h('dt', null, L('账户 / 凭据', 'Account')), h('dd', null, slot?.maskedAccount || slot?.maskedKey || '—'),
+          slot?.region ? [h('dt', { key: 'rl' }, L('区域', 'Region')), h('dd', { key: 'rv' }, regionLabel(slot.region))] : null,
+          slot?.baseUrl ? [h('dt', { key: 'bl' }, L('地址', 'Endpoint')), h('dd', { key: 'bv' }, slot.baseUrl)] : null,
+          h('dt', null, L('验证记录', 'Verified')), h('dd', null, slot?.verifiedAt ? fmtTime(slot.verifiedAt) : L('暂无记录', 'Not recorded'))),
+        slot?.detail ? h('p', { className: 'dmp-note', style: { margin: 0 } }, slot.detail) : null,
+        h('div', { className: 'dmp-detail-actions', style: { marginTop: 'auto', paddingTop: 4 } },
+          isActive
+            ? h(Tag, { text: L('正在使用', 'In use'), tone: 'ok' })
+            : h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy || !configured, onClick: () => onSwitch(slotId) }, L('切换至此账户', 'Use this slot')),
+          options.length ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => setExpanded((v) => !v) }, expanded ? L('收起配置', 'Hide') : (configured ? L('修改 / 换方式', 'Edit') : L('配置凭据', 'Configure'))) : null,
+          showOfficialBtn ? h('button', { type: 'button', className: 'dmp-btn sm', title: safeOfficialUrl, onClick: () => { try { openSafeUrl(safeOfficialUrl) } catch { /* ignore */ } } }, officialLabel) : null,
+          slotId === 'secondary' && configured ? h('button', { type: 'button', className: 'dmp-btn danger sm', disabled: busy, onClick: onClear }, L('移除备用', 'Remove')) : null),
+        expanded ? h('div', { className: 'dmp-slot-drawer' },
+          h('label', null, L('登录方式', 'Method'),
+            h('select', { className: 'dmp-select', value: method, disabled: busy, onChange: (e) => { setMethod(e.target.value); setSecret(''); setBase(''); setChVals({}) } },
+              options.map((o) => h('option', { key: o.method, value: o.method }, o.label || o.method)))),
+          h('label', null, L('备注名（可选）', 'Label (optional)'),
+            h('input', { className: 'dmp-input', value: label, placeholder: slot?.label || '', disabled: busy, onChange: (e) => setLabel(e.target.value) })),
+          isChannel ? h(React.Fragment, null,
+            (id === 'trae' || id === 'qoder') && !isAutoChannel ? h('label', null, L('站点区域', 'Region'),
+              h('select', { className: 'dmp-select', value: region || 'cn', disabled: busy, onChange: (e) => setRegion(e.target.value) },
+                h('option', { value: 'cn' }, L('国内站', 'China')),
+                h('option', { value: id === 'trae' ? 'ai' : 'global' }, L('国际站', 'Global')))) : null,
+            chFields.map((f) => h('label', { key: f.key }, f.label,
+              f.secret
+                ? h(SecretInput, { value: chVals[f.key] || '', placeholder: f.placeholder || '', disabled: busy, multiline: f.multiline, onChange: (e) => setChVals((v) => ({ ...v, [f.key]: e.target.value })) })
+                : h('input', { className: 'dmp-input', value: chVals[f.key] || '', placeholder: f.placeholder || '', disabled: busy, onChange: (e) => setChVals((v) => ({ ...v, [f.key]: e.target.value })) }))),
+            h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy || chMissingRequired, onClick: submitChannel },
+              isAutoChannel ? L('切回本机自动读取', 'Switch to local auto-read') : L('保存渠道凭据', 'Save credential'))) : null,
+          !isChannel && isSourceKey ? h(React.Fragment, null,
+            h('label', null, L('API Key / 令牌（不回显已有密钥）', 'API key / token'),
+              h(SecretInput, { value: secret, disabled: busy, onChange: (e) => setSecret(e.target.value) })),
+            h('label', null, L('接口地址（可选；远程兼容服务必填）', 'Endpoint (required for remote)'),
+              h('input', { className: 'dmp-input', value: base, placeholder: slot?.baseUrl || 'https://…', disabled: busy, onChange: (e) => setBase(e.target.value) })),
+            h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy || srcMissingRequired, onClick: submitSource }, L('验证并保存', 'Verify & save'))) : null,
+          !isChannel && isLocalNoKey ? h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy, onClick: submitSource }, L('切换为此方式', 'Switch to this method')) : null,
+          isSourceOAuth ? h('div', { style: { display: 'grid', gap: 6 } },
+            h('div', { className: 'dmp-detail-actions' },
+              h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy, onClick: () => onOAuth(slotId) }, slotId === 'secondary' ? L('发起备用网页授权', 'Start secondary OAuth') : L('发起网页授权', 'Start OAuth')),
+              slotId === 'secondary' ? h('button', { type: 'button', className: 'dmp-btn', disabled: busy, onClick: () => setShowImport((v) => !v) }, L('导入 OAuth JSON', 'Import OAuth JSON')) : null),
+            showImport && slotId === 'secondary' ? h('div', { style: { display: 'grid', gap: 6 } },
+              h('div', { className: 'dmp-inline' },
+                h('input', { ref: fileRef, type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: pickJsonFile }),
+                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => fileRef.current && fileRef.current.click() }, L('选择 JSON 文件', 'Choose JSON file'))),
+              h('textarea', { className: 'dmp-textarea', rows: 4, value: oauthJson, placeholder: L('粘贴包含 access_token / refresh_token 的 OAuth JSON…', 'Paste OAuth JSON…'), onChange: (e) => setOauthJson(e.target.value) }),
+              h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy || !oauthJson.trim(), onClick: submitImport }, L('导入并保存为备用', 'Import as secondary'))) : null) : null) : null)
+    }
+
+    /* ───────── OAuth 授权会话面板（设备码 + 回调粘贴完整支持） ───────── */
+    function OAuthSessionCard ({ session, busy, onCheck, onSubmitCallback, onCancel }) {
+      const [paste, setPaste] = useState('')
+      if (!session) return null
+      const statusTone = session.status === 'ok' ? 'ok' : (session.status === 'error' || session.status === 'cancelled' ? 'bad' : 'accent')
+      return h('div', { className: 'dmp-oauth-box' },
+        h('div', { className: 'dmp-inline' },
+          h('strong', null, session.secondary ? L('备用 OAuth 授权进行中', 'Secondary OAuth session') : L('OAuth 网页授权进行中', 'OAuth session')),
+          h(Tag, { text: session.status || 'pending', tone: statusTone }),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: onCheck }, L('查询状态', 'Check')),
+          h('button', { type: 'button', className: 'dmp-btn danger sm', disabled: busy, onClick: onCancel }, L('取消', 'Cancel'))),
+        session.instructions ? h('p', { className: 'dmp-note', style: { margin: 0 } }, session.instructions) : null,
+        session.userCode ? h('div', { className: 'dmp-inline' },
+          h('span', { className: 'dmp-sub' }, L('设备授权码：', 'Device code:')),
+          h('span', { className: 'dmp-code-pill' }, session.userCode),
+          h(CopyBtn, { text: session.userCode, label: L('复制授权码', 'Copy code') })) : null,
+        session.url ? h('div', { className: 'dmp-inline' },
+          h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => { try { openSafeUrl(session.url) } catch { /* ignore */ } } }, L('再次打开授权页', 'Open auth page')),
+          h('span', { className: 'dmp-row-meta', style: { overflowWrap: 'anywhere' } }, session.url)) : null,
+        session.needsPaste ? h('div', { style: { display: 'grid', gap: 6 } },
+          h('input', {
+            className: 'dmp-input',
+            value: paste,
+            placeholder: session.pasteAny
+              ? L('粘贴授权码或完整跳转链接…', 'Paste code or redirect URL…')
+              : L('粘贴包含 code= 的完整回调链接（如 http://localhost:…）', 'Paste full redirect URL containing code=…'),
+            onChange: (e) => setPaste(e.target.value),
+          }),
+          h('div', { className: 'dmp-inline' },
+            h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy || !paste.trim(), onClick: () => onSubmitCallback(paste.trim()).then((ok) => { if (ok) setPaste('') }) }, L('提交授权回调', 'Submit callback')))) : null,
+        session.error ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, session.error) : null)
+    }
+
+    /* ───────── 详情页 · 账号 / 登录 ───────── */
+    function LoginPane ({ id, kind, onChanged, info, reloadVersion }) {
+      const [am, setAm] = useState(null)
+      const [msg, setMsg] = useState('')
+      const [error, setError] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [reloadKey, setReloadKey] = useState(0)
+      const [session, setSession] = useState(null)
+      const [webMode, setWebMode] = useState('')
+      const [acct, setAcct] = useState(null)
+      const [pendingConfirm, setPendingConfirm] = useState(null)
+      const path = '/' + (kind === 'channel' ? 'channels' : 'sources') + '/' + encodeURIComponent(id) + '/auth-methods'
+      const ch = CHANNEL_MAP[id]
+
+      useEffect(() => {
+        let alive = true
+        setError('')
+        api('GET', path).then((r) => { if (alive) setAm(r) }).catch((e) => { if (alive) setError(e.message) })
+        if (kind === 'channel') {
+          api('POST', '/channel/load', { id }).then((r) => { if (alive) setAcct(r) }).catch(() => {})
+        }
+        return () => { alive = false }
+      }, [path, reloadKey, reloadVersion, id, kind])
+
+      // OAuth 会话自动轮询
+      useEffect(() => {
+        if (!session || !session.id || session.status !== 'pending') return undefined
+        let alive = true
+        const timer = setInterval(async () => {
+          try {
+            const next = await api('GET', '/login/' + encodeURIComponent(session.id))
+            if (!alive) return
+            setSession((prev) => ({ ...(prev || {}), ...next }))
+            if (next.status === 'ok') {
+              setMsg(next.secondarySaved ? L('备用 OAuth 账号已保存。', 'Secondary OAuth account saved.') : L('网页授权登录成功。', 'OAuth sign-in complete.'))
+              setReloadKey((k) => k + 1); onChanged?.()
+            } else if (next.status === 'error' || next.status === 'cancelled') {
+              if (next.error) setError(next.error)
+            }
+          } catch { /* retry next tick */ }
+        }, 2500)
+        return () => { alive = false; clearInterval(timer) }
+      }, [session?.id, session?.status, onChanged])
+
+      const run = async (fn, success, refresh = true) => {
+        if (busy) return false
+        setBusy(true); setError(''); setMsg('')
+        try {
+          await fn()
+          if (success) setMsg(success)
+          if (refresh) { setReloadKey((k) => k + 1); onChanged?.() }
+          return true
+        } catch (e) { setError(e.hint ? `${e.message}（${e.hint}）` : e.message); return false }
+        finally { setBusy(false) }
+      }
+
+      const saveSlot = (slotId, body) => run(
+        () => api('POST', path + (slotId === 'primary' ? '/primary-method' : '/secondary'), body),
+        L('凭据已保存，正在刷新状态…', 'Credential saved; reloading…'),
+      )
+      const switchSlot = (slotId) => run(
+        () => api('POST', path + '/active', { active: slotId }),
+        L('已切换生效槽位。', 'Switched active slot.'),
+      )
+      const clearSecondary = () => {
+        setPendingConfirm({
+          title: L('移除备用凭据', 'Remove backup credential'),
+          message: L('确定移除当前备用凭据？移除后只保留主用凭据。', 'Remove the backup credential?'),
+          confirmText: L('确认移除', 'Remove'),
+          onConfirm: () => {
+            setPendingConfirm(null)
+            void run(() => api('POST', path + '/secondary/logout', {}), L('已移除备用凭据。', 'Secondary removed.'))
+          },
+        })
+      }
+      const startOAuth = (slotId) => run(async () => {
+        const endpoint = slotId === 'secondary'
+          ? '/sources/' + encodeURIComponent(id) + '/auth-methods/secondary/oauth'
+          : '/sources/' + encodeURIComponent(id) + '/login'
+        const r = await api('POST', endpoint, {})
+        if (!r?.login?.id || !r.login.url) throw new Error(L('未返回有效授权会话。', 'No authorization session returned.'))
+        setSession({ ...r.login, secondary: slotId === 'secondary' })
+        try { openSafeUrl(r.login.url) } catch { /* ignore */ }
+      }, L('已发起官方授权，请完成登录。', 'Authorization started.'), false)
+      const importOAuth = (content, label) => run(
+        () => api('POST', '/sources/' + encodeURIComponent(id) + '/auth-methods/secondary/oauth-import', { content, label }),
+        L('备用 OAuth JSON 已导入。', 'Secondary OAuth JSON imported.'),
+      )
+      const checkSession = () => run(async () => {
+        const r = await api('GET', '/login/' + encodeURIComponent(session.id))
+        setSession((prev) => ({ ...(prev || {}), ...r }))
+        if (r.status === 'ok') { setReloadKey((k) => k + 1); onChanged?.() }
+        if (r.status === 'error') throw new Error(r.error || L('授权失败或已过期。', 'Authorization failed or expired.'))
+      }, L('已刷新授权状态。', 'Authorization status updated.'), false)
+      const submitCallback = (redirectUrl) => run(async () => {
+        const r = await api('POST', '/login/' + encodeURIComponent(session.id) + '/callback', { redirectUrl })
+        setSession((prev) => ({ ...(prev || {}), ...r }))
+        if (r.status === 'ok') { setReloadKey((k) => k + 1); onChanged?.() }
+      }, L('授权回调已提交，正在更新状态…', 'Callback submitted.'), false)
+      const cancelOAuth = () => run(async () => {
+        await api('DELETE', '/login/' + encodeURIComponent(session.id))
+        setSession(null)
+      }, L('已取消授权。', 'Authorization cancelled.'), false)
+
+      const accKeyOf = (a) => ((a.region === 'ai' || a.region === 'intl') ? 'global' : (a.region || 'cn')) + '::' + a.id
+      const setAccounts = (nextKeys, note) => run(async () => {
+        await api('POST', '/channel/action', { id, action: 'set-accounts', accounts: nextKeys })
+      }, note || L('已更新使用账号设置，正在重新读取…', 'Account selection updated; reloading…'), true)
+      const toggleAccount = (a) => {
+        const cur = new Set(accList.filter((x) => x.active).map(accKeyOf))
+        const k = accKeyOf(a)
+        if (cur.has(k)) cur.delete(k)
+        else cur.add(k)
+        return setAccounts(Array.from(cur))
+      }
+      const handleAddAccount = () => {
+        const ext = findExternalChannelSettingsItem(id)
+        if (ext && typeof ext.click === 'function') {
+          ext.click()
+          return
+        }
+        if (WEB_LOGIN[id]) {
+          setWebMode('local')
+          return
+        }
+        setMsg(L('请在下方「一主一备凭据」中配置新账号凭据。', 'Add credentials in the Primary / Secondary panel below.'))
+      }
+      const removeAccount = (a) => {
+        const regText = a.region ? `（${regionLabel(a.region)}）` : ''
+        setPendingConfirm({
+          title: L('删除账号确认', 'Delete account'),
+          message: L(`确定删除账号「${a.name}」${regText}？删除前会自动备份原文件（或仅在本插件内隐藏），不影响其他账号。`, `Remove account "${a.name}"? A backup is kept.`),
+          confirmText: L('确认删除', 'Delete'),
+          onConfirm: () => {
+            setPendingConfirm(null)
+            if (a.sourceSlot === 'secondary' || a.sourceSlot === 'primary' || /^manual-|^xhx-|^doubao-/.test(String(a.id || ''))) {
+              const isSec = a.sourceSlot === 'secondary' || (!a.sourceSlot && (active === 'secondary' || String(a.id).endsWith('-secondary')))
+              if (isSec) {
+                void run(() => api('POST', path + '/secondary/logout', {}), L('已移除浏览器/手动备用账号。', 'Removed manual secondary account.'))
+              } else {
+                const defMethod = (am?.primary?.availableMethods || []).find((m) => m?.method && (m.method.startsWith('local_') || m.method === 'scan_cookie'))
+                if (defMethod) {
+                  void run(() => api('POST', path + '/primary-method', { method: defMethod.method }), L('已移除浏览器/手动主账号并切回本机自动读取。', 'Removed manual account.'))
+                } else {
+                  void run(() => api('POST', '/channel/action', { id, action: 'remove-account', accountId: a.id, region: a.region || 'cn' }), L('已移除账号。', 'Account removed.'))
+                }
+              }
+              return
+            }
+            void run(
+              () => api('POST', '/channel/action', { id, action: 'remove-account', accountId: a.id, region: a.region || 'cn' }),
+              L('已删除账号「' + a.name + '」（已自动备份原文件）。', 'Account removed.'),
+              true,
+            )
+          },
+        })
+      }
+
+      const active = am?.active === 'secondary' ? 'secondary' : 'primary'
+      const activeSlot = am?.[active]
+      const creditNum = info?.credits?.amount ?? (typeof info?.credits === 'number' ? info.credits : null) ?? (kind === 'channel' ? channelCredit(acct) : null)
+      const statusText = !am ? L('读取中…', 'Loading…')
+        : kind === 'channel'
+          ? (info?.loggedIn === true ? L('已登录', 'Signed in') : info?.loggedIn === false ? L('未登录', 'Signed out') : L('待检测', 'Pending'))
+          : activeSlot?.configured ? L('已配置', 'Configured') : L('未配置', 'Not set')
+      const regions = kind === 'channel' ? channelRegionsSummary(acct) : []
+      const accList = kind === 'channel' ? channelAccounts(acct) : []
+
+      const section = (title, extra, ...children) => h('section', { className: 'dmp-section' },
+        h('div', { className: 'dmp-section-title' }, h('span', null, title), h('span', { className: 'dmp-grow' }), extra),
+        h('div', { className: 'dmp-section-body' }, ...children))
+
+      return h('div', { className: 'dmp-account-page' },
+        section(L('状态与用量', 'Status & usage'),
+          h(Tag, { text: active === 'secondary' ? L('当前：备用', 'Active: Secondary') : L('当前：主用', 'Active: Primary'), tone: 'accent' }),
+          h('div', { className: 'dmp-feat-grid' }, [
+            [L('登录状态', 'Status'), statusText],
+            [L('生效槽位', 'Active slot'), active === 'secondary' ? L('备用', 'Secondary') : L('主用', 'Primary')],
+            [L('登录方式', 'Method'), activeSlot?.methodLabel || '—'],
+            [L('账号数量', 'Accounts'), fmt(info?.accounts ?? (accList.length || (activeSlot?.configured ? 1 : 0)))],
+            [L('可用模型', 'Models'), fmt(info?.models)],
+            [L('剩余积分', 'Credits'), creditNum != null ? fmt(creditNum) : '—'],
+          ].map(([lb, val]) => h('div', { key: lb, className: 'dmp-feat-item' },
+            h('span', { className: 'dmp-feat-label' }, lb),
+            h('span', { className: 'dmp-feat-value' }, val)))),
+          info?.pricing?.text ? h('p', { className: 'dmp-note', style: { marginTop: 8, marginBottom: 0 } }, info.pricing.text) : null),
+
+        kind === 'channel' ? section(L('账号与登录', 'Accounts & sign-in'),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => { setReloadKey((k) => k + 1); onChanged?.() } }, L('重新读取', 'Reload')),
+          h('div', { className: 'dmp-detail-actions' },
+            ch?.client && ch.clientSync === 'direct' ? h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy, onClick: () => void run(() => api('POST', '/checkin/open-app', { channel: id }), L('已请求打开客户端，请在窗口里完成登录后点「重新读取」。', 'Client launch requested; sign in then click Reload.'), false) }, L('打开客户端登录', 'Open client')) : null,
+            WEB_LOGIN[id] ? h('button', { type: 'button', className: 'dmp-btn' + (ch?.clientSync === 'manual' ? ' primary' : ''), disabled: busy, onClick: () => setWebMode('controlled') }, L('唤起浏览器登录', 'Dedicated browser sign-in')) : null,
+            WEB_LOGIN[id] ? h('button', { type: 'button', className: 'dmp-btn', disabled: busy, onClick: () => setWebMode('local') }, L('本地浏览器登录', 'Local browser sign-in')) : null,
+            ch?.client && ch.clientSync === 'manual' ? h('button', { type: 'button', className: 'dmp-btn', disabled: busy, onClick: () => void run(() => api('POST', '/checkin/open-app', { channel: id }), L('已打开客户端（注意：此客户端登录态不会自动同步给插件，请用浏览器登录或在下方填凭据）。', 'Client opened (credentials do not auto-sync; use browser login or fill credentials below).'), false) }, L('打开客户端（仅启动）', 'Launch client')) : null,
+            ch?.web ? h('button', { type: 'button', className: 'dmp-btn', disabled: busy, onClick: () => { try { openSafeUrl(ch.web) } catch (e) { setError(e.message) } } }, L('打开官网', 'Official site')) : null,
+            id === 'meoo' ? h('button', {
+              type: 'button',
+              className: 'dmp-btn',
+              disabled: busy,
+              title: L('打开秒悟项目页（云服务面板可解冻冻结的项目）', 'Open the Meoo project page (unfreeze frozen projects in its cloud panel)'),
+              onClick: () => {
+                const u = (accList.find((a) => a.unfreezeUrl) || {}).unfreezeUrl || 'https://meoo.com/chat'
+                try { openSafeUrl(u) } catch (e) { setError(e.message) }
+              },
+            }, L('解冻项目（网页端）', 'Unfreeze project')) : null),
+          ch?.loginHint ? h('div', { className: 'dmp-alert ' + (ch.clientSync === 'manual' ? 'warn' : 'ok'), style: { marginTop: 8, marginBottom: 4 } }, ch.loginHint) : null,
+          regions.length ? h('div', { className: 'dmp-region-grid' }, regions.map((rg) => h('div', { key: rg.region, className: 'dmp-region-card' },
+            h('div', { className: 'dmp-inline' },
+              h('span', { className: 'dmp-dot' + (rg.signedIn ? '' : ' err') }),
+              h('strong', { style: { fontSize: 12.5 } }, regionLabel(rg.region) + L('站', ' site')),
+              h('span', { className: 'dmp-grow' }),
+              h(Tag, { text: rg.signedIn ? L('已登录', 'Signed in') : L('未登录', 'Signed out'), tone: rg.signedIn ? 'ok' : 'warn' })),
+            rg.signedIn
+              ? h('div', { className: 'dmp-row-meta' },
+                [rg.accountName || L('已登录账号', 'Account'), L('模型 ', 'Models ') + rg.models, rg.credits != null ? L('积分 ', 'Credits ') + fmt(rg.credits) : '', rg.checkedIn === true ? L('今日已签', 'Checked in') : rg.checkedIn === false ? L('今日未签', 'Not checked in') : ''].filter(Boolean).join(' · '))
+              : h('div', { className: 'dmp-row-meta', style: { color: 'var(--dmp-warn)' } }, rg.error || L('未登录该区域', 'Not signed in'))))) : null,
+          accList.length ? h('div', { className: 'dmp-acct-list' },
+            h('div', { className: 'dmp-inline', style: { gap: 6 } },
+              h('div', { className: 'dmp-sub' }, L('全部账号（共 ' + accList.length + ' 个 · 已选用 ' + accList.filter((x) => x.active).length + ' 个，可多选或全不选）', 'All accounts (' + accList.length + ' total · ' + accList.filter((x) => x.active).length + ' selected)')),
+              h('span', { className: 'dmp-grow' }),
+              h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: handleAddAccount }, L('+ 添加账号', '+ Add account')),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void setAccounts(accList.map(accKeyOf), L('已全部选用。', 'Selected all accounts.')) }, L('全选', 'Select all')),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void setAccounts([], L('已取消全部账号选用。', 'Cleared account selection.')) }, L('全不选', 'Clear all'))),
+            accList.map((a) => h('div', { key: (a.region || '') + '::' + a.id, className: 'dmp-acct-item' + (a.active ? ' active' : '') },
+              h('span', { className: 'dmp-dot' + (a.status === 'error' ? ' err' : '') }),
+              h('div', { style: { flex: 1, minWidth: 0 } },
+                h('div', { className: 'dmp-name', style: { fontSize: 12.5 } },
+                  a.name,
+                  a.region ? h(Tag, { text: regionLabel(a.region) }) : null,
+                  a.fromManual ? h(Tag, { text: a.sourceSlot === 'secondary' ? L('浏览器/备用', 'Browser/2nd') : L('浏览器/主用', 'Browser/1st'), tone: 'accent' }) : h(Tag, { text: L('本机', 'Local') }),
+                  a.active ? h(Tag, { text: L('使用中', 'In use'), tone: 'ok' }) : h(Tag, { text: L('未选用', 'Off') })),
+                a.error ? h('div', { className: 'dmp-row-meta', style: { color: 'var(--dmp-bad)' } },
+                  a.error,
+                  a.unfreezeUrl ? h('button', {
+                    type: 'button',
+                    className: 'dmp-btn sm',
+                    style: { marginLeft: 8, padding: '1px 8px', fontSize: 12 },
+                    onClick: () => { try { openSafeUrl(a.unfreezeUrl) } catch (e) { setError(e.message) } },
+                  }, L('前往解冻', 'Unfreeze')) : null) : null),
+              h('span', { className: 'dmp-row-meta dmp-num' }, a.credit != null ? L('剩余 ', 'Credits ') + fmt(a.credit) : L('积分未知', 'Credits N/A')),
+              h(Switch, { on: !!a.active, disabled: busy, title: a.active ? L('点击停用此账号', 'Disable account') : L('点击启用此账号', 'Enable account'), onClick: () => void toggleAccount(a) }),
+              h('button', { type: 'button', className: 'dmp-btn danger sm', disabled: busy, onClick: () => removeAccount(a) }, L('删除', 'Delete')))))
+            : h('div', { className: 'dmp-inline', style: { marginTop: 8 } },
+              h('p', { className: 'dmp-note', style: { margin: 0 } }, L('暂未检测到已登录账号；可使用上方客户端登录或浏览器登录接入。', 'No signed-in accounts found yet; sign in above.')),
+              h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: handleAddAccount }, L('+ 添加账号', '+ Add account')))) : null,
+
+        error ? h('div', { className: 'dmp-alert err', role: 'alert' }, error) : null,
+        msg ? h('div', { className: 'dmp-alert ok', role: 'status' }, msg) : null,
+        h(OAuthSessionCard, { session, busy, onCheck: () => void checkSession(), onSubmitCallback: submitCallback, onCancel: () => void cancelOAuth() }),
+
+        section(L('一主一备凭据', 'Primary / secondary credentials'),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => setReloadKey((k) => k + 1) }, L('刷新', 'Refresh')),
+          am ? h(React.Fragment, null,
+            h('div', { className: 'dmp-account-grid' }, ['primary', 'secondary'].map((slotId) =>
+              h(AccountSlot, {
+                key: id + ':' + slotId,
+                id,
+                slot: am[slotId],
+                slotId,
+                active,
+                kind,
+                busy,
+                officialUrl: am?.subscribeUrl || info?.subscribeUrl || OFFICIAL_DOCS[id]?.doc || ch?.web || '',
+                onSave: saveSlot,
+                onSwitch: switchSlot,
+                onClear: clearSecondary,
+                onOAuth: (s) => void startOAuth(s),
+                onImportOAuth: importOAuth,
+              }))),
+            h('div', { className: 'dmp-inline', style: { marginTop: 10 } },
+              kind !== 'channel'
+                ? h('label', { className: 'dmp-inline', style: { cursor: 'pointer', fontSize: 12 } },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: am.autoFailover === true,
+                    disabled: busy,
+                    onChange: (e) => { const on = e.target.checked; void run(() => api('POST', path + '/auto-failover', { on }), L('已更新主备自动切换设置。', 'Failover setting updated.')) },
+                  }),
+                  L('模型测试失败时自动切到备用（非后台实时监控）', 'Auto-switch to secondary on failed model test'))
+                : h('span', { className: 'dmp-note', style: { margin: 0 } }, L('渠道类支持主备双槽位手动切换；点击「配置凭据」可直接在卡片内填 Token / AK-SK / PAT / Cookie。', 'Supports manual primary/secondary switching directly inside each card.')),
+              am.lastSwitchReason ? h('span', { className: 'dmp-row-meta' },
+                ' · ' + L('上次切换：', 'Last switch: ') + (tv(SWITCH_REASON_TEXT[am.lastSwitchReason]) || am.lastSwitchReason) +
+                (am.lastSwitchedAt ? ' (' + fmtTime(am.lastSwitchedAt) + ')' : '')) : null))
+            : h('p', { className: 'dmp-note' }, L('正在读取主备凭据配置…', 'Loading credentials…'))),
+
+        id === 'trae' ? h(TraeAcpCard, { reloadVersion, onChanged }) : null,
+
+        kind === 'channel' && OFFICIAL_DOCS[id] ? section(L('其他接入方式（官方开发者文档）', 'Other access methods (official docs)'),
+          null,
+          h('p', { className: 'dmp-note', style: { marginTop: 0 } }, tv(OFFICIAL_DOCS[id].note)),
+          h('div', { className: 'dmp-detail-actions' },
+            h('button', { type: 'button', className: 'dmp-btn', onClick: () => { try { openSafeUrl(OFFICIAL_DOCS[id].doc) } catch { /* ignore */ } } }, L('打开开发者文档', 'Open docs')),
+            OFFICIAL_DOCS[id].copy ? h(CopyBtn, { text: OFFICIAL_DOCS[id].copy, label: L('复制接口地址', 'Copy API base') }) : null)) : null,
+
+        webMode && WEB_LOGIN[id] ? h(BrowserLogin, {
+          ch,
+          mode: webMode,
+          defaultTarget: active === 'secondary' ? 'secondary' : 'primary',
+          onClose: () => setWebMode(''),
+          onSaved: () => { setReloadKey((k) => k + 1); onChanged?.() },
+        }) : null,
+        pendingConfirm ? h(ConfirmModal, {
+          title: pendingConfirm.title,
+          message: pendingConfirm.message,
+          confirmText: pendingConfirm.confirmText,
+          danger: true,
+          busy,
+          onConfirm: pendingConfirm.onConfirm,
+          onCancel: () => setPendingConfirm(null),
+        }) : null)
+    }
+
+    /* ───────── 详情页 · 诊断（含连接方式链 + 设为首选 + 网关接管） ───────── */
+    function normalizeFailures (payload) {
+      if (Array.isArray(payload)) return payload
+      if (payload && Array.isArray(payload.items)) return payload.items
+      return []
+    }
+
+    function DiagPane ({ id, kind }) {
+      return h('div', null,
+        h(DirectForwardCard, { id }),
+        h(DiagInner, { id, kind }))
+    }
+
+    /* Trae 官方 CLI（ACP v1）对话通道卡片 */
+    function TraeAcpCard ({ reloadVersion, onChanged }) {
+      const [src, setSrc] = useState(null)
+      const [exePath, setExePath] = useState('')
+      const [installedExe, setInstalledExe] = useState('')
+      const [catalog, setCatalog] = useState(null)
+      const [chosen, setChosen] = useState([])
+      const [busy, setBusy] = useState('')
+      const [msg, setMsg] = useState('')
+      const [err, setErr] = useState('')
+      const [notFound, setNotFound] = useState(false)
+      const [testRes, setTestRes] = useState(null)
+      const [pendingAction, setPendingAction] = useState(null)
+      const installCmd = 'irm https://trae.cn/trae-cli/install.ps1 | iex'
+
+      const load = useCallback(async () => {
+        try {
+          const doc = await api('GET', '/original-accounts/status')
+          const row = Array.isArray(doc?.sources) ? doc.sources.find((s) => s.id === 'trae') : null
+          if (row) {
+            setSrc(row)
+            if (row.exePath) setExePath((prev) => prev || row.exePath)
+            if (Array.isArray(row.selected)) {
+              setChosen((prev) => (prev.length ? prev : row.selected.map((m) => m.id)))
+            }
+          }
+        } catch { /* ignore */ }
+      }, [])
+
+      useEffect(() => {
+        void load()
+        api('POST', '/original-accounts/trae/acp-detect', {})
+          .then((r) => { if (r?.exePath) setInstalledExe(r.exePath) })
+          .catch(() => {})
+      }, [load, reloadVersion])
+
+      const detect = async () => {
+        setBusy('detect'); setErr(''); setMsg(''); setNotFound(false)
+        try {
+          const r = await api('POST', '/original-accounts/trae/acp-detect', {})
+          if (r?.exePath) {
+            setInstalledExe(r.exePath)
+            setExePath(r.exePath)
+            setMsg(L('已检测到官方 Trae CLI：' + r.exePath, 'Detected official Trae CLI: ' + r.exePath))
+          } else {
+            setInstalledExe('')
+            setNotFound(true)
+            setMsg(L('未检测到 traex.exe，可点「安装官方 CLI」或在 PowerShell 运行下方命令。', 'traex.exe not found; click Install CLI or run the command below.'))
+          }
+        } catch (e) { setErr(e.message) }
+        finally { setBusy('') }
+      }
+
+      const doInstall = async () => {
+        setPendingAction(null)
+        setBusy('install'); setErr(''); setMsg(''); setNotFound(false)
+        try {
+          const r = await api('POST', '/original-accounts/trae/acp-install', {})
+          if (r?.exePath) {
+            setInstalledExe(r.exePath)
+            setExePath(r.exePath)
+          }
+          setMsg(L(
+            `已安装官方 Trae CLI${r?.version ? ' v' + r.version : ''}（${r?.exePath || ''}）。提示：官方 CLI 要求会员权益才能发送对话，请登录会员账号后再点「保存并启用 ACP」。`,
+            `Installed official Trae CLI${r?.version ? ' v' + r.version : ''}. Note: membership is required to chat.`,
+          ))
+          await load()
+          onChanged?.()
+        } catch (e) { setErr(e.message) }
+        finally { setBusy('') }
+      }
+
+      const doUninstall = async () => {
+        setPendingAction(null)
+        setBusy('uninstall'); setErr(''); setMsg(''); setCatalog(null); setChosen([]); setTestRes(null)
+        try {
+          await api('POST', '/original-accounts/trae/acp-uninstall', {})
+          setExePath('')
+          setInstalledExe('')
+          setMsg(L('已卸载官方 Trae CLI 并清除 ACP 配置。', 'Uninstalled official Trae CLI and cleared ACP config.'))
+          await load()
+          onChanged?.()
+        } catch (e) { setErr(e.message) }
+        finally { setBusy('') }
+      }
+
+      const save = async () => {
+        setBusy('save'); setErr(''); setMsg('')
+        try {
+          const r = await api('POST', '/original-accounts/trae/acp-config', { exePath: exePath.trim(), enabled: true })
+          setMsg(L('已保存并启用 ACP 通道' + (r?.syncWarning ? '（同步提醒：' + r.syncWarning + '）' : '。'), 'Saved and enabled ACP route.'))
+          await load()
+          onChanged?.()
+        } catch (e) { setErr(e.message) }
+        finally { setBusy('') }
+      }
+
+      const clear = async () => {
+        setBusy('clear'); setErr(''); setMsg(''); setCatalog(null); setChosen([]); setTestRes(null)
+        try {
+          await api('POST', '/original-accounts/trae/acp-config', { clear: true })
+          setExePath('')
+          setMsg(L('已停用并清除 Trae ACP 配置。', 'Disabled and cleared Trae ACP config.'))
+          await load()
+          onChanged?.()
+        } catch (e) { setErr(e.message) }
+        finally { setBusy('') }
+      }
+
+      const pullModels = async () => {
+        setBusy('models'); setErr(''); setMsg('')
+        try {
+          const r = await api('POST', '/original-accounts/trae/models', {})
+          const list = Array.isArray(r?.models) ? r.models : []
+          setCatalog(list)
+          const prevIds = new Set((src?.selected || []).map((m) => m.id))
+          const next = list.filter((m) => prevIds.has(m.id)).map((m) => m.id)
+          setChosen(next.length ? next : list.map((m) => m.id))
+          setMsg(L('已拉取 ' + list.length + ' 个官方 CLI 模型。', 'Loaded ' + list.length + ' official CLI models.'))
+        } catch (e) { setErr(e.message) }
+        finally { setBusy('') }
+      }
+
+      const saveModels = async () => {
+        setBusy('select'); setErr(''); setMsg('')
+        try {
+          const r = await api('POST', '/original-accounts/trae/select', { models: chosen })
+          setMsg(L('已保存 ' + chosen.length + ' 个模型并尝试同步 DSH' + (r?.syncWarning ? '（同步提醒：' + r.syncWarning + '）' : '。'), 'Saved ' + chosen.length + ' models.'))
+          await load()
+          onChanged?.()
+        } catch (e) { setErr(e.message) }
+        finally { setBusy('') }
+      }
+
+      const runTest = async () => {
+        setBusy('test'); setErr(''); setMsg(''); setTestRes(null)
+        try {
+          const model = chosen[0] || src?.selected?.[0]?.id || ''
+          const r = await api('POST', '/original-accounts/trae/test', { confirm: true, model })
+          setTestRes({ ok: true, ms: r?.ms || 0, model: r?.model || model, reply: String(r?.answer || '').slice(0, 120) })
+        } catch (e) {
+          setTestRes({ ok: false, message: e.message })
+        } finally { setBusy('') }
+      }
+
+      const toggleModel = (mid) => {
+        setChosen((prev) => prev.includes(mid) ? prev.filter((x) => x !== mid) : [...prev, mid])
+      }
+
+      const configured = !!src?.configured
+      const hasCli = !!(installedExe || configured || src?.exePath || exePath.trim())
+      return h('section', { className: 'dmp-section' },
+        h('div', { className: 'dmp-section-title' },
+          h('strong', null, L('官方 CLI（ACP）对话通道', 'Official CLI (ACP) Chat Route')),
+          h(Tag, { text: configured ? L('已启用 ACP', 'ACP enabled') : L('未配置', 'Not configured'), tone: configured ? 'ok' : 'warn' }),
+          h(Tag, { text: L('官方 CLI 要求会员权益才能发送对话', 'Official CLI requires paid membership to chat'), tone: 'warn' })),
+        h('div', { className: 'dmp-section-body' },
+          h('p', { className: 'dmp-note', style: { marginTop: 0 } },
+            L(
+              'Trae CN 直连接口当前易触发上游 4011；安装官方 Trae CLI（traex.exe）后，可通过标准 ACP v1 协议在 DSH 内进行只读纯文本对话（不转发工具或图片，不影响现有签到与积分查询）。免费账号无法通过官方 CLI 发送对话，无需安装；会员账号可在终端执行 traex login --from-app（复用本机 Trae IDE 登录态）或 traex login --personal。',
+              'Trae CN direct API may hit upstream 4011. Using official Trae CLI (traex.exe) via standard ACP v1 enables read-only text chat inside DSH without forwarding tools or images, keeping check-ins and credits intact. Free accounts cannot send chat via the official CLI.',
+            )),
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', marginBottom: 8 } },
+            h('input', {
+              type: 'text',
+              className: 'dmp-input',
+              style: { flex: '1 1 320px', width: 'auto' },
+              value: exePath,
+              onChange: (e) => setExePath(e.target.value),
+              placeholder: 'C:\\Users\\...\\AppData\\Local\\Programs\\TraeCLI\\bin\\traex.exe',
+            }),
+            h('button', { type: 'button', className: 'dmp-btn', disabled: !!busy, onClick: () => void detect() },
+              busy === 'detect' ? L('检测中…', 'Detecting…') : L('自动检测 CLI', 'Auto-detect CLI')),
+            h('button', { type: 'button', className: 'dmp-btn', disabled: !!busy, onClick: () => setPendingAction('install') },
+              busy === 'install' ? L('安装中…', 'Installing…') : L('安装官方 CLI', 'Install CLI')),
+            hasCli ? h('button', { type: 'button', className: 'dmp-btn danger', disabled: !!busy, onClick: () => setPendingAction('uninstall') },
+              busy === 'uninstall' ? L('卸载中…', 'Uninstalling…') : L('卸载官方 CLI', 'Uninstall CLI')) : null,
+            h('button', { type: 'button', className: 'dmp-btn primary', disabled: !!busy || !exePath.trim(), onClick: () => void save() },
+              busy === 'save' ? L('保存中…', 'Saving…') : L('保存并启用 ACP', 'Save & enable ACP')),
+            (configured || src?.exePath) ? h('button', { type: 'button', className: 'dmp-btn danger', disabled: !!busy, onClick: () => void clear() },
+              busy === 'clear' ? L('清除中…', 'Clearing…') : L('停用并清除', 'Disable & clear')) : null),
+          notFound ? h('div', { className: 'dmp-inline', style: { gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
+            h('code', { style: { fontSize: 12 } }, installCmd),
+            h(CopyBtn, { text: installCmd, label: L('复制安装命令', 'Copy install command') })) : null,
+          configured ? h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', marginTop: 6 } },
+            h('button', { type: 'button', className: 'dmp-btn', disabled: !!busy, onClick: () => void pullModels() },
+              busy === 'models' ? L('拉取中…', 'Loading…') : L('拉取官方 CLI 模型', 'Fetch CLI models')),
+            h('button', { type: 'button', className: 'dmp-btn', disabled: !!busy, onClick: () => void runTest() },
+              busy === 'test' ? L('测试中…', 'Testing…') : L('发送测试消息（OK）', 'Send test (OK)')),
+            src?.selected?.length ? h('span', { className: 'dmp-row-meta' },
+              L('当前已选 ' + src.selected.length + ' 个 CLI 模型', src.selected.length + ' CLI models selected')) : null) : null,
+          Array.isArray(catalog) ? h('div', { style: { marginTop: 8 } },
+            catalog.length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 10, marginBottom: 8 } },
+              catalog.map((m) => h('label', { key: m.id, className: 'dmp-inline', style: { gap: 4, cursor: 'pointer', fontSize: 12 } },
+                h('input', { type: 'checkbox', checked: chosen.includes(m.id), onChange: () => toggleModel(m.id) }),
+                h('span', null, m.name || m.id))))
+              : h('p', { className: 'dmp-note' }, L('未返回可选模型；可直接使用默认助手 trae/account-agent。', 'No models listed; default trae/account-agent can still be used.')),
+            catalog.length ? h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: !!busy, onClick: () => void saveModels() },
+              busy === 'select' ? L('保存中…', 'Saving…') : L('保存模型并同步 DSH', 'Save models & sync DSH')) : null) : null,
+          err ? h('div', { className: 'dmp-alert err', style: { marginTop: 8 } }, err) : null,
+          msg ? h('div', { className: 'dmp-alert ok', style: { marginTop: 8 } }, msg) : null,
+          testRes ? h('div', { className: 'dmp-alert ' + (testRes.ok ? 'ok' : 'err'), style: { marginTop: 8 } },
+            testRes.ok
+              ? L(`测试通过 · ${testRes.ms}ms` + (testRes.reply ? ` · 回复：${testRes.reply}` : ''), `Passed · ${testRes.ms}ms`)
+              : L(`测试失败：${testRes.message}`, `Failed: ${testRes.message}`)) : null,
+          pendingAction === 'install' ? h(ConfirmModal, {
+            title: L('安装官方 Trae CLI', 'Install official Trae CLI'),
+            message: L('将从字节官方 CDN 下载并校验 Trae CLI（约 220 MB）到 %LOCALAPPDATA%\\Programs\\TraeCLI。注意：官方 CLI 要求会员权益才能发送对话，免费账号无需安装。是否继续？', 'Download and verify Trae CLI (~220 MB) from official CDN. Note: paid membership is required to chat; free accounts do not need it. Continue?'),
+            confirmText: L('确认安装', 'Install'),
+            busy: !!busy,
+            onConfirm: () => void doInstall(),
+            onCancel: () => setPendingAction(null),
+          }) : null,
+          pendingAction === 'uninstall' ? h(ConfirmModal, {
+            title: L('卸载官方 Trae CLI', 'Uninstall official Trae CLI'),
+            message: L('确定卸载 %LOCALAPPDATA%\\Programs\\TraeCLI 与 %LOCALAPPDATA%\\TraeCLI，并清除本插件的 Trae ACP 配置？（不影响 Trae IDE 桌面端及签到/积分）', 'Remove TraeCLI directories and clear plugin ACP config? (Does not affect Trae IDE desktop app or check-ins.)'),
+            confirmText: L('确认卸载', 'Uninstall'),
+            danger: true,
+            busy: !!busy,
+            onConfirm: () => void doUninstall(),
+            onCancel: () => setPendingAction(null),
+          }) : null))
+    }
+
+    /* 豆包工作（Doubao Work）官方 OpenAPI OAuth 对话面板（与网页 Cookie 签到互不干扰） */
+    function DoubaoWorkCard ({ onChanged }) {
+      const STORE_KEY = 'dmp-doubao-work-form'
+      const savedForm = (() => { try { return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {} } catch { return {} } })()
+      const [src, setSrc] = useState(null)
+      const [appId, setAppId] = useState(savedForm.appId || '')
+      const [appSecret, setAppSecret] = useState('')
+      const [redirectUri, setRedirectUri] = useState(savedForm.redirectUri || '')
+      const [catalog, setCatalog] = useState(true)
+      const [offline, setOffline] = useState(false)
+      const [authUrl, setAuthUrl] = useState('')
+      const [callbackUrl, setCallbackUrl] = useState('')
+      const [catalogModels, setCatalogModels] = useState(null)
+      const [chosen, setChosen] = useState([])
+      const [testModel, setTestModel] = useState('')
+      const [testRes, setTestRes] = useState(null)
+      const [pendingConfirm, setPendingConfirm] = useState('')
+      const [busy, setBusy] = useState('')
+      const [err, setErr] = useState('')
+      const [msg, setMsg] = useState('')
+
+      const load = useCallback(async () => {
+        try {
+          const st = await api('GET', '/original-accounts/status')
+          const row = (st?.sources || []).find((s) => s.id === 'doubao') || null
+          setSrc(row)
+          setChosen((row?.selected || []).map((m) => m.id))
+        } catch (e) { setErr(e.message || String(e)) }
+      }, [])
+      useEffect(() => { void load() }, [load])
+      useEffect(() => {
+        try { localStorage.setItem(STORE_KEY, JSON.stringify({ appId, redirectUri })) } catch { /* ignore */ }
+      }, [appId, redirectUri])
+
+      const run = async (name, fn) => {
+        setBusy(name); setErr(''); setMsg('')
+        try { await fn() } catch (e) { setErr(e.message || String(e)) } finally { setBusy('') }
+      }
+      const doAuthorize = () => run('authorize', async () => {
+        if (!appId.trim() || !appSecret.trim() || !redirectUri.trim()) throw new Error(L('请先填写 App ID、App Secret 和已登记的回调地址', 'Fill App ID, App Secret and redirect URI first'))
+        const r = await api('POST', '/original-accounts/doubao/authorize', { appId: appId.trim(), appSecret: appSecret.trim(), redirectUri: redirectUri.trim(), catalog, offline })
+        if (!r?.url) throw new Error(L('未返回授权链接', 'No authorize URL returned'))
+        setAuthUrl(r.url)
+        try { openSafeUrl(r.url) } catch { /* ignore */ }
+        setMsg(L('已生成授权链接并尝试打开授权页；若未自动打开，请点击下方链接。授权后请把浏览器地址栏完整网址粘贴回来。', 'Authorize URL generated. After authorizing, paste the full redirected URL below.'))
+      })
+      const doCallback = () => run('callback', async () => {
+        if (!callbackUrl.trim()) throw new Error(L('请粘贴浏览器跳转后的完整回调网址（含 code 和 state）', 'Paste the full callback URL'))
+        await api('POST', '/original-accounts/doubao/callback', { redirectUrl: callbackUrl.trim() })
+        setAppSecret(''); setCallbackUrl(''); setAuthUrl(''); setCatalogModels(null); setTestRes(null)
+        await load()
+        setMsg(L('豆包工作授权成功，现在可以刷新模型目录或测试默认助手了。', 'Doubao Work authorized successfully.'))
+        onChanged?.()
+      })
+      const doDisconnect = () => run('disconnect', async () => {
+        await api('POST', '/original-accounts/doubao/disconnect', {})
+        setCatalogModels(null); setTestRes(null); setPendingConfirm('')
+        await load()
+        setMsg(L('已断开豆包工作授权并清空所选模型（不影响上方网页 Cookie 签到）。', 'Doubao Work authorization disconnected.'))
+        onChanged?.()
+      })
+      const doModels = () => run('models', async () => {
+        const r = await api('POST', '/original-accounts/doubao/models', {})
+        const rows = Array.isArray(r?.models) ? r.models : []
+        setCatalogModels(rows)
+        if (!rows.length) setMsg(L('官方目录返回 0 个模型；默认助手 doubao/account-agent 仍可直接使用与测试。', 'Catalog is empty; default assistant doubao/account-agent is still available.'))
+      })
+      const doSelect = () => run('select', async () => {
+        await api('POST', '/original-accounts/doubao/select', { models: chosen })
+        await load()
+        setMsg(L('已保存所选模型（' + chosen.length + ' 个）。若开启了自动同步 DSH 已自动写入；否则点下方「同步到 DSH 模型选择器」。', 'Saved selected models.'))
+        onChanged?.()
+      })
+      const doSync = () => run('sync', async () => {
+        await api('POST', '/dsh/sync', {})
+        setMsg(L('已同步到 DSH 模型选择器（DSH 模型 ID 前缀为 doubao/account-agent 或 doubao/account/...）。', 'Synced to DSH model selector.'))
+      })
+      const doTest = () => run('test', async () => {
+        setTestRes(null)
+        try {
+          const r = await api('POST', '/original-accounts/doubao/test', { confirm: true, model: testModel })
+          setTestRes(r)
+        } catch (e) { setTestRes({ ok: false, message: e.message || String(e) }) }
+      })
+
+      const channelDisabled = src?.disabled === true
+      const expiresText = src?.expiresAt ? new Date(src.expiresAt).toLocaleString() : ''
+      const testChoices = [{ id: '', name: L('默认助手（doubao/account-agent）', 'Default assistant (doubao/account-agent)') },
+        ...((src?.selected || []).map((m) => ({ id: m.id, name: (m.name || m.id) + '（' + m.id + '）' })))]
+
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12, border: '1px solid var(--dmp-line)' }, 'data-doubao-work': '1' },
+        h('div', { className: 'dmp-row', style: { alignItems: 'center' } },
+          h('strong', null, L('豆包工作（官方 OpenAPI）', 'Doubao Work (Official OpenAPI)')),
+          src ? h(Tag, { text: src.configured ? L('已授权', 'Authorized') : L('未授权', 'Not authorized'), tone: src.configured ? 'ok' : '' }) : null,
+          src?.renewable ? h('span', { className: 'dmp-row-meta' }, L('可自动刷新令牌', 'Refreshable')) : null,
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: !!busy, onClick: () => void run('load', load) }, L('刷新状态', 'Refresh'))),
+        h('p', { className: 'dmp-note', style: { marginTop: 6 } },
+          L('走豆包开放平台官方 Agent OpenAPI，与上方网页 Cookie 签到完全独立（授权存于 ~/.dsh/dsh-model/account-oauth/doubao/）。每次对话会在你的豆包工作里创建可见会话。', 'Uses official Doubao Open Platform Agent OpenAPI, independent of web-cookie check-in above.')),
+        src?.fromEnv
+          ? h('p', { className: 'dmp-note' }, L('当前正在使用启动环境变量 DSH_DOUBAO_USER_ACCESS_TOKEN 中的用户令牌（如失效请在启动环境中更换）。', 'Using DSH_DOUBAO_USER_ACCESS_TOKEN from environment.'))
+          : null,
+        src?.configured
+          ? h('div', { className: 'dmp-inline', style: { marginTop: 8, flexWrap: 'wrap' } },
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: !!busy, onClick: () => void doModels() }, busy === 'models' ? L('拉取中…', 'Loading…') : L('刷新官方模型目录', 'Refresh official models')),
+            h('select', { value: testModel, onChange: (e) => setTestModel(e.target.value), style: { maxWidth: 280 } },
+              testChoices.map((m) => h('option', { key: m.id, value: m.id }, m.name))),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: !!busy, onClick: () => void doTest() }, busy === 'test' ? L('测试中（豆包可能需数十秒）…', 'Testing…') : L('测试所选助手', 'Test')),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: !!busy, onClick: () => void doSync() }, busy === 'sync' ? L('同步中…', 'Syncing…') : L('同步到 DSH 模型选择器', 'Sync to DSH')),
+            src.fromEnv ? null : h('button', { type: 'button', className: 'dmp-btn danger sm', disabled: !!busy, onClick: () => setPendingConfirm('disconnect') }, L('断开授权', 'Disconnect')))
+          : null,
+        src?.configured && expiresText ? h('div', { className: 'dmp-row-meta', style: { marginTop: 4 } }, L('令牌有效期至：', 'Token expires at: ') + expiresText) : null,
+        !src?.configured && !src?.fromEnv
+          ? h('div', { style: { marginTop: 8, display: 'grid', gap: 8 } },
+            h('div', { className: 'dmp-row', style: { gap: 8, flexWrap: 'wrap' } },
+              h('input', { placeholder: 'App ID（client_id）', value: appId, onChange: (e) => setAppId(e.target.value), style: { minWidth: 200, flex: 1 } }),
+              h('input', { type: 'password', placeholder: 'App Secret（仅内存使用，不保存）', value: appSecret, onChange: (e) => setAppSecret(e.target.value), style: { minWidth: 220, flex: 1 }, autoComplete: 'off' })),
+            h('input', { placeholder: L('已登记的回调地址（HTTPS 或本机 http://127.0.0.1，不含查询参数）', 'Registered redirect URI (no query / hash)'), value: redirectUri, onChange: (e) => setRedirectUri(e.target.value) }),
+            h('div', { className: 'dmp-inline', style: { flexWrap: 'wrap', fontSize: 12 } },
+              h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
+                h('input', { type: 'checkbox', checked: catalog, onChange: (e) => setCatalog(e.target.checked) }), L('包含模型目录读取权限 doubao:model:read', 'Request model catalog scope')),
+              h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
+                h('input', { type: 'checkbox', checked: offline, onChange: (e) => setOffline(e.target.checked) }), L('申请自动刷新权限 offline_access（需应用已开通）', 'Request offline_access')),
+              h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: !!busy, onClick: () => void doAuthorize() }, busy === 'authorize' ? L('生成中…', 'Generating…') : L('生成并打开官方授权页', 'Generate & open authorization'))),
+            authUrl
+              ? h('div', { className: 'dmp-inline', style: { gap: 6, fontSize: 12 } },
+                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { try { openSafeUrl(authUrl) } catch { /* ignore */ } } }, L('打开授权链接', 'Open auth link')),
+                h(CopyBtn, { text: authUrl, label: L('复制授权链接', 'Copy auth link') }))
+              : null,
+            authUrl || src
+              ? h('div', { className: 'dmp-inline', style: { gap: 6 } },
+                h('input', { placeholder: L('粘贴授权后跳转的完整网址（需含 code 与 state，10 分钟内有效）', 'Paste full redirected URL with code & state'), value: callbackUrl, onChange: (e) => setCallbackUrl(e.target.value), style: { flex: 1, minWidth: 240 } }),
+                h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: !!busy || !callbackUrl.trim(), onClick: () => void doCallback() }, busy === 'callback' ? L('换取令牌中…', 'Exchanging…') : L('完成授权', 'Complete auth')))
+              : null,
+            h('p', { className: 'dmp-note', style: { margin: 0 } },
+              L('应用需在豆包开放平台开通并已发布：doubao:session:create、doubao:session.event:read、doubao:session.event:write（拉模型目录另需 doubao:model:read）。回调地址须与应用后台登记完全一致，无预设查询参数、无 # 片段；遇到 403 请检查应用版本或 IP 白名单。', 'Requires published app scopes and matching redirect URI.')))
+          : null,
+        Array.isArray(catalogModels)
+          ? h('div', { style: { marginTop: 8 } },
+            catalogModels.length
+              ? h('div', null,
+                h('div', { className: 'dmp-inline', style: { flexWrap: 'wrap', gap: 10, marginBottom: 6 } },
+                  catalogModels.map((m) => h('label', { key: m.id, className: 'dmp-inline', style: { gap: 4, cursor: 'pointer', fontSize: 12 } },
+                    h('input', { type: 'checkbox', checked: chosen.includes(m.id), onChange: () => setChosen((old) => old.includes(m.id) ? old.filter((x) => x !== m.id) : [...old, m.id]) }),
+                    h('span', null, (m.name || m.id) + (m.name && m.name !== m.id ? '（' + m.id + '）' : ''))))),
+                h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: !!busy, onClick: () => void doSelect() }, busy === 'select' ? L('保存中…', 'Saving…') : L('保存所选模型', 'Save selected')))
+              : null)
+          : null,
+        src?.selected?.length
+          ? h('div', { className: 'dmp-row-meta', style: { marginTop: 6 } },
+            L('DSH 中可用模型 ID：doubao/account-agent（默认助手）' + src.selected.map((m) => '、doubao/account/' + m.id).join(''), 'Models in DSH: doubao/account-agent + selected'))
+          : null,
+        channelDisabled
+          ? h('div', { className: 'dmp-alert err', style: { marginTop: 8 } }, L('「豆包」渠道当前已停用（右上角开关关闭时后端同样禁用豆包工作），请先开启右上角开关再拉模型或测试。', 'Doubao channel is disabled; turn on the top-right switch first.'))
+          : null,
+        src?.last && !src.last.ok && src.last.message ? h('div', { className: 'dmp-row-meta', style: { marginTop: 6 } }, L('上次请求失败：', 'Last request failed: ') + src.last.message) : null,
+        err ? h('div', { className: 'dmp-alert err', style: { marginTop: 8 } }, err) : null,
+        msg ? h('div', { className: 'dmp-alert ok', style: { marginTop: 8 } }, msg) : null,
+        testRes ? h('div', { className: 'dmp-alert ' + (testRes.ok ? 'ok' : 'err'), style: { marginTop: 8, whiteSpace: 'pre-wrap' } },
+          testRes.ok
+            ? L('测试通过 · ' + (testRes.ms || 0) + 'ms\n回复：' + String(testRes.answer || testRes.reply || '').slice(0, 600), 'Passed · ' + (testRes.ms || 0) + 'ms\n' + String(testRes.answer || '').slice(0, 600))
+            : L('测试失败：' + (testRes.message || ''), 'Failed: ' + (testRes.message || ''))) : null,
+        pendingConfirm === 'disconnect' ? h(ConfirmModal, {
+          title: L('断开豆包工作授权', 'Disconnect Doubao Work'),
+          message: L('确定删除本插件保存的豆包工作 OAuth 令牌与所选模型？（不影响上方网页 Cookie 登录态与签到）', 'Remove saved Doubao Work OAuth token and selected models? (Web-cookie check-in is not affected.)'),
+          confirmText: L('确认断开', 'Disconnect'),
+          danger: true,
+          busy: busy === 'disconnect',
+          onConfirm: () => void doDisconnect(),
+          onCancel: () => setPendingConfirm(''),
+        }) : null)
+    }
+
+    /* 直连转发：是否已接管 + 一键真发一次请求自测 */
+    function DirectForwardCard ({ id }) {
+      const [info, setInfo] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [res, setRes] = useState(null)
+      const [cdp, setCdp] = useState(null)
+      const [cdpBusy, setCdpBusy] = useState(false)
+      const [cdpBusyLabel, setCdpBusyLabel] = useState('')
+      const [cdpMsg, setCdpMsg] = useState('')
+      const [cdpSel, setCdpSel] = useState([])
+      const [cdpPick, setCdpPick] = useState('')
+      const relevant = ['qwenwork', 'trae', 'qoder'].includes(id)
+      useEffect(() => {
+        if (!relevant) return
+        let alive = true
+        api('GET', '/providers/status')
+          .then((doc) => { if (alive) setInfo((doc?.items || []).find((x) => x.id === id) || null) })
+          .catch(() => {})
+        return () => { alive = false }
+      }, [id, relevant])
+      if (!relevant) return null
+      const test = async () => {
+        setBusy(true); setRes(null)
+        try { setRes(await api('POST', '/providers/selftest', { id })) } catch (e) { setRes({ ok: false, message: e.message }) } finally { setBusy(false) }
+      }
+      useEffect(() => {
+        if (id !== 'trae') return
+        let alive = true
+        api('GET', '/providers/trae-cdp/status')
+          .then((doc) => {
+            if (!alive || !doc) return
+            setCdp(doc)
+            setCdpSel((doc.models || []).filter((m) => m.selectedForDsh).map((m) => m.name))
+          })
+          .catch(() => {})
+        return () => { alive = false }
+      }, [id])
+      const applyCdpPayload = (doc) => {
+        if (!doc) return
+        setCdp(doc)
+        if (Array.isArray(doc.models)) setCdpSel(doc.models.filter((m) => m.selectedForDsh).map((m) => m.name))
+      }
+      const refreshCdpState = async () => {
+        const st = await api('GET', '/providers/trae-cdp/status').catch(() => null)
+        if (st) applyCdpPayload(st)
+        const doc = await api('GET', '/providers/status').catch(() => null)
+        if (doc) setInfo((doc?.items || []).find((x) => x.id === id) || null)
+        return st
+      }
+      const openCdp = async () => {
+        setCdpBusy(true); setCdpBusyLabel('正在拉起 Trae…'); setCdpMsg('')
+        try {
+          const r = await api('POST', '/providers/trae-cdp/open', {})
+          setCdpMsg(r?.message || (r?.ok ? '已开启。' : '开启失败。'))
+          if (r?.ok) {
+            const mr = await api('POST', '/providers/trae-cdp/models/refresh', {}).catch(() => null)
+            if (mr) applyCdpPayload(mr)
+          }
+          await refreshCdpState()
+        } catch (e) { setCdpMsg(e.message) } finally { setCdpBusy(false); setCdpBusyLabel('') }
+      }
+      const refreshCdpModels = async () => {
+        setCdpBusy(true); setCdpBusyLabel('读取中…'); setCdpMsg('')
+        try {
+          const r = await api('POST', '/providers/trae-cdp/models/refresh', {})
+          applyCdpPayload(r)
+          setCdpMsg(r?.message || '')
+        } catch (e) { setCdpMsg(e.message) } finally { setCdpBusy(false); setCdpBusyLabel('') }
+      }
+      const switchCdpModel = async () => {
+        if (!cdpPick) return
+        setCdpBusy(true); setCdpBusyLabel('切换中…'); setCdpMsg('')
+        try {
+          const r = await api('POST', '/providers/trae-cdp/model', { model: cdpPick })
+          setCdpMsg(r?.message || (r?.ok ? '已切换当前模型' : '切换失败'))
+          await refreshCdpState()
+        } catch (e) { setCdpMsg(e.message) } finally { setCdpBusy(false); setCdpBusyLabel('') }
+      }
+      const saveCdpConfig = async (patch, label) => {
+        setCdpBusy(true); setCdpBusyLabel(label || '保存中…'); setCdpMsg('')
+        try {
+          const body = { models: cdpSel, ...(patch || {}) }
+          const r = await api('POST', '/providers/trae-cdp/config', body)
+          setCdpMsg(r?.message || '已保存')
+          await refreshCdpState()
+        } catch (e) { setCdpMsg(e.message) } finally { setCdpBusy(false); setCdpBusyLabel('') }
+      }
+      const toggleCdpModel = (name, checked) => {
+        setCdpSel((prev) => {
+          const s = new Set(prev)
+          if (checked) s.add(name)
+          else s.delete(name)
+          return [...s]
+        })
+      }
+      return h('div', { className: 'dmp-section' },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('直连转发', 'Direct forwarding')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn', disabled: busy || !info?.direct, onClick: test },
+            busy ? L('测试中…', 'Testing…') : L('真发一次试试', 'Send a test request'))),
+        h('div', { className: 'dmp-section-body' },
+          h('p', { className: 'dmp-note' },
+            info == null
+              ? L('正在读取…', 'Loading…')
+              : (info.direct
+                ? L('已接管，模型前缀 ' + info.modelPrefix + '，共 ' + info.models + ' 个模型。' + (info.hint || ''), 'Served via prefix ' + info.modelPrefix + ' (' + info.models + ' models).')
+                : L('未接管：' + (info.hint || '需要先登录或填凭据'), 'Not served: ' + (info.hint || 'log in or add credentials first')))),
+          res
+            ? h('p', { className: res.ok ? 'dmp-note' : 'dmp-alert warn' },
+              (res.ok ? L('成功', 'OK') : L('失败', 'Failed')) + (res.status ? ' HTTP ' + res.status : '') + (res.ms ? ' · ' + res.ms + 'ms' : '') + '：' + String(res.message || res.reply || ''))
+            : null,
+          id === 'trae' ? h('div', { style: { marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--dmp-line)' } },
+            h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+              h('span', { className: 'dmp-note' },
+                cdp == null ? '正在读取 CDP 状态…' : (cdp.running ? ('CDP 端口 ' + cdp.port + ' 已就绪' + (cdp.served ? '，通道已注册' : '') + '，当前模型：' + (cdp.current || '未知')) : 'CDP 未开启（点击按钮拉起，或下方请求会自动拉起）')),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: cdpBusy, onClick: openCdp },
+                cdpBusy && cdpBusyLabel.includes('拉起') ? cdpBusyLabel : '一键拉起 Trae 并开启 CDP')),
+            h('label', { className: 'dmp-note', style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 10, cursor: 'pointer' } },
+              h('input', {
+                type: 'checkbox',
+                checked: !!(cdp && cdp.exposeTraeDirect),
+                disabled: cdpBusy || !cdp,
+                onChange: (e) => saveCdpConfig({ exposeTraeDirect: e.target.checked }, '更新直连开关…'),
+              }),
+              h('span', null, L('同时露出 trae/* 直连模型（默认收起，仅用 trae-cdp/*）', 'Also expose direct trae/* models'))),
+            h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 10 } },
+              h('span', { className: 'dmp-note' }, 'Trae 当前模型：'),
+              h('select', {
+                className: 'dmp-input dmp-select',
+                style: { maxWidth: 240 },
+                value: cdpPick,
+                disabled: cdpBusy,
+                onChange: (e) => setCdpPick(e.target.value),
+              },
+                h('option', { value: '' }, '选择要切换到的模型…'),
+                (cdp?.models || []).filter((m) => m.name !== 'trae-solo').map((m) => h('option', { key: m.name, value: m.name, disabled: !m.selectable && cdpPick !== m.name }, m.name + (m.rate ? '（' + m.rate + '）' : '') + (!m.selectable ? ' · 不可选' : '')))),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: cdpBusy || !cdpPick, onClick: switchCdpModel },
+                cdpBusy && cdpBusyLabel.includes('切换') ? cdpBusyLabel : '切换当前模型'),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: cdpBusy, onClick: refreshCdpModels },
+                cdpBusy && cdpBusyLabel.includes('读取') ? cdpBusyLabel : '读取模型列表')),
+            h('div', { style: { marginTop: 10 } },
+              h('div', { className: 'dmp-note', style: { marginBottom: 4 } },
+                '同步到 DSH 模型选择器的 CDP 模型（已选 ' + cdpSel.length + ' 个）：'),
+              h('div', { style: { maxHeight: 180, overflowY: 'auto', border: '1px solid var(--dmp-line)', borderRadius: 6, padding: '4px 10px' } },
+                (cdp?.models || []).map((m) => h('label', {
+                  key: m.name,
+                  style: { display: 'flex', alignItems: 'center', gap: 6, padding: '3px 0', fontSize: 13, cursor: 'pointer', opacity: m.selectable || m.selectedForDsh ? 1 : 0.55 },
+                },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: cdpSel.includes(m.name),
+                    disabled: cdpBusy || (!m.selectable && !m.selectedForDsh),
+                    onChange: (e) => toggleCdpModel(m.name, e.target.checked),
+                  }),
+                  h('span', null, m.name === 'trae-solo' ? 'trae-solo（跟随界面当前模型）' : m.name),
+                  m.rate ? h('span', { className: 'dmp-note' }, m.rate) : null,
+                  m.badge ? h('span', { className: 'dmp-note' }, m.badge) : null,
+                  !m.selectable ? h('span', { className: 'dmp-note' }, '（当前账号不可选）') : null))),
+              h('div', { className: 'dmp-inline', style: { gap: 8, marginTop: 8, flexWrap: 'wrap' } },
+                h('button', { type: 'button', className: 'dmp-btn sm', disabled: cdpBusy, onClick: () => saveCdpConfig(null, '同步到 DSH…') },
+                  cdpBusy && cdpBusyLabel.includes('同步到') ? cdpBusyLabel : '保存勾选并同步到 DSH'))),
+            h('p', { className: 'dmp-note', style: { marginTop: 6 } },
+              '用法：DSH 里选 trae-cdp/<模型名> 会在发消息前自动把 Trae 切到该模型；选 trae-cdp/trae-solo 则跟随界面当前模型。每次提问会在 Trae 留下真实会话记录。' + (cdpMsg ? ' ' + cdpMsg : ''))) : null))
+    }
+
+    function DiagInner ({ id, kind }) {
+      const [c, setC] = useState(null)
+      const [f, setF] = useState(null)
+      const [probeMsg, setProbeMsg] = useState('')
+      const [probeTone, setProbeTone] = useState('ok')
+      const [busy, setBusy] = useState(false)
+      const [loadError, setLoadError] = useState('')
+      const [refresh, setRefresh] = useState(0)
+
+      useEffect(() => {
+        let active = true
+        setLoadError('')
+        Promise.allSettled([
+          api('GET', '/sources/' + encodeURIComponent(id) + '/connectivity'),
+          api('GET', '/failures?limit=30'),
+        ]).then(([conn, failures]) => {
+          if (!active) return
+          if (conn.status === 'fulfilled') setC(conn.value)
+          if (failures.status === 'fulfilled') setF(failures.value)
+          if (conn.status === 'rejected' || failures.status === 'rejected') {
+            setLoadError(L('部分诊断数据读取失败。', 'Some diagnostics could not be loaded.'))
+          }
+        })
+        return () => { active = false }
+      }, [id, refresh])
+
+      const probe = async () => {
+        setBusy(true); setProbeMsg('')
+        try {
+          const r = await api('POST', '/sources/' + encodeURIComponent(id) + '/connectivity/probe', {})
+          setC((old) => ({ ...(old || {}), last: r, recommended: r?.recommended || old?.recommended }))
+          setProbeTone(Array.isArray(r?.methods) && r.methods.some((m) => m.ok === true) ? 'ok' : 'warn')
+          setProbeMsg(r?.advice || L('检测完成。', 'Probe finished.'))
+        } catch (e) { setProbeTone('err'); setProbeMsg(e.message) }
+        finally { setBusy(false) }
+      }
+      const setPrefer = async (method) => {
+        setBusy(true); setProbeMsg('')
+        try {
+          await api('POST', '/sources/' + encodeURIComponent(id) + '/connectivity/prefer', { method })
+          setC((old) => ({ ...(old || {}), prefer: method }))
+          setProbeTone('ok')
+          setProbeMsg(L('已记录首选连接方式。', 'Preferred method saved.'))
+        } catch (e) { setProbeTone('err'); setProbeMsg(e.message) }
+        finally { setBusy(false) }
+      }
+      const takeover = async () => {
+        setBusy(true); setProbeMsg('')
+        try {
+          const r = await api('POST', '/sources/' + encodeURIComponent(id) + '/gateway/takeover', {})
+          setProbeTone('ok')
+          setProbeMsg(r?.note || L('已切换为网关路由。', 'Gateway route enabled.'))
+          setRefresh((x) => x + 1)
+        } catch (e) { setProbeTone('err'); setProbeMsg(e.message) }
+        finally { setBusy(false) }
+      }
+      const release = async () => {
+        setBusy(true); setProbeMsg('')
+        try {
+          await api('POST', '/sources/' + encodeURIComponent(id) + '/gateway/release', {})
+          setProbeTone('ok')
+          setProbeMsg(L('已取消网关接管记录。', 'Gateway takeover released.'))
+          setRefresh((x) => x + 1)
+        } catch (e) { setProbeTone('err'); setProbeMsg(e.message) }
+        finally { setBusy(false) }
+      }
+
+      const mine = normalizeFailures(f).filter((x) => x.provider === id || x.source === id || x.k === id)
+      const methods = c?.last?.methods || c?.plan || []
+      const displayMsg = probeMsg || c?.last?.advice || ''
+      const displayTone = probeMsg
+        ? probeTone
+        : (Array.isArray(c?.last?.methods) && c.last.methods.some((m) => m.ok === true) ? 'ok' : 'warn')
+      return h('div', null,
+        h('div', { className: 'dmp-inline', style: { marginBottom: 8 } },
+          h('strong', null, L('连接方式链', 'Connection methods')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { className: 'dmp-btn primary', disabled: busy || !c, onClick: () => void probe() }, busy ? L('检测中…', 'Testing…') : L('测试全部方式', 'Test all')),
+          h('button', { className: 'dmp-btn', disabled: busy, onClick: () => setRefresh((x) => x + 1) }, L('重新读取', 'Reload'))),
+        loadError ? h('div', { className: 'dmp-alert err', role: 'alert' }, loadError) : null,
+        displayMsg ? h('div', { className: 'dmp-alert ' + displayTone }, displayMsg) : null,
+        !c && !loadError ? h('p', { className: 'dmp-note' }, L('正在读取连接方式…', 'Loading connection methods…')) : null,
+        c?.last?.testedAt ? h('p', { className: 'dmp-note' }, L('上次检测：', 'Last test: ') + fmtTime(c.last.testedAt)) : null,
+        h('div', { className: 'dmp-cards' }, methods.map((m) => h('div', { key: m.id, className: 'dmp-stat' },
+          h('div', { className: 'dmp-inline' },
+            h('b', { style: { fontSize: 13 } }, m.label || m.id),
+            h('span', { className: 'dmp-grow' }),
+            c?.prefer === m.id ? h(Tag, { text: L('首选', 'Preferred'), tone: 'accent' }) : null),
+          h(Tag, { text: m.ok === true ? L('已连通', 'OK') : m.ok === false ? L('未通过', 'Failed') : m.standby ? L('未启动（可选）', 'Standby') : L('未测', 'Untested'), tone: m.ok === true ? 'ok' : m.ok === false ? 'bad' : m.standby ? '' : 'warn' }),
+          h('span', null, m.detail || m.note || m.desc || ''),
+          m.ms != null ? h('span', { className: 'dmp-num' }, m.ms + ' ms') : null,
+          c?.prefer !== m.id ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, style: { marginTop: 4, alignSelf: 'flex-start' }, onClick: () => void setPrefer(m.id) }, L('设为首选', 'Set preferred')) : null))),
+        kind !== 'channel' ? h('div', { className: 'dmp-gw-bar' },
+          h('span', { className: 'dmp-sub' }, c?.route
+            ? L('当前已记录本机网关接管（前缀 ' + (c.route.aliasPrefix || id + '/') + '）', 'Gateway takeover active (' + (c.route.aliasPrefix || id + '/') + ')')
+            : L('直连不通时，可校验并让本机网关接管该来源', 'Use local gateway takeover as fallback')),
+          h('span', { className: 'dmp-grow' }),
+          c?.route
+            ? h('button', { type: 'button', className: 'dmp-btn danger sm', disabled: busy, onClick: () => void release() }, L('取消网关接管', 'Release gateway'))
+            : h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void takeover() }, L('用网关接管', 'Takeover via gateway'))) : null,
+        h('div', { className: 'dmp-sub', style: { marginTop: 12, marginBottom: 4 } }, L('最近失败请求', 'Recent failures')),
+        mine.length ? h('table', { className: 'dmp-table' },
+          h('tbody', null, mine.slice(0, 10).map((x, i) => h('tr', { key: i },
+            h('td', null, fmtTime(x.t || x.at)),
+            h('td', null, x.model || x.m || ''),
+            h('td', null, String(x.message || x.error || x.e || '').slice(0, 90))))))
+          : h('div', { className: 'dmp-note' }, f ? L('没有该供应商的失败记录。', 'No failures for this provider.') : L('失败记录尚未读取。', 'Failure history not loaded.')))
+    }
+
+    /* ───────── 供应商详情容器 ───────── */
+    function Detail ({ id, onBack, onOpen }) {
+      const [tab, setTab] = useState('login')
+      const [info, setInfo] = useState(null)
+      const [models, setModels] = useState([])
+      const [selected, setSelected] = useState([])
+      const [contextOverrides, setContextOverrides] = useState({})
+      const [msg, setMsg] = useState('')
+      const [ver, setVer] = useState(0)
+      const [toggling, setToggling] = useState(false)
+      const kind = CHANNEL_MAP[id] ? 'channel' : 'source'
+
+      useEffect(() => {
+        let gone = false
+        ;(async () => {
+          let channelFacts = null
+          try {
+            if (kind === 'channel') {
+              const st = await api('POST', '/channel/load', { id })
+              const ms = modelsFromChannel(st)
+              channelFacts = channelAccountFacts(st, ms)
+              if (!gone) { setModels(ms); setInfo((old) => ({ ...(old || {}), ...channelFacts, region: old?.region || 'cn' })) }
+            } else if (kind === 'source') {
+              const r = await api('GET', '/sources/' + encodeURIComponent(id) + '/models')
+              if (!gone) {
+                setModels(modelsFromSource(r))
+                setSelected((r?.models || []).filter((m) => m?.selected === true).map((m) => m.id))
+                if (r?.contextOverrides && typeof r.contextOverrides === 'object') setContextOverrides(r.contextOverrides)
+              }
+            }
+          } catch (e) { if (!gone) setMsg(e.message) }
+          try {
+            const ov = await api('GET', '/overview')
+            const row = ov && Array.isArray(ov.rows) ? ov.rows.find((x) => x.id === id) : null
+            if (!gone) {
+              setInfo(channelFacts ? { region: 'cn', ...(row || {}), ...channelFacts } : (row || null))
+              if (kind === 'channel') setSelected((row && row.selectedIds) || [])
+              if (ov?.dshModelContext && typeof ov.dshModelContext === 'object') setContextOverrides((prev) => ({ ...ov.dshModelContext, ...(prev || {}) }))
+            }
+          } catch { /* ignore */ }
+        })()
+        return () => { gone = true }
+      }, [id, kind, ver])
+
+      const toggle = async () => {
+        setToggling(true); setMsg('')
+        try {
+          const want = info?.enabled === false
+          const res = await toggleSourceWithNotice(id, want)
+          if (res.cancelled) return
+          if (res.message) setMsg(res.message)
+          setVer((v) => v + 1)
+        } catch (e) { setMsg(e.message) }
+        finally { setToggling(false) }
+      }
+      const saveSel = async (ids, ctxOverrides, metaList) => {
+        try {
+          const payload = {
+            models: ids,
+            ...(ctxOverrides && typeof ctxOverrides === 'object' ? { contextOverrides: ctxOverrides } : {}),
+            ...(Array.isArray(metaList) && metaList.length ? { modelMeta: metaList } : {}),
+          }
+          await api('POST', '/sources/' + encodeURIComponent(id) + '/models', payload)
+          setSelected(ids)
+          if (ctxOverrides && typeof ctxOverrides === 'object') {
+            setContextOverrides((prev) => {
+              const next = { ...(prev || {}) }
+              for (const [k, v] of Object.entries(ctxOverrides)) {
+                if (v == null || v === 0 || v === '') delete next[k]
+                else next[k] = Number(v)
+              }
+              return next
+            })
+          }
+          setMsg(L('已保存模型选择与上下文设置（' + ids.length + ' 个）', 'Saved selection (' + ids.length + ')'))
+        } catch (e) { setMsg(e.message) }
+      }
+      const tabs = [
+        ['login', L('账号 / 登录', 'Account')],
+        ['models', L('模型', 'Models')],
+        ['usage', L('用量', 'Usage')],
+        ['diag', L('诊断', 'Diagnostics')],
+      ]
+      return h('div', null,
+        h('div', { className: 'dmp-inline', style: { marginBottom: 10 } },
+          h('button', { className: 'dmp-btn', onClick: onBack }, '← ' + L('返回', 'Back')),
+          h(Avatar, { name: (info && info.label) || id, id }),
+          h('b', { style: { fontSize: 15 } }, (info && info.label) || (CHANNEL_MAP[id] && CHANNEL_MAP[id].label) || id),
+          TESTING_PROVIDERS.has(id) ? h('span', { style: { fontSize: 12, color: 'var(--dmp-warn)' } }, L('（测试中）', ' (Beta)')) : null,
+          info ? h(Tag, { text: info.region === 'cn' ? L('国内', 'China') : L('国外', 'Global') }) : null,
+          h('span', { className: 'dmp-grow' }),
+          h('span', { className: 'dmp-row-meta' }, info?.enabled === false ? L('已停用', 'Disabled') : L('已启用', 'Enabled')),
+          h(Switch, { on: info?.enabled !== false, disabled: toggling, onClick: () => void toggle() }),
+          h('button', { className: 'dmp-btn', onClick: () => setVer((v) => v + 1) }, L('刷新', 'Refresh'))),
+        h('div', { className: 'dmp-tabs' }, tabs.map(([k, lb]) => h('button', { key: k, className: 'dmp-tab' + (tab === k ? ' on' : ''), onClick: () => setTab(k) }, lb))),
+        msg ? h('div', { className: 'dmp-alert ok' }, msg) : null,
+        id === 'doubao' && (tab === 'login' || tab === 'models') ? h(DoubaoWorkCard, { onChanged: () => setVer((v) => v + 1) }) : null,
+        h('div', { className: 'dmp-detail' },
+          tab === 'login' ? h(LoginPane, { key: id, id, kind, info, reloadVersion: ver, onChanged: () => setVer((v) => v + 1) }) : null,
+          tab === 'models' ? h(ModelTable, { sourceId: id, models, selected, contextOverrides, onSelect: saveSel, searchable: true, onOpenProvider: onOpen }) : null,
+          tab === 'usage' ? h(UsagePane, { provider: id, credits: info?.credits }) : null,
+          tab === 'diag' ? h(DiagPane, { id, kind }) : null))
+    }
+
+    /* ───────── 第三方添加 ───────── */
+    function ThirdPartyTab ({ onOpen, reloadKey }) {
+      const [rows, setRows] = useState(null)
+      const [form, setForm] = useState({ name: '', baseUrl: '', key: '', free: false, cycle: 'forever' })
+      const [msg, setMsg] = useState('')
+      const [err, setErr] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [pendingRemove, setPendingRemove] = useState(null)
+      const load = useCallback(async () => {
+        try {
+          const ov = await api('GET', '/overview')
+          setRows((ov.rows || []).filter((r) => r.kind === 'custom' || String(r.id).startsWith('custom-')))
+        } catch (e) { setErr(e.message) }
+      }, [])
+      useEffect(() => { void load() }, [load, reloadKey])
+      const submit = async () => {
+        setBusy(true); setMsg(''); setErr('')
+        try {
+          const r = await api('POST', '/custom-sources', form)
+          setMsg(L('已添加，读取到 ' + (r?.models || 0) + ' 个模型。', 'Added with ' + (r?.models || 0) + ' models.'))
+          setForm({ name: '', baseUrl: '', key: '', free: false, cycle: 'forever' })
+          await load()
+        } catch (e) { setErr(e.message) } finally { setBusy(false) }
+      }
+      const remove = (r) => setPendingRemove(r)
+      const confirmRemove = async () => {
+        const r = pendingRemove
+        if (!r) return
+        setBusy(true)
+        try { await api('POST', '/sources/' + encodeURIComponent(r.id) + '/logout', {}); setPendingRemove(null); await load() }
+        catch (e) { setErr(e.message) } finally { setBusy(false) }
+      }
+      return h('div', null,
+        h('div', { className: 'dmp-detail', style: { marginBottom: 12 } },
+          h('div', { className: 'dmp-sub', style: { marginBottom: 8 } }, L('接入任意 OpenAI 兼容 HTTPS 接口', 'Add any OpenAI-compatible HTTPS endpoint')),
+          h('div', { className: 'dmp-field' }, h('label', null, L('名称', 'Name')), h('input', { className: 'dmp-input', value: form.name, onChange: (e) => setForm((f) => ({ ...f, name: e.target.value })) })),
+          h('div', { className: 'dmp-field' }, h('label', null, L('接口地址', 'Base URL')), h('input', { className: 'dmp-input', value: form.baseUrl, placeholder: 'https://api.example.com/v1', onChange: (e) => setForm((f) => ({ ...f, baseUrl: e.target.value })) })),
+          h('div', { className: 'dmp-field' }, h('label', null, 'API Key'), h(SecretInput, { value: form.key, onChange: (e) => setForm((f) => ({ ...f, key: e.target.value })) })),
+          h('div', { className: 'dmp-field' }, h('label', null, L('循环', 'Cycle')), h('select', { className: 'dmp-select', value: form.cycle, onChange: (e) => setForm((f) => ({ ...f, cycle: e.target.value })) },
+            h('option', { value: 'forever' }, L('永久', 'Forever')),
+            h('option', { value: 'daily' }, L('每天', 'Daily')),
+            h('option', { value: 'monthly' }, L('每月', 'Monthly')),
+            h('option', { value: 'once' }, L('一次性', 'Once')))),
+          h('div', { className: 'dmp-field' }, h('label', null, ''), h('label', { className: 'dmp-inline', style: { width: 'auto' } },
+            h('input', { type: 'checkbox', checked: form.free, onChange: (e) => setForm((f) => ({ ...f, free: e.target.checked })) }),
+            L('标记为免费额度', 'Mark as free'))),
+          h('div', { className: 'dmp-field' }, h('label', null, ''), h('button', { className: 'dmp-btn primary', disabled: busy, onClick: () => void submit() }, busy ? L('验证中…', 'Verifying…') : L('添加并验证', 'Add & verify')))),
+        err ? h('div', { className: 'dmp-alert err' }, err) : null,
+        msg ? h('div', { className: 'dmp-alert ok' }, msg) : null,
+        h('div', { className: 'dmp-sub', style: { marginBottom: 6 } }, L('已添加的第三方来源', 'Added sources')),
+        !rows ? h('div', { className: 'dmp-empty' }, L('读取中…', 'Loading…'))
+          : rows.length ? rows.map((r) => h('div', { key: r.id, className: 'dmp-row' },
+            h(Avatar, { name: r.label, id: r.id }),
+            h('div', { className: 'dmp-main', onClick: () => onOpen(r.id) },
+              h('div', { className: 'dmp-name' }, r.label),
+              h('div', { className: 'dmp-meta' }, h('span', null, r.pricing?.text || ''), h('span', null, L('模型 ', 'Models ') + fmt(r.models)))),
+            h('button', { className: 'dmp-btn sm', onClick: () => onOpen(r.id) }, L('管理', 'Manage')),
+            h('button', { className: 'dmp-btn danger sm', onClick: () => remove(r) }, L('删除', 'Remove'))))
+            : h('div', { className: 'dmp-empty' }, L('还没有自定义来源。', 'No custom sources yet.')),
+        pendingRemove ? h(ConfirmModal, {
+          title: L('删除第三方来源', 'Remove custom provider'),
+          message: L(`确定删除「${pendingRemove.label}」及其保存的 Key？`, `Remove "${pendingRemove.label}" and its saved key?`),
+          confirmText: L('确认删除', 'Delete'),
+          danger: true,
+          busy,
+          onConfirm: () => void confirmRemove(),
+          onCancel: () => setPendingRemove(null),
+        }) : null)
+    }
+
+    /* ───────── 签到 ───────── */
+    function CheckinTab () {
+      const [autoState, setAutoState] = useState(null)
+      const [msg, setMsg] = useState('')
+      const [msgTone, setMsgTone] = useState('ok')
+      const [busy, setBusy] = useState('')
+      const say = (text, tone = 'ok') => { setMsg(text); setMsgTone(tone) }
+      const load = useCallback(async () => {
+        try {
+          const j = await api('GET', '/automation')
+          setAutoState(j)
+        } catch {
+          try {
+            const ck = await api('GET', '/checkin')
+            setAutoState({ checkin: ck, growth: null, renew: null })
+          } catch {
+            setAutoState(null)
+            say(L('自动化与签到状态读取失败，请重新读取。', 'Unable to load automation status.'), 'err')
+          }
+        }
+      }, [])
+      useEffect(() => { void load() }, [load])
+
+      const stateText = (s) => (
+        s === 'signed' || s === 'done' ? L('已签', 'signed')
+          : s === 'already' ? L('已就绪', 'already')
+            : s === 'redeemed' ? L('已兑换', 'redeemed')
+              : s === 'pending_acp' ? L('待活跃对话', 'pending')
+                : s === 'needs_verification' ? L('需人工验证', 'verify')
+                  : s === 'client_required' ? L('需客户端', 'client only')
+                    : s === 'needs_relogin' ? L('需重登', 'relogin')
+                      : s === 'busy' ? L('繁忙', 'busy')
+                        : s === 'skipped' ? L('已跳过', 'skipped')
+                          : s === 'failed' ? L('失败', 'failed')
+                            : s || '—'
+      )
+      const stateTone = (s) => (
+        s === 'signed' || s === 'done' || s === 'already' || s === 'redeemed' || s === 'refreshed' || s === 'fresh' ? 'ok'
+          : s === 'skipped' || s === 'pending_acp' || s === 'busy' || s === 'unsupported' || s === 'no_refresh_token' || s === 'client_required' || s === 'needs_verification' ? 'warn'
+            : s === 'failed' || s === 'needs_relogin' || s === 'transient_error' ? 'bad'
+              : ''
+      )
+      const fmtRem = (ms) => {
+        if (ms == null || !Number.isFinite(ms)) return '—'
+        if (ms <= 0) return L('已过期', 'Expired')
+        const h2 = Math.floor(ms / 3600000)
+        const d2 = Math.floor(h2 / 24)
+        if (d2 >= 1) return L(`${d2} 天 ${h2 % 24} 小时`, `${d2}d ${h2 % 24}h`)
+        const m2 = Math.max(1, Math.floor(ms / 60000))
+        return h2 >= 1 ? L(`${h2} 小时 ${m2 % 60} 分`, `${h2}h ${m2 % 60}m`) : L(`${m2} 分钟`, `${m2}m`)
+      }
+
+      const d = autoState?.checkin || null
+      const provCfg = d?.providers || {}
+      const wbGrowth = autoState?.growth?.workbuddy || null
+      const renew = autoState?.renew || null
+
+      const saveCheckinGlobal = async () => {
+        setBusy('ck-global'); setMsg('')
+        try { await api('POST', '/checkin/auto', { on: d.auto === false }); await load(); say(L('已更新自动签到总开关。', 'Updated global check-in switch.')) }
+        catch (e) { say(e.message || L('保存失败。', 'Save failed.'), 'err') }
+        finally { setBusy('') }
+      }
+      const saveCheckinProv = async (pid, patch) => {
+        setBusy('ck-cfg-' + pid); setMsg('')
+        try { await api('POST', '/checkin/auto', { provider: pid, ...patch }); await load() }
+        catch (e) { say(e.message || L('保存失败。', 'Save failed.'), 'err') }
+        finally { setBusy('') }
+      }
+      const runOpenApp = async (channelId) => {
+        setBusy('open-' + channelId); setMsg('')
+        try {
+          const r = await api('POST', '/checkin/open-app', { channel: channelId })
+          say(L(`已拉起 ${r?.app || channelId} 官方客户端，请在客户端内完成操作。`, `Opened ${r?.app || channelId}.`))
+        } catch (e) { say(e.message || L('打开客户端失败。', 'Failed to open app.'), 'err') } finally { setBusy('') }
+      }
+      const runOneCheckin = async (id) => {
+        setBusy('ck-' + id); setMsg('')
+        try {
+          const r = await api('POST', '/checkin/' + encodeURIComponent(id))
+          const detail = Array.isArray(r?.accounts) && r.accounts.length
+            ? r.accounts.map((x) => `${x.label || x.accountId}${x.region === 'global' ? '(国际)' : ''}: ${stateText(x.state)}${x.message ? '（' + x.message + '）' : ''}`).join('；')
+            : (r?.message || '')
+          say((r?.state === 'signed' ? L('签到成功', 'Signed in') : r?.state === 'already' ? L('今日已签过', 'Already done') : r?.state === 'unsupported' ? L('不支持', 'Unsupported') : r?.state === 'failed' ? L('签到失败', 'Failed') : L('签到完成', 'Done')) + (detail ? '：' + detail : ''), r?.state === 'failed' ? 'err' : 'ok')
+          await load()
+        } catch (e) { say(e.message, 'err') } finally { setBusy('') }
+      }
+      const runAllCheckin = async () => {
+        setBusy('ck-all'); setMsg('')
+        try { await api('POST', '/checkin', {}); say(L('已执行全部签到。', 'Executed all check-ins.')); await load() }
+        catch (e) { say(e.message, 'err') } finally { setBusy('') }
+      }
+      const saveGrowthCfg = async (patch) => {
+        setBusy('wb-cfg'); setMsg('')
+        try { await api('POST', '/automation/config', { growth: { workbuddy: patch } }); await load() }
+        catch (e) { say(e.message || L('成长配置保存失败。', 'Failed to save growth settings.'), 'err') }
+        finally { setBusy('') }
+      }
+      const runGrowth = async (act) => {
+        setBusy('wb-' + act); setMsg('')
+        try {
+          const r = await api('POST', '/automation/growth/run', { action: act })
+          const cnt = act === 'status' ? (r?.statusResults?.length || 0) : act === 'redeem' ? (r?.redeemResults?.length || 0) : (r?.activityResults?.length || 0)
+          say(L(`WorkBuddy 成长任务（${act}）已完成，共处理 ${cnt} 个账号。`, `WorkBuddy growth (${act}) done for ${cnt} account(s).`))
+          await load()
+        } catch (e) { say(e.message, 'err') } finally { setBusy('') }
+      }
+      const saveRenewCfg = async (patch) => {
+        setBusy('rn-cfg'); setMsg('')
+        try { await api('POST', '/automation/config', { renew: patch }); await load() }
+        catch (e) { say(e.message || L('续期配置保存失败。', 'Failed to save renew settings.'), 'err') }
+        finally { setBusy('') }
+      }
+      const runRenew = async (force) => {
+        setBusy(force ? 'rn-force' : 'rn-run'); setMsg('')
+        try {
+          const r = await api('POST', '/automation/renew/run', { force: !!force })
+          const list = Array.isArray(r?.results) ? r.results : []
+          const refreshed = list.filter((x) => x.status === 'refreshed').length
+          say(L(`已检查 ${list.length} 个本机 OAuth 凭据，成功续期 ${refreshed} 个。`, `Checked ${list.length} OAuth file(s), refreshed ${refreshed}.`))
+          await load()
+        } catch (e) { say(e.message, 'err') } finally { setBusy('') }
+      }
+
+      const results = Array.isArray(d?.results) ? d.results : []
+      const supportedIds = ['trae', 'workbuddy', 'codearts', 'qoder', 'doubao']
+      const growthRows = wbGrowth ? (wbGrowth.statusResults?.length ? wbGrowth.statusResults : []) : []
+      const redeemMap = new Map((wbGrowth?.redeemResults || []).map((x) => [`${x.region}:${x.accountId}`, x]))
+      const actMap = new Map((wbGrowth?.activityResults || []).map((x) => [`${x.region}:${x.accountId}`, x]))
+      const renewMap = new Map((renew?.results || []).map((x) => [x.file, x]))
+      const renewLabels = { codex: 'Codex', kimi: 'Kimi', xai: 'Grok (xAI)', claude: 'Claude', antigravity: 'Antigravity' }
+
+      return h('div', null,
+        msg ? h('div', { className: 'dmp-alert ' + (msgTone === 'err' ? 'err' : 'ok'), style: { marginTop: 0, marginBottom: 10 } }, msg) : null,
+
+        // 卡片 1：每日自动签到（按供应商独立开关与定时）
+        h('div', { className: 'dmp-card' },
+          h('div', { className: 'dmp-inline', style: { marginBottom: 8, flexWrap: 'wrap', gap: 8 } },
+            h('strong', null, L('每日自动签到', 'Daily auto check-in')),
+            h('span', { className: 'dmp-sub' }, (d && d.date) || ''),
+            d ? h('span', { className: 'dmp-inline', style: { gap: 6 } },
+              h(Switch, { on: d.auto !== false, disabled: !!busy || d.running, onClick: () => void saveCheckinGlobal(), title: L('自动签到总开关', 'Global auto check-in switch') }),
+              h('span', { className: 'dmp-sub' }, d.auto === false ? L('总开关已关', 'Global OFF') : L('总开关已开', 'Global ON'))) : null,
+            d?.lastRunAt ? h('span', { className: 'dmp-note', style: { margin: 0 } }, L('上次：', 'Last: ') + fmtTime(d.lastRunAt)) : null,
+            d?.running ? h(Tag, { text: L('签到进行中', 'Running'), tone: 'accent' }) : null,
+            h('span', { className: 'dmp-grow' }),
+            h('button', { className: 'dmp-btn', disabled: !!busy, onClick: () => void load() }, L('重新读取', 'Reload')),
+            h('button', { className: 'dmp-btn primary', disabled: !!busy || d?.running, onClick: () => void runAllCheckin() }, L('全部签到', 'Check in all'))),
+          !d ? h('div', { className: 'dmp-empty' }, L('读取中…', 'Loading…'))
+            : h('table', { className: 'dmp-table' },
+              h('thead', null, h('tr', null,
+                h('th', null, L('提供商', 'Provider')),
+                h('th', null, L('自动 / 定时', 'Auto / Time')),
+                h('th', null, L('状态', 'State')),
+                h('th', null, L('奖励', 'Reward')),
+                h('th', null, L('说明与账号明细', 'Details')),
+                h('th', null, ''))),
+              h('tbody', null, results.length ? results.map((r, i) => {
+                const isSup = supportedIds.includes(r.id)
+                const pc = provCfg[r.id] || {}
+                const accts = Array.isArray(r.accounts) ? r.accounts : []
+                return h('tr', { key: r.id || i },
+                  h('td', null, h('strong', { style: { fontWeight: 600 } }, r.label || r.id)),
+                  h('td', null, isSup ? h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+                    h(Switch, { on: pc.enabled !== false, disabled: !!busy, onClick: () => void saveCheckinProv(r.id, { enabled: pc.enabled === false }), title: L('该提供商独立自动签到开关', 'Per-provider auto check-in') }),
+                    h('input', {
+                      type: 'time',
+                      value: pc.time || '09:15',
+                      disabled: !!busy,
+                      style: { fontSize: 12, padding: '2px 4px', borderRadius: 6, border: '1px solid var(--dmp-line)', background: 'transparent', color: 'inherit' },
+                      onChange: (e) => { const v = e.target.value; if (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)) void saveCheckinProv(r.id, { time: v }) },
+                    }),
+                    r.id === 'trae' ? h('label', { className: 'dmp-sub', style: { display: 'inline-flex', alignItems: 'center', gap: 3, cursor: 'pointer' }, title: L('仅签到请求按账号派生独立 16 位设备号，降低多账号共用本机触发 9095 概率', 'Use per-account derived device ID for Trae check-in requests only') },
+                      h('input', { type: 'checkbox', checked: pc.distinctDevice === true, disabled: !!busy, onChange: (e) => void saveCheckinProv('trae', { distinctDevice: e.target.checked }) }),
+                      L('独立设备号', 'Per-acct ID')) : null)
+                    : h('span', { className: 'dmp-sub' }, '—')),
+                  h('td', null, r.state === 'already' ? h(Tag, { text: L('已签过', 'Already'), tone: 'ok' })
+                    : r.state === 'unsupported' ? h(Tag, { text: L('不支持', 'Unsupported'), tone: 'warn' })
+                      : r.ok === true || r.state === 'signed' ? h(Tag, { text: L('已签', 'Done'), tone: 'ok' })
+                        : r.state === 'skipped' ? h(Tag, { text: L('已跳过', 'Skipped'), tone: 'warn' })
+                          : r.state === 'busy' ? h(Tag, { text: L('繁忙', 'Busy'), tone: 'warn' })
+                            : r.state === 'client_required' ? h(Tag, { text: L('需客户端', 'Client only'), tone: 'warn' })
+                              : r.state === 'needs_verification' ? h(Tag, { text: L('需人工验证', 'Verify'), tone: 'warn' })
+                                : r.state === 'needs_relogin' ? h(Tag, { text: L('需重登', 'Relogin'), tone: 'bad' })
+                                  : r.ok === false || r.state === 'failed' ? h(Tag, { text: L('失败', 'Failed'), tone: 'bad' })
+                                    : h(Tag, { text: r.state || L('待执行', 'Pending') })),
+                  h('td', { className: 'dmp-num' }, (r.reward ?? r.credit ?? r.amount) ? '+' + String(r.reward ?? r.credit ?? r.amount) : '—'),
+                  h('td', { className: 'dmp-row-meta' },
+                    h('div', null, r.message || '—'),
+                    accts.length > 0 ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 } },
+                      accts.map((a, idx) => h(Tag, {
+                        key: (a.accountId || idx) + ':' + (a.region || ''),
+                        text: `${a.label || a.accountId}${a.region === 'global' ? '·国际' : ''} ${stateText(a.state)}${a.amount ? ' +' + a.amount : ''}`,
+                        tone: stateTone(a.state),
+                      }))) : null),
+                  h('td', null, h('div', { className: 'dmp-inline', style: { gap: 4 } },
+                    r.id === 'doubao' ? h('button', { className: 'dmp-btn sm', disabled: !!busy, onClick: () => void runOpenApp('doubao') }, L('打开客户端', 'Open app')) : null,
+                    h('button', { className: 'dmp-btn sm', disabled: !!busy || d.running || !isSup, onClick: () => void runOneCheckin(r.id) }, L('签到', 'Check in')))))
+              }) : h('tr', null, h('td', { colSpan: 6, className: 'dmp-empty' }, L('没有可签到的提供商。', 'Nothing to check in.')))))),
+
+        // 卡片 2：WorkBuddy 成长中心（默认关闭）
+        wbGrowth ? h('div', { className: 'dmp-card', style: { marginTop: 12 } },
+          h('div', { className: 'dmp-inline', style: { marginBottom: 6, flexWrap: 'wrap', gap: 8 } },
+            h('strong', null, L('WorkBuddy 成长中心（默认关闭）', 'WorkBuddy Growth Center (OFF by default)')),
+            wbGrowth.lastRunAt ? h('span', { className: 'dmp-note', style: { margin: 0 } }, L('上次：', 'Last: ') + fmtTime(wbGrowth.lastRunAt)) : null,
+            h('span', { className: 'dmp-grow' }),
+            h('button', { className: 'dmp-btn sm', disabled: !!busy, onClick: () => void runGrowth('status') }, L('查成长状态', 'Refresh status')),
+            h('button', { className: 'dmp-btn sm', disabled: !!busy, onClick: () => void runGrowth('activity') }, L('检查/点亮活跃', 'Check/light activity')),
+            h('button', { className: 'dmp-btn sm primary', disabled: !!busy, onClick: () => void runGrowth('redeem') }, L('立即兑换奖励', 'Redeem rewards'))),
+          h('div', { className: 'dmp-sub', style: { marginBottom: 8 } }, L('两项默认关闭，避免重复执行。自动执行时先点亮活跃再兑换奖励；桌面只读凭据自动跳过。', 'Disabled by default to avoid duplicate runs. Desktop read-only credentials are skipped.')),
+          h('div', { className: 'dmp-inline', style: { marginBottom: 8, flexWrap: 'wrap', gap: 14 } },
+            h('span', { className: 'dmp-inline', style: { gap: 6 } },
+              h(Switch, { on: wbGrowth.autoRedeem === true, disabled: !!busy, onClick: () => void saveGrowthCfg({ autoRedeem: !wbGrowth.autoRedeem }) }),
+              h('span', null, L('自动兑换连签奖励', 'Auto redeem streak tiers'))),
+            h('span', { className: 'dmp-inline', style: { gap: 6 } },
+              h(Switch, { on: wbGrowth.autoActivity === true, disabled: !!busy, onClick: () => void saveGrowthCfg({ autoActivity: !wbGrowth.autoActivity }) }),
+              h('span', null, L('自动点亮今日活跃', 'Auto light daily activity'))),
+            h('span', { className: 'dmp-inline', style: { gap: 6 } },
+              h('span', { className: 'dmp-sub' }, L('每日时刻', 'Time')),
+              h('input', {
+                type: 'time',
+                value: wbGrowth.time || '09:30',
+                disabled: !!busy,
+                style: { fontSize: 12, padding: '2px 4px', borderRadius: 6, border: '1px solid var(--dmp-line)', background: 'transparent', color: 'inherit' },
+                onChange: (e) => { const v = e.target.value; if (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(v)) void saveGrowthCfg({ time: v }) },
+              }))),
+          growthRows.length ? h('table', { className: 'dmp-table' },
+            h('thead', null, h('tr', null,
+              h('th', null, L('账号', 'Account')),
+              h('th', null, L('区', 'Region')),
+              h('th', null, L('连签', 'Streak')),
+              h('th', null, L('档位', 'Tiers')),
+              h('th', null, L('今日活跃', 'Today')),
+              h('th', null, L('最近执行', 'Last action')))),
+            h('tbody', null, growthRows.map((g, i) => {
+              const rk = `${g.region}:${g.accountId}`
+              const rd = redeemMap.get(rk)
+              const ac = actMap.get(rk)
+              const tiers = Array.isArray(g.tiers) ? g.tiers : []
+              return h('tr', { key: rk + ':' + i },
+                h('td', null, g.label || g.accountId, g.readOnly ? h(Tag, { text: L('只读', 'RO'), tone: 'warn' }) : null),
+                h('td', null, g.region === 'global' ? L('国际', 'Global') : L('国内', 'CN')),
+                h('td', { className: 'dmp-num' }, g.state === 'ok' ? L(`${g.streakDays} 天`, `${g.streakDays}d`) : '—'),
+                h('td', null, tiers.length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4 } },
+                  tiers.map((t) => h(Tag, {
+                    key: t.tier,
+                    text: `${t.tier}:${t.status === 'claimed' ? L('已领', 'claimed') : t.status === 'available' ? L('可兑', 'ready') : L('未达', 'locked')}`,
+                    tone: t.status === 'claimed' ? 'ok' : t.status === 'available' ? 'accent' : '',
+                  }))) : '—'),
+                h('td', null, g.state === 'ok'
+                  ? h(Tag, { text: g.todayActive ? L(`已点亮 (${g.todayScore})`, `Active (${g.todayScore})`) : L('未点亮', 'Inactive'), tone: g.todayActive ? 'ok' : 'warn' })
+                  : h(Tag, { text: L('查询失败', 'Failed'), tone: 'bad' })),
+                h('td', { className: 'dmp-row-meta' }, [ac?.message, rd?.message].filter(Boolean).join('；') || g.message || '—'))
+            }))) : h('div', { className: 'dmp-sub' }, L('点击右上角「查成长状态」读取国内/国际账号的连签档位与今日活跃度（纯只读）。', 'Click "Refresh status" to read CN/Global streak tiers and daily activity (read-only).'))) : null,
+
+        // 卡片 3：安全自动登录续期（默认关闭，仅限本插件 auth/ 目录）
+        renew ? h('div', { className: 'dmp-card', style: { marginTop: 12 } },
+          h('div', { className: 'dmp-inline', style: { marginBottom: 6, flexWrap: 'wrap', gap: 8 } },
+            h('strong', null, L('安全自动登录续期（默认关闭）', 'Safe OAuth auto-renewal (OFF by default)')),
+            h(Switch, { on: renew.enabled === true, disabled: !!busy, onClick: () => void saveRenewCfg({ enabled: !renew.enabled }) }),
+            h('span', { className: 'dmp-sub' }, renew.enabled ? L('已开启后台检查', 'Background ON') : L('已关闭', 'OFF')),
+            renew.lastRunAt ? h('span', { className: 'dmp-note', style: { margin: 0 } }, L('上次：', 'Last: ') + fmtTime(renew.lastRunAt)) : null,
+            h('span', { className: 'dmp-grow' }),
+            h('button', { className: 'dmp-btn sm', disabled: !!busy, onClick: () => void runRenew(false) }, L('立即检查并续期', 'Check & renew')),
+            h('button', { className: 'dmp-btn sm', disabled: !!busy, onClick: () => void runRenew(true) }, L('强制刷新', 'Force refresh'))),
+          h('div', { className: 'dmp-sub', style: { marginBottom: 8 } }, L('仅续期本插件独占 auth/ 目录下的 OAuth 凭据（Codex / Kimi / Grok / Claude / Antigravity），绝不触碰与其他插件或桌面端共用的渠道凭据文件，避免一次性 refresh_token 冲突失效。', 'Only renews plugin-owned OAuth files under auth/ (Codex/Kimi/Grok/Claude/Antigravity). Never touches shared channel credentials.')),
+          h('div', { className: 'dmp-inline', style: { marginBottom: 8, flexWrap: 'wrap', gap: 10 } },
+            Object.entries(renewLabels).map(([pid, lb]) => h('label', { key: pid, className: 'dmp-sub', style: { display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' } },
+              h('input', {
+                type: 'checkbox',
+                checked: renew.providers?.[pid] !== false,
+                disabled: !!busy,
+                onChange: (e) => void saveRenewCfg({ providers: { ...(renew.providers || {}), [pid]: e.target.checked } }),
+              }),
+              lb))),
+          Array.isArray(renew.authFiles) && renew.authFiles.length ? h('table', { className: 'dmp-table' },
+            h('thead', null, h('tr', null,
+              h('th', null, L('提供商', 'Provider')),
+              h('th', null, L('账号 / 文件', 'Account / File')),
+              h('th', null, L('剩余有效期', 'Remaining')),
+              h('th', null, L('续期状态', 'Status')))),
+            h('tbody', null, renew.authFiles.map((f) => {
+              const rr = renewMap.get(f.file)
+              return h('tr', { key: f.file },
+                h('td', null, renewLabels[f.type] || f.type || '—'),
+                h('td', { className: 'dmp-row-meta' }, f.account || f.file),
+                h('td', { className: 'dmp-num' }, fmtRem(f.remainingMs)),
+                h('td', null, rr
+                  ? h('span', { className: 'dmp-inline', style: { gap: 6 } }, h(Tag, { text: stateText(rr.status) || rr.status, tone: stateTone(rr.status) }), h('span', { className: 'dmp-sub' }, rr.message || ''))
+                  : h(Tag, { text: !f.supportsRefresh ? L('免续期', 'N/A') : !f.hasRefreshToken ? L('无刷新令牌', 'No RT') : L('待检查', 'Idle'), tone: f.supportsRefresh && f.hasRefreshToken ? '' : 'warn' })))
+            }))) : h('div', { className: 'dmp-sub' }, L('本插件 auth/ 目录下暂无可管理的引擎 OAuth 凭据文件。', 'No engine OAuth files found under auth/.'))) : null)
+    }
+
+    function UsageTab () { return h(UsagePane, { provider: '' }) }
+
+    /* ───────── 减少积分浪费 ───────── */
+    function CreditTab () {
+      const [d, setD] = useState(null)
+      const [msg, setMsg] = useState('')
+      const [syncing, setSyncing] = useState(false)
+      const [filter, setFilter] = useState('all')
+      const [hideEmpty, setHideEmpty] = useState(true)
+      const [sortBy, setSortBy] = useState('urgency')
+      const [expanded, setExpanded] = useState(() => new Set())
+
+      const load = useCallback(async (force = false) => {
+        if (force) setSyncing(true)
+        setMsg('')
+        try {
+          const url = force ? '/credit/lines?refresh=1' : '/credit/lines'
+          setD(await api('GET', url))
+        } catch (e) { setMsg(e.message) }
+        finally { if (force) setSyncing(false) }
+      }, [])
+      useEffect(() => { void load(false) }, [load])
+
+      const setCfg = async (patch) => {
+        try { await api('POST', '/credit/config', patch); await load(false) } catch (e) { setMsg(e.message) }
+      }
+      const toggleExpand = (id) => setExpanded((prev) => {
+        const next = new Set(prev)
+        if (next.has(id)) next.delete(id)
+        else next.add(id)
+        return next
+      })
+
+      const fmtCountdown = (hrs) => {
+        if (hrs == null) return L('无到期限制', 'No expiry')
+        if (hrs <= 0) return L('即将过期', 'Expiring')
+        if (hrs < 1) return L('< 1 小时', '< 1h')
+        if (hrs < 48) return Math.round(hrs) + L(' 小时', 'h')
+        const days = Math.floor(hrs / 24)
+        const remH = Math.round(hrs - days * 24)
+        return remH > 0 ? L(`${days} 天 ${remH} 小时`, `${days}d ${remH}h`) : L(`${days} 天`, `${days}d`)
+      }
+      const riskMeta = (r) => {
+        if (r === 'high') return { text: L('高风险', 'High'), tone: 'bad' }
+        if (r === 'medium') return { text: L('中风险', 'Medium'), tone: 'warn' }
+        if (r === 'low') return { text: L('低风险', 'Low'), tone: 'ok' }
+        if (r === 'none') return { text: L('无过期', 'No expiry'), tone: 'ok' }
+        return { text: L('已耗尽', 'Empty'), tone: '' }
+      }
+
+      const allLines = (d && Array.isArray(d.lines)) ? d.lines : []
+      const summary = (d && d.summary) || {}
+      const emptyCount = allLines.filter((l) => (Number(l.amount) || 0) <= 0).length
+      const visible = useMemo(() => {
+        let list = allLines.filter((l) => {
+          if (hideEmpty && (Number(l.amount) || 0) <= 0) return false
+          if (filter === 'risk') return l.riskLevel === 'high' || l.riskLevel === 'medium' || (Number(l.expiring7d) || 0) > 0
+          if (filter === 'cn') return l.region === 'cn'
+          if (filter === 'global') return l.region === 'global'
+          return true
+        })
+        list = [...list].sort((a, b) => {
+          if (sortBy === 'waste') return (Number(b.projectedWaste) || 0) - (Number(a.projectedWaste) || 0)
+          if (sortBy === 'expiry') {
+            const ah = a.hoursLeft == null ? Infinity : a.hoursLeft
+            const bh = b.hoursLeft == null ? Infinity : b.hoursLeft
+            return ah - bh
+          }
+          if (sortBy === 'amount') return (Number(b.amount) || 0) - (Number(a.amount) || 0)
+          return (Number(b.urgencyScore) || 0) - (Number(a.urgencyScore) || 0) || (Number(b.projectedWaste) || 0) - (Number(a.projectedWaste) || 0)
+        })
+        return list
+      }, [allLines, filter, hideEmpty, sortBy])
+
+      const maxAmount = Math.max(1, ...visible.map((l) => Number(l.amount) || 0))
+      const topRec = summary.topRecommendation
+      const statCard = (label, value, sub) => h('div', { className: 'dmp-stat' },
+        h('span', null, label),
+        h('b', null, value),
+        sub ? h('div', { className: 'dmp-sub', style: { marginTop: 2 } }, sub) : null)
+
+      return h('div', null,
+        h('div', { className: 'dmp-inline', style: { marginBottom: 10, flexWrap: 'wrap', gap: 8 } },
+          h('span', { className: 'dmp-sub' }, L('按真实积分包到期节点与实测消耗估算浪费风险（不自动切换模型）', 'Expiry-package & real burn-rate waste forecast')),
+          d?.updatedAt ? h('span', { className: 'dmp-row-meta' }, L('更新于 ', 'Updated ') + fmtTime(d.updatedAt)) : null,
+          h('span', { className: 'dmp-grow' }),
+          h('button', { className: 'dmp-btn primary', disabled: syncing, onClick: () => void load(true) }, syncing ? L('同步中…', 'Syncing…') : L('实时同步全部积分', 'Sync all credits')),
+          h('button', { className: 'dmp-btn', disabled: syncing, onClick: () => void load(false) }, L('刷新', 'Refresh'))),
+        msg ? h('div', { className: 'dmp-alert err', style: { marginBottom: 8 } }, msg) : null,
+        d ? h('div', { className: 'dmp-cards', style: { marginBottom: 10 } },
+          statCard(L('总可用积分', 'Total credits'), fmt(summary.totalCredits || 0), L(`${summary.activeLineCount || 0} 条有余额线路`, `${summary.activeLineCount || 0} active`)),
+          statCard(L('7 天内将过期', 'Expiring in 7d'), fmt(summary.expiring7dTotal || 0), (summary.expiring24hTotal || 0) > 0 ? L(`其中 24h 内 ${fmt(summary.expiring24hTotal)}`, `${fmt(summary.expiring24hTotal)} in 24h`) : L(`${summary.expiringLineCount || 0} 条临期线路`, `${summary.expiringLineCount || 0} expiring`)),
+          statCard(L('预计浪费积分', 'Projected waste'), fmt(summary.projectedWasteTotal || 0), (summary.highRiskCount || 0) > 0 ? L(`${summary.highRiskCount} 条高风险`, `${summary.highRiskCount} high risk`) : L('暂无高风险线路', 'No high risk')),
+          statCard(L('优先推荐线路', 'Top priority'), topRec ? topRec.label : L('暂无急迫项', 'None urgent'), topRec ? L(`需日耗 ${fmt(Math.round(topRec.needPerDay || 0))} · ${fmtCountdown(topRec.hoursLeft)}`, `Need ${fmt(Math.round(topRec.needPerDay || 0))}/d`) : L('当前无需赶进度', 'All balanced'))) : null,
+        h('div', { className: 'dmp-inline', style: { marginBottom: 8, flexWrap: 'wrap', gap: 6 } },
+          [['all', L('全部', 'All')], ['risk', L('有过期风险', 'Expiring')], ['cn', L('国内', 'China')], ['global', L('国际', 'Global')]].map(([k, lb]) =>
+            h('button', { key: k, className: 'dmp-btn sm' + (filter === k ? ' primary' : ''), onClick: () => setFilter(k) }, lb)),
+          h('label', { className: 'dmp-inline', style: { gap: 4, marginLeft: 8, fontSize: 12, cursor: 'pointer' } },
+            h('input', { type: 'checkbox', checked: hideEmpty, onChange: (e) => setHideEmpty(e.target.checked) }),
+            L(`隐藏零余额${emptyCount ? ` (${emptyCount})` : ''}`, `Hide zero${emptyCount ? ` (${emptyCount})` : ''}`)),
+          h('span', { className: 'dmp-grow' }),
+          h('select', { className: 'dmp-input', style: { width: 'auto', minWidth: 120, padding: '3px 8px', fontSize: 12 }, value: sortBy, onChange: (e) => setSortBy(e.target.value) },
+            h('option', { value: 'urgency' }, L('按紧迫度', 'By urgency')),
+            h('option', { value: 'waste' }, L('按预计浪费', 'By waste')),
+            h('option', { value: 'expiry' }, L('按最快到期', 'By expiry')),
+            h('option', { value: 'amount' }, L('按剩余积分', 'By balance')))),
+        !d ? h('div', { className: 'dmp-empty' }, L('读取中…', 'Loading…'))
+          : h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('thead', null, h('tr', null,
+              h('th', null, L('线路', 'Line')),
+              h('th', null, L('剩余积分', 'Credits')),
+              h('th', null, L('到期倒计时', 'Expiry')),
+              h('th', null, L('日需 / 实测日耗', 'Need / Burn per day')),
+              h('th', null, L('风险与预计浪费', 'Risk & waste')),
+              h('th', null, L('操作', 'Actions')))),
+            h('tbody', null, visible.length ? visible.flatMap((l) => {
+              const rm = riskMeta(l.riskLevel)
+              const hasDetail = (Array.isArray(l.packages) && l.packages.length > 0) || (Array.isArray(l.accounts) && l.accounts.length > 1)
+              const isOpen = expanded.has(l.id)
+              const subText = (Array.isArray(l.accounts) && l.accounts.length > 1)
+                ? L(`${l.accounts.length} 个账号`, `${l.accounts.length} accounts`)
+                : (l.account || l.planName || '')
+              const rows = [h('tr', { key: l.id },
+                h('td', null,
+                  h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+                    h('span', { style: { fontWeight: 500 } }, l.label || l.id),
+                    h(Tag, { text: l.region === 'global' ? L('国际', 'Global') : L('国内', 'China') }),
+                    l.pinned ? h(Tag, { text: L('常用', 'Pinned'), tone: 'accent' }) : null),
+                  subText ? h('div', { className: 'dmp-sub', style: { marginTop: 2 } }, subText) : null),
+                h('td', { className: 'dmp-num' },
+                  h('div', { style: { fontWeight: 500 } }, fmt(l.amount)),
+                  h('div', { className: 'dmp-bar' }, h('i', { style: { width: Math.round(((Number(l.amount) || 0) / maxAmount) * 100) + '%' } }))),
+                h('td', null,
+                  h('div', { style: { fontWeight: l.hoursLeft != null && l.hoursLeft <= 48 ? 600 : 400 } }, fmtCountdown(l.hoursLeft)),
+                  l.expiry ? h('div', { className: 'dmp-sub' }, fmtTime(l.expiry)) : null),
+                h('td', { className: 'dmp-num' },
+                  h('div', null, l.needPerDay > 0 ? L(`需 ${fmt(Math.round(l.needPerDay))}/天`, `${fmt(Math.round(l.needPerDay))}/d`) : '—'),
+                  h('div', { className: 'dmp-sub' }, l.burnPerDay > 0 ? L(`实测 ${fmt(Math.round(l.burnPerDay))}/天`, `burn ${fmt(Math.round(l.burnPerDay))}/d`) : L('采样中', 'sampling'))),
+                h('td', null,
+                  h('div', { className: 'dmp-inline', style: { gap: 6 } },
+                    h(Tag, { text: rm.text, tone: rm.tone }),
+                    l.projectedWaste > 0 ? h('span', { className: 'dmp-num', style: { fontSize: 12 } }, L(`约废 ${fmt(Math.round(l.projectedWaste))}`, `~${fmt(Math.round(l.projectedWaste))}`)) : null),
+                  l.advice ? h('div', { className: 'dmp-sub', style: { marginTop: 2, maxWidth: 220 } }, l.advice) : null),
+                h('td', null,
+                  h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'nowrap' } },
+                    hasDetail ? h('button', { className: 'dmp-btn sm', onClick: () => toggleExpand(l.id) }, isOpen ? L('收起', 'Hide') : L('详情', 'Details')) : null,
+                    h('button', { className: 'dmp-btn sm', onClick: () => void setCfg({ pin: l.id, on: !l.pinned }) }, l.pinned ? L('取消常用', 'Unpin') : L('设为常用', 'Pin')))))]
+              if (hasDetail && isOpen) {
+                rows.push(h('tr', { key: l.id + ':detail' },
+                  h('td', { colSpan: 6, style: { background: 'var(--bg-soft, rgba(127,127,127,0.06))', padding: '10px 14px' } },
+                    Array.isArray(l.accounts) && l.accounts.length > 1 ? h('div', { style: { marginBottom: (l.packages || []).length ? 8 : 0 } },
+                      h('div', { className: 'dmp-sub', style: { fontWeight: 600, marginBottom: 4 } }, L('多账号余额明细', 'Account balances')),
+                      h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+                        l.accounts.map((a, idx) => h(Tag, {
+                          key: idx,
+                          text: a.error ? `${a.name} · ${L('异常', 'Error')}` : `${a.name}: ${fmt(a.amount)}`,
+                          tone: a.error ? 'bad' : (a.active ? 'accent' : ''),
+                        })))) : null,
+                    Array.isArray(l.packages) && l.packages.length > 0 ? h('div', null,
+                      h('div', { className: 'dmp-sub', style: { fontWeight: 600, marginBottom: 4 } }, L(`积分包到期明细（共 ${l.packages.length} 个未过期）`, `Expiring packages (${l.packages.length})`)),
+                      h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 6 } },
+                        l.packages.map((pkg, idx) => h('div', { key: idx, style: { fontSize: 12, padding: '4px 8px', borderRadius: 6, border: '1px solid var(--border, rgba(127,127,127,0.2))' } },
+                          h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 6 } },
+                            h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, pkg.name),
+                            h('b', { className: 'dmp-num' }, fmt(pkg.remain))),
+                          h('div', { className: 'dmp-sub' }, `${fmtCountdown(pkg.hoursLeft)} · ${fmtTime(pkg.expiry)}`))))) : null)))
+              }
+              return rows
+            }) : [h('tr', { key: 'empty' }, h('td', { colSpan: 6, className: 'dmp-empty' }, L('当前筛选下没有可显示的积分线路，点击「实时同步全部积分」获取最新余额。', 'No matching credit lines. Click "Sync all credits" to fetch live balances.')))]))))
+    }
+
+    /* ───────── 网关配置与 DSH 同步 ───────── */
+    function EngineTab () {
+      const [info, setInfo] = useState(null)
+      const [error, setError] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [confirm, setConfirm] = useState(false)
+      const [msg, setMsg] = useState('')
+      const [sync, setSync] = useState(null)
+      const [syncMsg, setSyncMsg] = useState('')
+      const load = useCallback(async () => {
+        setBusy(true); setError('')
+        try { setInfo(await api('GET', '/engine')) }
+        catch { setInfo(null); setError(L('网关配置读取失败，请重试。', 'Unable to read gateway config.')) }
+        finally { setBusy(false) }
+      }, [])
+      useEffect(() => { void load() }, [load])
+      const copyGatewayKey = async () => {
+        setBusy(true); setError(''); setMsg('')
+        try {
+          const r = await api('POST', '/engine/gateway-key', {})
+          if (!r?.key) throw new Error('empty_key')
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(r.key)
+            setMsg(L('已复制内置网关 Key（' + (r.masked || '') + '），可在 DSH「模型 → 服务商」任意 dsh-model-* 的 API key 框粘贴替换。', 'Copied built-in gateway key.'))
+          } else {
+            setMsg(L('当前环境不支持自动剪贴板写入，请打开 ~/.dsh/dsh-model/secrets.json 复制 gatewayKey（' + (r.masked || '') + '）。', 'Clipboard unavailable; copy gatewayKey from secrets.json.'))
+          }
+          setInfo((prev) => (prev ? { ...prev, gatewayKeyMasked: r.masked || prev.gatewayKeyMasked } : prev))
+        } catch (e) { setError(L('读取本机网关 Key 失败：', 'Failed to read gateway key: ') + (e?.message || e)) }
+        finally { setBusy(false) }
+      }
+      const regenerate = async () => {
+        setBusy(true); setError(''); setMsg(''); setConfirm(false)
+        try {
+          const result = await api('POST', '/engine/regenerate', {})
+          setInfo(result)
+          setMsg(result.changed ? L('已接管配置归属并备份原文件。', 'Ownership updated with backup.') : L('配置已归属本插件，无需变更。', 'Already owned by this plugin.'))
+        } catch { setError(L('配置更新失败，请检查原文件。', 'Update failed; check original file.')) }
+        finally { setBusy(false) }
+      }
+      const checkSync = async () => {
+        setBusy(true); setSyncMsg('')
+        try { setSync(await api('GET', '/dsh/models')) } catch (e) { setSyncMsg(e.message) } finally { setBusy(false) }
+      }
+      const doSync = async () => {
+        setBusy(true); setSyncMsg('')
+        try {
+          const r = await api('POST', '/dsh/sync', {})
+          setSync(r)
+          setSyncMsg((r.added || r.reconciled || r.applied) ? L('已对账写入 DSH 配置并备份原文件；重启 DSH 后生效。', 'Reconciled into DSH config with backup; restart DSH to apply.') : L('DSH 已是最新，无需写入。', 'Already up to date.'))
+        } catch (e) { setSyncMsg(e.message) } finally { setBusy(false) }
+      }
+      const toggleAutoSync = async () => {
+        const next = !(info?.autoSyncDsh ?? sync?.autoSyncDsh)
+        setBusy(true); setSyncMsg('')
+        try {
+          const r = await api('POST', '/dsh/auto-sync', { on: next })
+          setInfo((prev) => (prev ? { ...prev, autoSyncDsh: next, ...(r?.builtinGateway ? { builtinGateway: r.builtinGateway } : {}) } : prev))
+          if (r?.sync) setSync({ ...r.sync, autoSyncDsh: next, ...(r?.builtinGateway ? { builtinGateway: r.builtinGateway } : {}) })
+          if (next) {
+            const added = r?.sync?.added || 0
+            setSyncMsg(added ? L(`已开启自动写回并同步 ${added} 个服务商（重启 DSH 后生效）。`, `Auto-sync ON: synced ${added}.`) : L('已开启自动写回 DSH 服务商。', 'Auto-sync ON.'))
+          } else {
+            const rm = r?.unsync?.removed || 0
+            setSyncMsg(rm ? L(`已关闭自动写回并删除本插件写入的 ${rm} 个服务商（已备份，重启 DSH 后生效）。`, `Auto-sync OFF: removed ${rm}.`) : L('已关闭自动写回（DSH 中无本插件写入的 dsh-model-* 条目）。', 'Auto-sync OFF.'))
+          }
+        } catch (e) { setSyncMsg(e.message) } finally { setBusy(false) }
+      }
+      return h('div', null,
+        info ? h('div', { className: 'dmp-cards' }, [
+          [L('生成者', 'Generator'), info.owned ? L('本插件', 'This plugin') : (info.generator || '—')],
+          [L('来源条目', 'Entries'), info.entries ?? '—'],
+          [L('模型数', 'Models'), info.models ?? '—'],
+          [L('文件大小', 'Size'), info.bytes == null ? '—' : info.bytes + ' B'],
+        ].map(([lb, val]) => h('div', { key: lb, className: 'dmp-stat' }, h('b', null, String(val)), h('span', null, lb)))) : null,
+        error ? h('div', { className: 'dmp-alert err' }, error) : null,
+        msg ? h('div', { className: 'dmp-alert ok' }, msg) : null,
+        h('div', { className: 'dmp-inline', style: { marginBottom: 10, flexWrap: 'wrap' } },
+          h('button', { className: 'dmp-btn', disabled: busy, onClick: () => void load() }, L('重新读取', 'Reload')),
+          h('button', { className: 'dmp-btn', disabled: busy, onClick: () => void copyGatewayKey() }, L('复制本机网关 Key', 'Copy gateway key')),
+          info?.gatewayKeyMasked ? h('span', { className: 'dmp-sub' }, L('当前 Key：', 'Key: ') + info.gatewayKeyMasked) : null,
+          !confirm
+            ? h('button', { className: 'dmp-btn', disabled: busy || !info || info.exists === false || info.owned === true, onClick: () => setConfirm(true) }, L('接管配置文件', 'Adopt config file'))
+            : h('span', { className: 'dmp-inline' },
+              h('span', { className: 'dmp-sub' }, L('确认接管并备份？', 'Confirm adopt?')),
+              h('button', { className: 'dmp-btn primary sm', disabled: busy, onClick: () => void regenerate() }, L('确认', 'Confirm')),
+              h('button', { className: 'dmp-btn sm', onClick: () => setConfirm(false) }, L('取消', 'Cancel')))),
+        info?.builtinGateway ? h('div', { className: 'dmp-alert ' + (info.builtinGateway.running || info.builtinGateway.external ? 'ok' : 'warn'), style: { marginBottom: 8 } },
+          info.builtinGateway.running
+            ? L(`内置免外部网关直连：运行中（127.0.0.1:${info.builtinGateway.port} · ${info.builtinGateway.providers} 家服务商 / ${info.builtinGateway.models} 个模型）`, `Built-in loopback gateway running on 127.0.0.1:${info.builtinGateway.port}`)
+            : info.builtinGateway.external
+              ? L(`检测到外部网关已监听 127.0.0.1:${info.builtinGateway.port}，本插件自动复用。`, `External gateway detected on 127.0.0.1:${info.builtinGateway.port}.`)
+              : L(`内置免外部网关直连：未启动（打开下方「自动写回 DSH 服务商」后自动启动）。`, `Built-in loopback gateway stopped.`)) : null,
+        info?.builtinGateway?.providerNames?.length ? h('div', { className: 'dmp-note', style: { marginTop: -4, marginBottom: 8 } }, L('内置直连已接入服务商：', 'Active built-in providers: ') + info.builtinGateway.providerNames.join('、')) : null,
+        h('div', { className: 'dmp-inline', style: { marginBottom: 8, gap: 8, flexWrap: 'wrap' } },
+          h(Switch, { on: !!(info?.autoSyncDsh ?? sync?.autoSyncDsh), disabled: busy, onClick: () => void toggleAutoSync() }),
+          h('strong', { style: { fontWeight: 600 } }, L('自动写回 DSH 服务商', 'Auto-sync providers to DSH')),
+          h('span', { className: 'dmp-sub' }, L('打开时自动启动内置直连网关并在「模型 → 服务商」注册 dsh-model-*（含 API Key 与已直连渠道）；关闭时自动清除并停网关（不影响其他服务商和手动添加项）', 'ON: start built-in gateway and register dsh-model-* entries; OFF: remove and stop.'))),
+        h('div', { className: 'dmp-sub', style: { marginBottom: 4 } }, L('同步到 DSH 模型列表（cordis.patch.yml）', 'Sync to DSH model list')),
+        h('div', { className: 'dmp-inline' },
+          h('button', { className: 'dmp-btn', disabled: busy, onClick: () => void checkSync() }, L('检查差异', 'Check diff')),
+          h('button', { className: 'dmp-btn primary', disabled: busy || !(sync?.missing?.length || sync?.modelDiffs?.length || sync?.needsReconcile), onClick: () => void doSync() }, L('同步到 DSH', 'Sync to DSH'))),
+        sync ? h('p', { className: 'dmp-note' },
+          L('可注册服务商 ' + (sync.providers ?? sync.engineProviders) + ' 个 · DSH 已有 ' + sync.dshProviders + ' 个 · 待补 ' + (sync.missing || []).length + ' 个',
+            'Registrable ' + (sync.providers ?? sync.engineProviders) + ' · DSH ' + sync.dshProviders + ' · Missing ' + (sync.missing || []).length) +
+          ((sync.modelDiffs || []).length ? L(' · 另有 ' + sync.modelDiffs.length + ' 家供应商有新增模型', ' · ' + sync.modelDiffs.length + ' providers have new models') : '') +
+          (sync.needsReconcile && !(sync.missing || []).length && !(sync.modelDiffs || []).length ? L(' · 另有上下文/倍率或展示名待更新', ' · Context/rate metadata updates available') : '')) : null,
+        sync && sync.gatewayListening === false && !info?.builtinGateway?.running ? h('div', { className: 'dmp-alert warn', style: { marginTop: 6 } }, L(`当前本机网关端口 127.0.0.1:${sync.port || 9934} 未启动：点击「同步到 DSH」或开启「自动写回 DSH 服务商」即可自动拉起内置直连网关。`, `Local gateway 127.0.0.1:${sync.port || 9934} is not listening.`)) : null,
+        sync?.channelModelsPending?.length ? h('div', { className: 'dmp-note' }, L('说明：以下渠道暂未开放标准 OpenAI 兼容对话接口，暂不写入服务商列表：', 'Channels without a standard OpenAI-compatible chat endpoint yet: ') + sync.channelModelsPending.map((x) => `${x.id}(${x.count})`).join('、')) : null,
+        sync?.missing?.length ? h('div', { className: 'dmp-pre' }, sync.missing.map((m) => m.key + '（' + m.models + L(' 个模型）', ' models)')).join('\n')) : null,
+        syncMsg ? h('div', { className: 'dmp-alert ok' }, syncMsg) : null)
+    }
+
+    function CodexImportCard ({ standalone = false } = {}) {
+      const [st, setSt] = useState(null)
+      const [model, setModel] = useState('')
+      const [switchActive, setSwitchActive] = useState(true)
+      const [aliasToDefault, setAliasToDefault] = useState(true)
+      const [fixNoProxy, setFixNoProxy] = useState(false)
+      const [slotMap, setSlotMap] = useState({})
+      const [reasoningMap, setReasoningMap] = useState({})
+      const [customSlot, setCustomSlot] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [msg, setMsg] = useState('')
+      const [err, setErr] = useState('')
+      const load = useCallback(async () => {
+        try {
+          const r = await api('GET', '/codex/status')
+          setSt(r)
+          setSlotMap(r?.codexModelMap && typeof r.codexModelMap === 'object' ? r.codexModelMap : {})
+          setReasoningMap(r?.codexReasoningMap && typeof r.codexReasoningMap === 'object' ? r.codexReasoningMap : {})
+          if (typeof r?.codexAliasToDefault === 'boolean') setAliasToDefault(r.codexAliasToDefault)
+          if (r?.loopbackProxy?.systemProxyEnabled && !r?.loopbackProxy?.noProxyOk) setFixNoProxy(true)
+          setModel((prev) => {
+            if (prev && (r.models || []).some((m) => m.id === prev)) return prev
+            if (r.codexDefaultModel && (r.models || []).some((m) => m.id === r.codexDefaultModel)) return r.codexDefaultModel
+            if (r.isActive && r.activeModel && (r.models || []).some((m) => m.id === r.activeModel)) return r.activeModel
+            return r.models?.[0]?.id || ''
+          })
+        } catch (e) { setErr(e?.message || L('读取 Codex 配置状态失败', 'Failed to load Codex status')) }
+      }, [])
+      useEffect(() => { void load() }, [load])
+      const copyText = async (val, okText) => {
+        try {
+          if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+            await navigator.clipboard.writeText(val)
+            setMsg(okText); setErr('')
+          } else {
+            setErr(L('当前环境不支持自动剪贴板写入。', 'Clipboard unavailable.'))
+          }
+        } catch (e) { setErr(String(e?.message || e)) }
+      }
+      const doImport = async () => {
+        setBusy(true); setMsg(''); setErr('')
+        try {
+          const r = await api('POST', '/codex/sync', { model, switchActive, ensureNoProxy: fixNoProxy, aliasToDefault })
+          setSt(r)
+          const aliasNote = r.codexAliasToDefault && r.codexDefaultModel
+            ? L(`（无前缀 Codex 请求 → ${r.codexDefaultModel}）`, '')
+            : ''
+          const npNote = r.noProxyResult?.changed
+            ? L('，并已补全本机回环直连 NO_PROXY', ' and updated NO_PROXY')
+            : (r.noProxyResult && !r.noProxyResult.ok ? L('（NO_PROXY 补全失败：' + (r.noProxyResult.message || '') + '）', '') : '')
+          setMsg(switchActive
+            ? L(`已导入并设为 Codex 默认服务商（${r.providersCount} 家 / ${r.modelsCount} 个模型，默认模型：${r.activeModel || model}，已备份原配置）${aliasNote}${npNote}。完全退出并重启 Codex 后生效。`, 'Imported and activated in Codex.')
+            : L(`已写入 [model_providers.dsh_model_providers]（未修改当前默认服务商，已备份原配置）${aliasNote}${npNote}。完全退出并重启 Codex 后生效。`, 'Added to Codex config.'))
+        } catch (e) { setErr(e?.message || L('导入 Codex 失败', 'Codex import failed')) }
+        finally { setBusy(false) }
+      }
+      const doFixNoProxy = async () => {
+        setBusy(true); setMsg(''); setErr('')
+        try {
+          const r = await api('POST', '/codex/no-proxy', {})
+          setSt((prev) => (prev ? { ...prev, loopbackProxy: r.loopbackProxy || prev.loopbackProxy } : prev))
+          setFixNoProxy(false)
+          setMsg(r.changed
+            ? L(`已写入用户环境变量 NO_PROXY=${r.value}（新增：${(r.added || []).join(', ')}）。请完全退出并重启 Codex 后生效。`, 'Updated NO_PROXY.')
+            : L(`已包含本机回环直连（NO_PROXY=${r.value}），无需重复写入。`, 'NO_PROXY already configured.'))
+        } catch (e) { setErr(e?.message || L('补全 NO_PROXY 失败', 'Failed to update NO_PROXY')) }
+        finally { setBusy(false) }
+      }
+      const doRestore = async () => {
+        setBusy(true); setMsg(''); setErr('')
+        try {
+          const r = await api('POST', '/codex/unsync', {})
+          setSt(r)
+          setMsg(r.applied
+            ? L(`已移除本插件 Codex 条目并恢复原配置${r.activeProvider ? `（${r.activeProvider}）` : ''}。重启 Codex 后生效。`, 'Restored previous Codex config.')
+            : L('Codex 配置中暂无本插件条目。', 'Nothing to remove.'))
+        } catch (e) { setErr(e?.message || L('恢复 Codex 配置失败', 'Codex restore failed')) }
+        finally { setBusy(false) }
+      }
+      const copyKey = async () => {
+        try {
+          const r = await api('POST', '/engine/gateway-key', {})
+          if (!r?.key) throw new Error('empty_key')
+          await copyText(r.key, L('已复制网关 Key（' + (r.masked || '') + '）。', 'Copied gateway key.'))
+        } catch (e) { setErr(String(e?.message || e)) }
+      }
+      const saveSlotMap = async (nextMapOverride) => {
+        setBusy(true); setMsg(''); setErr('')
+        try {
+          const payloadMap = nextMapOverride || slotMap
+          const r = await api('POST', '/codex/model-map', { map: payloadMap })
+          setSlotMap(r?.codexModelMap || {})
+          setSt((prev) => (prev ? { ...prev, codexModelMap: r?.codexModelMap || {}, codexSlots: r?.codexSlots || prev.codexSlots } : prev))
+          const cnt = Object.keys(r?.codexModelMap || {}).length
+          setMsg(L(`已保存 Codex 槽位映射（共 ${cnt} 项），实时生效，无需重启 Codex 或 DSH。`, `Saved ${cnt} Codex slot mappings.`))
+        } catch (e) { setErr(e?.message || L('保存槽位映射失败', 'Failed to save slot map')) }
+        finally { setBusy(false) }
+      }
+      const saveReasoningMap = async (nextMapOverride) => {
+        setBusy(true); setMsg(''); setErr('')
+        try {
+          const payloadMap = nextMapOverride || reasoningMap
+          const r = await api('POST', '/codex/reasoning-map', { map: payloadMap })
+          setReasoningMap(r?.codexReasoningMap || {})
+          setSt((prev) => (prev ? { ...prev, codexReasoningMap: r?.codexReasoningMap || {} } : prev))
+          const cnt = Object.keys(r?.codexReasoningMap || {}).length
+          setMsg(cnt
+            ? L(`已保存思考强度映射（自定义 ${cnt} 档），实时生效，无需重启 Codex 或 DSH。`, `Saved ${cnt} reasoning effort overrides.`)
+            : L('已恢复默认思考强度映射，实时生效。', 'Reset reasoning effort mapping to defaults.'))
+        } catch (e) { setErr(e?.message || L('保存思考强度映射失败', 'Failed to save reasoning map')) }
+        finally { setBusy(false) }
+      }
+      const addCustomSlot = () => {
+        const s = String(customSlot || '').trim()
+        if (!s || s.includes('/')) { setErr(L('请输入不带 / 的 Codex 槽位名（如 gpt-5.6-sol）。', 'Enter a slot slug without /.')); return }
+        setErr('')
+        setSt((prev) => {
+          if (!prev) return prev
+          const cur = Array.isArray(prev.codexSlots) ? prev.codexSlots : []
+          if (cur.some((x) => x.slug === s)) return prev
+          return { ...prev, codexSlots: [...cur, { slug: s, displayName: s, custom: true }] }
+        })
+        setCustomSlot('')
+      }
+      if (!st) return null
+      const lp = st.loopbackProxy
+      const slots = Array.isArray(st.codexSlots) ? st.codexSlots : []
+      const mappedCount = Object.values(slotMap || {}).filter((v) => String(v || '').trim()).length
+      const groupedModels = (() => {
+        const order = []
+        const byProv = {}
+        const provMeta = {}
+        for (const m of (st.models || [])) {
+          const id = String(m?.id || '').trim()
+          if (!id) continue
+          const prov = String(m?.provider || (id.includes('/') ? id.split('/')[0] : '')).trim() || 'other'
+          if (!byProv[prov]) {
+            byProv[prov] = []
+            order.push(prov)
+            provMeta[prov] = {
+              label: String(m?.providerLabel || prov).trim() || prov,
+              kind: String(m?.providerKind || '').trim(),
+              ratedCount: 0,
+              billingCounts: {},
+            }
+          }
+          const shortName = id.startsWith(prov + '/') ? id.slice(prov.length + 1) : id
+          const creditDisplay = m?.creditDisplay || ''
+          const creditMultiplier = Number(m?.creditMultiplier) || 0
+          const billingDisplay = m?.billingDisplay || ''
+          if (creditDisplay || creditMultiplier > 0) {
+            provMeta[prov].ratedCount++
+          } else if (billingDisplay) {
+            provMeta[prov].billingCounts[billingDisplay] = (provMeta[prov].billingCounts[billingDisplay] || 0) + 1
+          }
+          byProv[prov].push({
+            id,
+            shortName,
+            label: m?.label || shortName,
+            creditDisplay,
+            creditMultiplier,
+            billingDisplay,
+            contextWindow: Number(m?.contextWindow) || 0,
+          })
+        }
+        for (const prov of order) {
+          const list = byProv[prov]
+          const pm = provMeta[prov]
+          if (pm.ratedCount > 0 && pm.ratedCount < list.length) {
+            const rated = []
+            const unrated = []
+            for (const item of list) {
+              if (item.creditDisplay || item.creditMultiplier > 0) rated.push(item)
+              else unrated.push(item)
+            }
+            byProv[prov] = [...rated, ...unrated]
+          }
+          const entries = Object.entries(pm.billingCounts).sort((a, b) => b[1] - a[1])
+          pm.billingSummary = entries[0]?.[0] || ''
+        }
+        return { order, byProv, provMeta }
+      })()
+      const splitProvModel = (fullId) => {
+        const id = String(fullId || '').trim()
+        if (!id) return { prov: '', id: '' }
+        const found = (st.models || []).find((m) => m.id === id)
+        if (found?.provider) return { prov: found.provider, id }
+        if (id.includes('/')) return { prov: id.split('/')[0], id }
+        return { prov: groupedModels.order[0] || '', id }
+      }
+      const renderProvModelPicker = ({ value, onChange, allowEmpty = false, emptyLabel = '', minModelWidth = 220 }) => {
+        const cur = splitProvModel(value)
+        const activeProv = allowEmpty && !value ? '' : (cur.prov || groupedModels.order[0] || '')
+        const provModels = activeProv ? (groupedModels.byProv[activeProv] || []) : []
+        const provOptions = groupedModels.order.slice()
+        if (activeProv && !provOptions.includes(activeProv)) provOptions.unshift(activeProv)
+        return h('span', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+          h('select', {
+            className: 'dmp-input',
+            style: { minWidth: 165, maxWidth: 250 },
+            'aria-label': L('选择供应商', 'Provider'),
+            value: activeProv,
+            disabled: busy || !groupedModels.order.length,
+            onChange: (e) => {
+              const nextProv = e.target.value
+              if (!nextProv) { onChange(''); return }
+              const first = groupedModels.byProv[nextProv]?.[0]?.id || ''
+              onChange(first)
+            },
+          },
+            allowEmpty ? h('option', { value: '' }, emptyLabel || L('（跟随默认 / 不映射）', '(Follow default)')) : null,
+            provOptions.map((prov) => {
+              const list = groupedModels.byProv[prov] || []
+              const total = list.length
+              const pm = groupedModels.provMeta[prov] || { label: prov, ratedCount: 0, billingSummary: '' }
+              const provLabel = pm.label || prov
+              let optText = `${provLabel}（${total}）`
+              if (pm.ratedCount > 0) {
+                optText = `${provLabel}（${total} · ${pm.ratedCount === total ? L('含倍率', 'rated') : `${pm.ratedCount}/${total}${L('含倍率', ' rated')}`}）`
+              } else if (pm.billingSummary) {
+                optText = `${provLabel}（${total} · ${pm.billingSummary}）`
+              }
+              return h('option', { key: prov, value: prov }, optText)
+            })),
+          h('select', {
+            className: 'dmp-input',
+            style: { minWidth: minModelWidth, maxWidth: 340, flex: '1 1 ' + minModelWidth + 'px' },
+            'aria-label': L('选择模型', 'Model'),
+            value: value || '',
+            disabled: busy || !activeProv || (!provModels.length && !value),
+            onChange: (e) => onChange(e.target.value),
+          },
+            !activeProv ? h('option', { value: '' }, L('— 先选供应商 —', '— Select provider —')) : null,
+            value && !provModels.some((m) => m.id === value) ? h('option', { key: value, value }, value) : null,
+            provModels.map((m) => {
+              const rate = m.creditDisplay || (m.creditMultiplier > 0 ? m.creditMultiplier + 'x' : '') || m.billingDisplay || ''
+              const ctx = m.contextWindow > 0 ? fmtCtx(m.contextWindow) : ''
+              let displayLabel = String(m.label || '').trim()
+              const baseParts = [m.shortName, rate, ctx].filter(Boolean)
+              if (displayLabel) {
+                const segs = displayLabel.split(/\s*·\s*/).filter(Boolean)
+                const coreName = segs.length >= 2 ? segs.slice(1).filter((s) => !/^\d+(?:\.\d+)?x$/i.test(s)).join(' · ') : displayLabel
+                if (coreName && coreName.toLowerCase() !== String(m.shortName || '').toLowerCase()) {
+                  baseParts[0] = `${coreName} (${m.shortName})`
+                }
+              }
+              const text = baseParts.join(' · ')
+              return h('option', { key: m.id, value: m.id, title: m.label || m.id }, text)
+            })))
+      }
+      const rLevels = Array.isArray(st.codexReasoningLevels) ? st.codexReasoningLevels : ['low', 'medium', 'high', 'xhigh', 'ultra', 'persistent', 'max', 'minimal']
+      const rDefaults = st.codexReasoningDefaults && typeof st.codexReasoningDefaults === 'object' ? st.codexReasoningDefaults : { low: 'low', medium: 'medium', high: 'high', xhigh: 'high', ultra: 'high', persistent: 'high', max: 'high', minimal: 'low' }
+      const rLabels = { low: L('low（低）', 'low'), medium: L('medium（中）', 'medium'), high: L('high（高）', 'high'), xhigh: L('xhigh（极高）', 'xhigh'), ultra: L('ultra（超高）', 'ultra'), persistent: L('persistent（持续）', 'persistent'), max: L('max（最大）', 'max'), minimal: L('minimal（极简）', 'minimal') }
+      const customReasoningCount = Object.keys(reasoningMap || {}).length
+      return h('div', { style: standalone ? undefined : { marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border, #e5e7eb)' } },
+        h('div', { className: 'dmp-inline', style: { marginBottom: 6, flexWrap: 'wrap', gap: 8 } },
+          h('strong', { style: { fontWeight: 600 } }, L('导入到 Codex（单 API 聚合全部供应商）', 'Import all providers into Codex (single API)')),
+          h('span', { className: 'dmp-badge ' + (st.isActive ? 'ok' : (st.imported ? 'warn' : '')) },
+            st.isActive ? L('已接入并设为默认', 'Active in Codex') : (st.imported ? L('已写入（未设默认）', 'Added') : L('未导入', 'Not imported')))),
+        h('div', { className: 'dmp-note', style: { marginBottom: 8 } },
+          L(`统一接口：${st.baseURL}（wire_api = "responses"，内置网关自动把 /v1/responses 转为各家 /chat/completions，含流式 SSE 与工具调用）· 已聚合 ${st.providersCount || 0} 家服务商 / ${st.modelsCount || 0} 个模型`,
+            `Unified endpoint: ${st.baseURL} (wire_api = "responses")`)),
+        lp?.systemProxyEnabled && !lp.noProxyOk ? h('div', { className: 'dmp-alert warn', style: { marginBottom: 8 } },
+          L(`检测到 Windows 系统代理（${lp.systemProxyServer || '已开启'}），且用户环境变量 NO_PROXY 缺少 ${(lp.noProxyMissing || []).join('、')}；Codex 可能将 127.0.0.1 请求发给代理并报 502。可勾选下方选项或点「一键修复回环直连」。`,
+            'Windows system proxy detected without loopback NO_PROXY.')) : null,
+        lp?.noProxyOk ? h('div', { className: 'dmp-note', style: { marginTop: -4, marginBottom: 8 } },
+          L(`本机回环直连：已配置（NO_PROXY=${lp.noProxy}）`, `Loopback direct: NO_PROXY=${lp.noProxy}`)) : null,
+        st.codexAliasToDefault && st.codexDefaultModel ? h('div', { className: 'dmp-note', style: { marginTop: -4, marginBottom: 8 } },
+          L(`Codex 无前缀模型重定向：已开启（如 gpt-6.3-astra → ${st.codexDefaultModel}；带前缀如 workbuddy/... 仍按原路由转发）`, `Unprefixed Codex requests redirected to ${st.codexDefaultModel}.`)) : null,
+        st.previousProvider && st.isActive ? h('div', { className: 'dmp-note', style: { marginTop: -4, marginBottom: 8 } },
+          L(`原 Codex 服务商「${st.previousProvider}」已保留，点击「恢复原 Codex 配置」可随时切回。`, `Previous provider "${st.previousProvider}" preserved.`)) : null,
+        h('div', { className: 'dmp-inline', style: { marginBottom: 8, flexWrap: 'wrap', gap: 8 } },
+          h('span', { className: 'dmp-sub' }, L('默认模型：', 'Default model:')),
+          renderProvModelPicker({ value: model, onChange: setModel, allowEmpty: false, minModelWidth: 220 }),
+          h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
+            h('input', { type: 'checkbox', checked: switchActive, onChange: (e) => setSwitchActive(e.target.checked) }),
+            h('span', { className: 'dmp-sub' }, L('同时设为 Codex 当前默认服务商', 'Set as active Codex provider'))),
+          h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
+            h('input', { type: 'checkbox', checked: aliasToDefault, onChange: (e) => setAliasToDefault(e.target.checked) }),
+            h('span', { className: 'dmp-sub' }, L('将未带 / 前缀的 Codex 模型（如 gpt-6.3-astra）重定向到上述默认模型', 'Redirect unprefixed Codex models to default'))),
+          lp && !lp.noProxyOk && lp.platform === 'win32' ? h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
+            h('input', { type: 'checkbox', checked: fixNoProxy, onChange: (e) => setFixNoProxy(e.target.checked) }),
+            h('span', { className: 'dmp-sub' }, L('补全本机回环直连 NO_PROXY', 'Ensure loopback NO_PROXY'))) : null),
+        h('div', { className: 'dmp-note', style: { marginTop: -4, marginBottom: 8 } },
+          L('倍率说明：积分渠道（CodeArts / 网易有道龙虾 / WorkBuddy 等）展示官方积分倍率（已标倍率优先排前）；API Key 服务商（如阿里云百炼）按 Token 计费无积分倍率；WorkBuddy 国内站部分模型上游未下发倍率字段。',
+            'Rate note: credit channels show official credit multipliers (rated first); API key providers are token-billed; some WorkBuddy CN models omit upstream multipliers.')),
+        h('div', { className: 'dmp-inline', style: { flexWrap: 'wrap', gap: 6, marginBottom: 8 } },
+          h('button', { className: 'dmp-btn primary', disabled: busy || !(st.models || []).length, onClick: () => void doImport() }, L('一键导入到 Codex', 'Import to Codex')),
+          lp && !lp.noProxyOk && lp.platform === 'win32' ? h('button', { className: 'dmp-btn', disabled: busy, onClick: () => void doFixNoProxy() }, L('一键修复回环直连', 'Fix loopback NO_PROXY')) : null,
+          st.imported ? h('button', { className: 'dmp-btn', disabled: busy, onClick: () => void doRestore() }, L('恢复原 Codex 配置', 'Restore Codex')) : null,
+          h('button', { className: 'dmp-btn', disabled: busy, onClick: () => void copyText(st.baseURL, L('已复制统一 API 地址：' + st.baseURL, 'Copied base URL.')) }, L('复制 API 地址', 'Copy Base URL')),
+          h('button', { className: 'dmp-btn', disabled: busy, onClick: () => void copyKey() }, L('复制网关 Key', 'Copy Key')),
+          h('button', { className: 'dmp-btn', disabled: busy, onClick: () => void copyText(st.snippet || '', L('已复制 Codex TOML 配置片段。', 'Copied TOML snippet.')) }, L('复制 TOML 配置', 'Copy TOML'))),
+        h('div', { style: { marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--border, #e5e7eb)' } },
+          h('div', { className: 'dmp-inline', style: { marginBottom: 6, flexWrap: 'wrap', gap: 8 } },
+            h('strong', { style: { fontWeight: 600, fontSize: 13 } }, L('Codex 槽位映射', 'Codex slot mapping')),
+            h('span', { className: 'dmp-badge ' + (mappedCount ? 'ok' : '') }, L(`已映射 ${mappedCount} 个槽位`, `${mappedCount} mapped`)),
+            h('span', { className: 'dmp-sub' }, L('把 Codex 右下角下拉框里的槽位直接映射到插件内不同模型（保存后实时生效，优先于上方默认重定向）；思考强度滑块自动映射为 reasoning_effort（minimal/low→low、medium→medium、high/xhigh/ultra/persistent/max→high，上游不支持时自动降级重试）', 'Map Codex dropdown slots to plugin models and forward reasoning effort'))),
+          slots.length ? h('div', { style: { display: 'grid', gap: 6, marginBottom: 8 } },
+            slots.map((slot) => h('div', { key: slot.slug, className: 'dmp-inline', style: { flexWrap: 'wrap', gap: 8 } },
+              h('span', { style: { minWidth: 185, fontSize: 12.5 } },
+                h('strong', { style: { fontWeight: 500 } }, slot.displayName || slot.slug),
+                slot.displayName && slot.displayName !== slot.slug ? h('span', { className: 'dmp-sub', style: { marginLeft: 6 } }, slot.slug) : null),
+              h('span', { className: 'dmp-sub' }, '→'),
+              renderProvModelPicker({
+                value: slotMap[slot.slug] || '',
+                allowEmpty: true,
+                emptyLabel: L('（跟随默认 / 不映射）', '(Follow default)'),
+                minModelWidth: 200,
+                onChange: (val) => {
+                  setSlotMap((prev) => {
+                    const next = { ...(prev || {}) }
+                    if (val) next[slot.slug] = val
+                    else delete next[slot.slug]
+                    return next
+                  })
+                },
+              }),
+              slotMap[slot.slug] ? h('button', {
+                type: 'button',
+                className: 'dmp-btn sm',
+                disabled: busy,
+                onClick: () => setSlotMap((prev) => { const n = { ...(prev || {}) }; delete n[slot.slug]; return n }),
+              }, L('清空', 'Clear')) : null)))
+            : h('div', { className: 'dmp-note', style: { marginBottom: 8 } }, L('未检测到 Codex 模型缓存（models_cache.json），可手动添加槽位名。', 'No Codex slots found; add one manually.')),
+          h('div', { className: 'dmp-inline', style: { flexWrap: 'wrap', gap: 6, marginBottom: 8 } },
+            h('input', {
+              className: 'dmp-input',
+              style: { width: 190 },
+              placeholder: L('自定义槽位名，如 gpt-5.6-sol', 'Custom slot slug'),
+              value: customSlot,
+              onChange: (e) => setCustomSlot(e.target.value),
+              onKeyDown: (e) => { if (e.key === 'Enter') addCustomSlot() },
+            }),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: addCustomSlot }, L('添加槽位', 'Add slot')),
+            h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: () => void saveSlotMap() }, L('保存槽位映射', 'Save slot map')),
+            mappedCount ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void saveSlotMap({}) }, L('全部清空', 'Clear all')) : null)),
+        h('div', { style: { marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--border, #e5e7eb)' } },
+          h('div', { className: 'dmp-inline', style: { marginBottom: 6, flexWrap: 'wrap', gap: 8 } },
+            h('strong', { style: { fontWeight: 600, fontSize: 13 } }, L('思考强度映射', 'Reasoning effort mapping')),
+            h('span', { className: 'dmp-badge ' + (customReasoningCount ? 'ok' : '') }, customReasoningCount ? L(`自定义 ${customReasoningCount} 档`, `${customReasoningCount} custom`) : L('默认规则', 'Defaults')),
+            h('span', { className: 'dmp-sub' }, L('可手动指定 Codex 各档思考强度透传给上游的值；兼容上游不支持该参数时仍会自动降级重试', 'Override how Codex reasoning.effort levels map upstream'))),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: 6, marginBottom: 8 } },
+            rLevels.map((lv) => {
+              const defVal = rDefaults[lv] || 'medium'
+              return h('div', { key: lv, className: 'dmp-inline', style: { gap: 6, justifyContent: 'space-between' } },
+                h('span', { style: { fontSize: 12.5, minWidth: 100 } }, rLabels[lv] || lv),
+                h('select', {
+                  className: 'dmp-input',
+                  style: { minWidth: 120, flex: '1 1 120px' },
+                  'aria-label': L('思考强度映射 ' + lv, 'Reasoning effort ' + lv),
+                  value: reasoningMap[lv] || '',
+                  disabled: busy,
+                  onChange: (e) => {
+                    const val = e.target.value
+                    setReasoningMap((prev) => {
+                      const next = { ...(prev || {}) }
+                      if (val) next[lv] = val
+                      else delete next[lv]
+                      return next
+                    })
+                  },
+                },
+                  h('option', { value: '' }, L(`默认（→ ${defVal}）`, `Default (→ ${defVal})`)),
+                  h('option', { value: 'minimal' }, 'minimal'),
+                  h('option', { value: 'low' }, 'low'),
+                  h('option', { value: 'medium' }, 'medium'),
+                  h('option', { value: 'high' }, 'high'),
+                  h('option', { value: 'xhigh' }, 'xhigh'),
+                  h('option', { value: 'off' }, L('不传参数（off）', 'Omit (off)'))))
+            })),
+          h('div', { className: 'dmp-inline', style: { flexWrap: 'wrap', gap: 6, marginBottom: 8 } },
+            h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: () => void saveReasoningMap() }, L('保存思考强度映射', 'Save reasoning map')),
+            customReasoningCount ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void saveReasoningMap({}) }, L('恢复默认映射', 'Reset defaults')) : null)),
+        err ? h('div', { className: 'dmp-alert err' }, err) : null,
+        msg ? h('div', { className: 'dmp-alert ok' }, msg) : null)
+    }
+
+    function CodexTab () {
+      return h('section', { className: 'dmp-section' },
+        h('div', { className: 'dmp-section-title' }, h('span', null, L('导入到 Codex（单 API 聚合全部供应商）', 'Import to Codex (single API)'))),
+        h('div', { className: 'dmp-section-body' }, h(CodexImportCard, { standalone: true })))
+    }
+
+    /* ───────── 双模型编排（Orchestrator · 可选） ───────── */
+    function notifyOrchestratorChanged (enabled) {
+      try {
+        window.dispatchEvent(new CustomEvent('dmp:orchestrator-changed', { detail: { enabled: !!enabled } }))
+      } catch { /* ignore */ }
+    }
+
+    function notifyVisionChanged (enabled) {
+      try {
+        window.dispatchEvent(new CustomEvent('dmp:vision-changed', { detail: { enabled: !!enabled } }))
+      } catch { /* ignore */ }
+    }
+
+    function fmtClock (ts) {
+      if (!ts) return ''
+      try {
+        const d = ts instanceof Date ? ts : new Date(ts)
+        const p = (n) => String(n).padStart(2, '0')
+        return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
+      } catch { return '' }
+    }
+
+    function renderSaveTag ({ dirty, busy, savedAt }) {
+      if (busy) return h('span', { className: 'dmp-tag accent' }, L('保存中…', 'Saving…'))
+      if (dirty) return h('span', { className: 'dmp-tag warn' }, L('● 未保存', '● Unsaved'))
+      const t = savedAt ? ' ' + fmtClock(savedAt) : ''
+      return h('span', { className: 'dmp-tag ok' }, L(`✓ 已保存${t}`, `✓ Saved${t}`))
+    }
+
+    function clonePreset (v) {
+      return v == null ? null : JSON.parse(JSON.stringify(v))
+    }
+
+    function parseOrchRate (m) {
+      if (!m || typeof m !== 'object') return 0
+      const direct = Number(m.creditMultiplier || 0)
+      if (Number.isFinite(direct) && direct > 0) return direct
+      const txt = `${m.creditDisplay || ''} ${m.name || ''}`
+      const hit = /(?:^|[\s·|])(?:[x×]\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*[x×])(?=$|[\s·|)])/i.exec(txt)
+      if (!hit) return 0
+      const v = Number(hit[1] || hit[2])
+      return Number.isFinite(v) && v > 0 ? v : 0
+    }
+
+    function isFreeOrchModel (m) {
+      return /免费|free/i.test(`${m?.billingDisplay || ''} ${m?.name || ''}`)
+    }
+
+    function rateTagTone (m) {
+      if (isFreeOrchModel(m)) return 'ok'
+      const r = parseOrchRate(m)
+      if (!r) return ''
+      if (r <= 0.2) return 'ok'
+      if (r <= 0.5) return 'accent'
+      return 'warn'
+    }
+
+    function formatOrchRateText (m) {
+      if (!m) return ''
+      if (m.creditDisplay) return m.creditDisplay
+      const r = parseOrchRate(m)
+      if (r > 0) return r + 'x'
+      return m.billingDisplay || ''
+    }
+
+    function pickEffortForModel (m, preferredList) {
+      const efforts = Array.isArray(m?.efforts) ? m.efforts : []
+      if (!efforts.length) return (preferredList && preferredList[0]) || ''
+      const ids = new Set(efforts.map((e) => String(e?.id || '')))
+      for (const want of (preferredList || [])) {
+        if (ids.has(want)) return want
+      }
+      return ''
+    }
+
+    function effortDisplayLabel (id) {
+      switch (String(id || '')) {
+        case '': return L('默认', 'Default')
+        case 'off': return L('关闭', 'Off')
+        case 'minimal': return L('极低', 'Min')
+        case 'low': return L('低', 'Low')
+        case 'medium': return L('中', 'Med')
+        case 'high': return L('高', 'High')
+        case 'xhigh': return L('超高', 'XHigh')
+        case 'max': return L('最大', 'Max')
+        default: return String(id)
+      }
+    }
+
+    function computeOrchestratorRecommendations (models) {
+      const list = Array.isArray(models) ? models.filter((m) => m && m.provider && (m.id || m.model)) : []
+      if (list.length < 2) return []
+
+      const plannerScore = (m) => {
+        const s = `${m.name || ''} ${m.id || ''}`.toLowerCase()
+        let score = 0
+        if (/(opus|claude-4|o1|o3|o4|r1|reasoning|think|pro|max|ultra|gpt-5|gpt-4\.1|sonnet|glm-5\.[2-9]|qwen[34]-max|kimi-k[23])/i.test(s)) score += 30
+        if (/(flash|mini|lite|haiku|fast|turbo|small|nano|8b|7b|4b)/i.test(s)) score -= 22
+        if (Array.isArray(m.efforts) && m.efforts.some((e) => /^(high|xhigh|max)$/.test(String(e?.id || '')))) score += 16
+        const ctx = Number(m.contextWindow || 0)
+        if (ctx >= 180000) score += 12
+        else if (ctx >= 100000) score += 7
+        else if (ctx >= 32000) score += 3
+        const r = parseOrchRate(m)
+        if (r >= 0.4 && r <= 2) score += 8
+        else if (r > 2) score += 4
+        return score
+      }
+
+      const executorScore = (m) => {
+        const s = `${m.name || ''} ${m.id || ''}`.toLowerCase()
+        let score = 0
+        if (/(flash|mini|lite|haiku|fast|turbo|coder|code|sonnet|deepseek-v|deepseek-chat)/i.test(s)) score += 22
+        if (/(opus|o1-pro|o3-pro|ultra)/i.test(s)) score -= 18
+        const r = parseOrchRate(m)
+        if (isFreeOrchModel(m)) score += 36
+        else if (r > 0 && r <= 0.1) score += 32
+        else if (r > 0 && r <= 0.25) score += 24
+        else if (r > 0 && r <= 0.5) score += 14
+        else if (r > 0.8) score -= 12
+        const ctx = Number(m.contextWindow || 0)
+        if (ctx >= 100000) score += 10
+        else if (ctx >= 32000) score += 5
+        return score
+      }
+
+      const keyOf = (m) => `${m.provider}|${m.id || m.model}`
+      const byPlanner = list.slice().sort((a, b) => plannerScore(b) - plannerScore(a) || parseOrchRate(b) - parseOrchRate(a))
+      const byExecutor = list.slice().sort((a, b) => executorScore(b) - executorScore(a) || (parseOrchRate(a) || 99) - (parseOrchRate(b) || 99))
+
+      const out = []
+      const seen = new Set()
+      const pushRec = (key, title, p, e) => {
+        if (!p || !e || keyOf(p) === keyOf(e)) return
+        const pairKey = `${keyOf(p)}=>${keyOf(e)}`
+        if (seen.has(pairKey)) return
+        seen.add(pairKey)
+        const pRate = parseOrchRate(p)
+        const eRate = parseOrchRate(e)
+        const savingsPct = pRate > 0 && eRate >= 0 && eRate < pRate && (eRate > 0 || isFreeOrchModel(e))
+          ? Math.round(((pRate - eRate) / pRate) * 100)
+          : 0
+        out.push({
+          key,
+          title,
+          planner: { provider: p.provider, model: p.id || p.model, effort: pickEffortForModel(p, ['high', 'xhigh', 'medium']) },
+          executor: { provider: e.provider, model: e.id || e.model, effort: pickEffortForModel(e, ['medium', 'low']) },
+          plannerMeta: p,
+          executorMeta: e,
+          pRate,
+          eRate,
+          savingsPct,
+        })
+      }
+
+      // 1. 性价比推荐：强规划 + 低倍率/快速执行
+      const topP = byPlanner[0]
+      if (topP) {
+        const topPRate = parseOrchRate(topP)
+        const balE = byExecutor.find((e) => keyOf(e) !== keyOf(topP) && (isFreeOrchModel(e) || !topPRate || (parseOrchRate(e) > 0 && parseOrchRate(e) < topPRate))) || byExecutor.find((e) => keyOf(e) !== keyOf(topP))
+        pushRec('balanced', L('性价比推荐', 'Best value'), topP, balE)
+      }
+
+      // 2. 极致省积分：强规划 + 最低倍率或免费执行
+      if (topP) {
+        const econCandidates = list
+          .filter((m) => keyOf(m) !== keyOf(topP) && (isFreeOrchModel(m) || parseOrchRate(m) > 0) && (!m.contextWindow || m.contextWindow >= 32000))
+          .sort((a, b) => {
+            const ra = isFreeOrchModel(a) ? 0 : parseOrchRate(a)
+            const rb = isFreeOrchModel(b) ? 0 : parseOrchRate(b)
+            return ra - rb || Number(b.contextWindow || 0) - Number(a.contextWindow || 0)
+          })
+        if (econCandidates[0]) {
+          pushRec('economy', L('极致省积分', 'Lowest cost'), topP, econCandidates[0])
+        }
+      }
+
+      // 3. 同供应商协同：单供应商内高低倍率组合
+      const byProv = {}
+      for (const m of list) {
+        if (!byProv[m.provider]) byProv[m.provider] = []
+        byProv[m.provider].push(m)
+      }
+      let bestSame = null
+      for (const arr of Object.values(byProv)) {
+        if (arr.length < 2) continue
+        const pList = arr.slice().sort((a, b) => plannerScore(b) - plannerScore(a) || parseOrchRate(b) - parseOrchRate(a))
+        const p = pList[0]
+        const pRate = parseOrchRate(p)
+        const eList = arr.filter((m) => keyOf(m) !== keyOf(p)).sort((a, b) => executorScore(b) - executorScore(a))
+        const e = eList[0]
+        if (!p || !e) continue
+        const eRate = parseOrchRate(e)
+        const spread = (pRate > 0 && (eRate > 0 || isFreeOrchModel(e)) && eRate < pRate) ? (pRate - eRate) / pRate : 0
+        const combined = plannerScore(p) + executorScore(e) + Math.round(spread * 20)
+        if (!bestSame || combined > bestSame.combined) {
+          bestSame = { p, e, combined }
+        }
+      }
+      if (bestSame) {
+        pushRec('same-provider', L('同供应商协同', 'Same provider'), bestSame.p, bestSame.e)
+      }
+
+      return out.slice(0, 3)
+    }
+
+    function OrchIcon () {
+      return h('svg', {
+        width: 13,
+        height: 13,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.6,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        style: { flex: 'none', display: 'block' },
+      },
+        h('circle', { cx: 3.5, cy: 4, r: 2 }),
+        h('circle', { cx: 12.5, cy: 4, r: 2 }),
+        h('circle', { cx: 8, cy: 12.5, r: 2 }),
+        h('path', { d: 'M5.5 4h5M4.7 5.7l2.2 5M11.3 5.7l-2.2 5' }))
+    }
+
+    function OrchestratorTab () {
+      const [cfg, setCfg] = useState(null)
+      const [catalog, setCatalog] = useState({ providers: [], models: [], source: 'fallback' })
+      const [runtimeReady, setRuntimeReady] = useState(false)
+      const [runtimeMounted, setRuntimeMounted] = useState(false)
+      const [selectedPresetId, setSelectedPresetId] = useState('')
+      const [draft, setDraft] = useState(null)
+      const [dirty, setDirty] = useState(false)
+      const [newPresetName, setNewPresetName] = useState('')
+      const [openPicker, setOpenPicker] = useState('')
+      const [searchQuery, setSearchQuery] = useState({ planner: '', executor: '' })
+      const [searchAllProv, setSearchAllProv] = useState({ planner: false, executor: false })
+      const [busy, setBusy] = useState(false)
+      const [savedAt, setSavedAt] = useState(null)
+      const [msg, setMsg] = useState('')
+      const [err, setErr] = useState('')
+      const pickerRefs = useRef({ planner: null, executor: null })
+
+      const applyLoaded = useCallback((cfgRes, preferredId) => {
+        const c = cfgRes?.config || cfgRes || null
+        if (!c) return
+        setCfg(c)
+        setRuntimeReady(!!cfgRes?.runtimeReady)
+        setRuntimeMounted(!!cfgRes?.runtimeMounted)
+        const targetId = preferredId && (c.presets || []).some((p) => p.id === preferredId)
+          ? preferredId
+          : (c.activePresetId || c.presets?.[0]?.id || 'default')
+        setSelectedPresetId(targetId)
+        const hit = (c.presets || []).find((p) => p.id === targetId) || c.presets?.[0] || null
+        setDraft(hit ? clonePreset(hit) : null)
+        setDirty(false)
+      }, [])
+
+      const loadAll = useCallback(async (preferredId, forceRefresh = false) => {
+        setErr('')
+        try {
+          const [cfgRes, modelRes] = await Promise.all([
+            api('GET', '/orchestrator/config'),
+            api('GET', '/orchestrator/models' + (forceRefresh ? '?refresh=1' : '')).catch(() => ({ providers: [], models: [], source: 'fallback' })),
+          ])
+          applyLoaded(cfgRes, preferredId)
+          setCatalog({
+            providers: Array.isArray(modelRes?.providers) ? modelRes.providers : [],
+            models: Array.isArray(modelRes?.models) ? modelRes.models : [],
+            source: modelRes?.source || 'fallback',
+          })
+        } catch (e) {
+          setErr(e?.message || L('加载编排配置失败', 'Failed to load orchestrator config'))
+        }
+      }, [applyLoaded])
+
+      useEffect(() => { void loadAll() }, [loadAll])
+
+      useEffect(() => {
+        if (!openPicker) return undefined
+        const onDoc = (e) => {
+          const node = pickerRefs.current && pickerRefs.current[openPicker]
+          if (node && typeof node.contains === 'function' && !node.contains(e.target)) {
+            setOpenPicker('')
+          }
+        }
+        const onKey = (e) => {
+          if (e.key === 'Escape') setOpenPicker('')
+        }
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('mousedown', onDoc)
+        }
+        if (typeof window !== 'undefined' && window.addEventListener) {
+          window.addEventListener('keydown', onKey)
+        }
+        return () => {
+          if (typeof document !== 'undefined' && document.removeEventListener) {
+            document.removeEventListener('mousedown', onDoc)
+          }
+          if (typeof window !== 'undefined' && window.removeEventListener) {
+            window.removeEventListener('keydown', onKey)
+          }
+        }
+      }, [openPicker])
+
+      const modelsByProvider = useMemo(() => {
+        const map = {}
+        const order = []
+        const labels = {}
+        for (const p of (catalog.providers || [])) {
+          if (!p?.id) continue
+          if (!map[p.id]) { map[p.id] = []; order.push(p.id) }
+          labels[p.id] = p.name || p.id
+        }
+        for (const m of (catalog.models || [])) {
+          const prov = m?.provider || ''
+          if (!prov) continue
+          if (!map[prov]) { map[prov] = []; order.push(prov); labels[prov] = m?.providerLabel || prov }
+          map[prov].push(m)
+        }
+        return { order, map, labels }
+      }, [catalog])
+
+      const recommendations = useMemo(
+        () => computeOrchestratorRecommendations(catalog.models || []),
+        [catalog.models],
+      )
+
+      const findModelMeta = (provider, modelId) => {
+        const list = modelsByProvider.map[provider] || []
+        return list.find((m) => m.id === modelId || m.model === modelId) || null
+      }
+
+      const updateTopSwitch = async (patch) => {
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const r = await api('POST', '/orchestrator/config', patch)
+          applyLoaded(r, selectedPresetId)
+          if (typeof patch.enabled === 'boolean') {
+            if (window.__dmpSetOrchestratorEnabled) window.__dmpSetOrchestratorEnabled(patch.enabled)
+            else notifyOrchestratorChanged(patch.enabled)
+          } else {
+            notifyOrchestratorChanged(r?.config?.enabled === true)
+          }
+          setSavedAt(Date.now())
+          setMsg(L('已保存设置。', 'Saved.'))
+        } catch (e) {
+          setErr(e?.message || L('保存失败', 'Save failed'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const savePreset = async () => {
+        if (!draft) return
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const r = await api('POST', '/orchestrator/preset', { ...draft, setActive: true })
+          applyLoaded({ config: r.config, runtimeReady, runtimeMounted }, r.preset?.id || draft.id)
+          notifyOrchestratorChanged(cfg?.enabled === true)
+          setSavedAt(Date.now())
+          setMsg(L('已保存当前编排预设。', 'Preset saved.'))
+        } catch (e) {
+          setErr(e?.message || L('保存预设失败', 'Failed to save preset'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const createPreset = async () => {
+        const name = newPresetName.trim() || L('新预设', 'New preset')
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const base = draft ? clonePreset(draft) : {}
+          delete base.id
+          const r = await api('POST', '/orchestrator/preset', { ...base, name, setActive: true })
+          setNewPresetName('')
+          applyLoaded({ config: r.config, runtimeReady, runtimeMounted }, r.preset?.id)
+          notifyOrchestratorChanged(cfg?.enabled === true)
+          setSavedAt(Date.now())
+          setMsg(L('已创建新预设。', 'Preset created.'))
+        } catch (e) {
+          setErr(e?.message || L('创建预设失败', 'Failed to create preset'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const removePreset = async () => {
+        if (!draft?.id || (cfg?.presets || []).length <= 1) return
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const r = await api('DELETE', '/orchestrator/preset/' + encodeURIComponent(draft.id))
+          applyLoaded({ config: r.config, runtimeReady, runtimeMounted }, r.config?.activePresetId)
+          notifyOrchestratorChanged(cfg?.enabled === true)
+          setSavedAt(Date.now())
+          setMsg(L('已删除预设。', 'Preset deleted.'))
+        } catch (e) {
+          setErr(e?.message || L('删除预设失败', 'Failed to delete preset'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const switchSelectedPreset = (id) => {
+        setSelectedPresetId(id)
+        setOpenPicker('')
+        setDirty(false)
+        const hit = (cfg?.presets || []).find((p) => p.id === id)
+        if (hit) setDraft(clonePreset(hit))
+      }
+
+      const patchDraft = (updater) => {
+        setDirty(true)
+        setMsg('')
+        setDraft((prev) => (typeof updater === 'function' ? updater(prev || {}) : { ...(prev || {}), ...updater }))
+      }
+
+      const applyRecommendation = (rec) => {
+        if (!rec) return
+        patchDraft((prev) => ({
+          ...prev,
+          planner: { ...(rec.planner || {}) },
+          executor: { ...(rec.executor || {}) },
+        }))
+        setOpenPicker('')
+        setErr('')
+        setMsg(L(`已填入推荐配对「${rec.title}」，点击下方「保存配置」生效。`, `Applied "${rec.title}". Click Save config to apply.`))
+      }
+
+      const swapEndpoints = () => {
+        if (!draft) return
+        patchDraft((prev) => ({
+          ...prev,
+          planner: clonePreset(prev.executor || { provider: '', model: '', effort: '' }),
+          executor: clonePreset(prev.planner || { provider: '', model: '', effort: '' }),
+        }))
+        setOpenPicker('')
+        setMsg(L('已互换规划与执行模型，点击「保存配置」生效。', 'Swapped Planner and Executor. Click Save config to apply.'))
+      }
+
+      const renderEndpointPicker = (roleKey, title, subtitle) => {
+        const isExec = roleKey === 'executor'
+        const ep = draft?.[roleKey] || { provider: '', model: '', effort: '' }
+        const provOptions = modelsByProvider.order.slice()
+        if (ep.provider && !provOptions.includes(ep.provider)) provOptions.unshift(ep.provider)
+        const provModels = ep.provider ? (modelsByProvider.map[ep.provider] || []) : []
+        const allModels = catalog.models || []
+        const crossProv = Boolean(searchAllProv[roleKey]) || !ep.provider
+        const query = String(searchQuery[roleKey] || '')
+        const qNorm = query.trim().toLowerCase()
+        const baseList = crossProv ? allModels : provModels
+        const filtered = qNorm
+          ? baseList.filter((m) => {
+            const hay = `${m.name || ''} ${m.id || ''} ${m.providerLabel || ''} ${m.provider || ''} ${m.creditDisplay || ''} ${m.billingDisplay || ''}`.toLowerCase()
+            return hay.includes(qNorm)
+          })
+          : baseList
+        const selectedMeta = findModelMeta(ep.provider, ep.model)
+        const selRate = formatOrchRateText(selectedMeta)
+        const selTone = rateTagTone(selectedMeta)
+        const selCtx = selectedMeta?.contextWindow > 0 ? fmtCtx(selectedMeta.contextWindow) : ''
+        const rawEfforts = Array.isArray(selectedMeta?.efforts) && selectedMeta.efforts.length
+          ? selectedMeta.efforts
+          : [{ id: 'off', name: 'off' }, { id: 'low', name: 'low' }, { id: 'medium', name: 'medium' }, { id: 'high', name: 'high' }]
+        const curEffort = String(ep.effort || '')
+        const effortUnsupported = curEffort !== '' && !rawEfforts.some((ef) => String(ef.id) === curEffort)
+        const isOpen = openPicker === roleKey
+        const setEp = (next) => patchDraft((prev) => ({ ...prev, [roleKey]: { ...(prev[roleKey] || {}), ...next } }))
+        const pickModel = (m) => {
+          if (!m) return
+          const targetId = m.id || m.model
+          const nextEffort = curEffort && Array.isArray(m.efforts) && m.efforts.some((ef) => String(ef.id) === curEffort)
+            ? curEffort
+            : ''
+          setEp({ provider: m.provider, model: targetId, effort: nextEffort })
+          setOpenPicker('')
+        }
+
+        return h('div', { className: 'dmp-orch-card ' + (isExec ? 'exec' : 'plan') },
+          h('div', { className: 'dmp-orch-card-head' },
+            h('span', { className: 'dmp-tag ' + (isExec ? 'ok' : 'accent') }, isExec ? L('执行', 'Exec') : L('规划', 'Plan')),
+            h('span', { style: { fontWeight: 600 } }, title),
+            h('span', { className: 'dmp-grow' }),
+            selRate ? h('span', { className: 'dmp-tag ' + selTone }, selRate) : null,
+            selCtx ? h('span', { className: 'dmp-tag' }, selCtx) : null),
+          h('div', { className: 'dmp-note', style: { margin: 0 } }, subtitle),
+          h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+            h('span', { className: 'dmp-sub' }, L('供应商', 'Provider')),
+            h('select', {
+              className: 'dmp-select',
+              value: ep.provider || '',
+              disabled: busy,
+              onChange: (e) => {
+                const nextProv = e.target.value
+                const first = (modelsByProvider.map[nextProv] || [])[0]
+                setEp({ provider: nextProv, model: first ? (first.id || first.model) : '', effort: '' })
+                setSearchAllProv((prev) => ({ ...prev, [roleKey]: !nextProv }))
+                setSearchQuery((prev) => ({ ...prev, [roleKey]: '' }))
+              },
+            },
+              h('option', { value: '' }, L('— 选择供应商 —', '— Select provider —')),
+              provOptions.map((pid) => {
+                const cnt = (modelsByProvider.map[pid] || []).length
+                return h('option', { key: pid, value: pid }, `${modelsByProvider.labels[pid] || pid}（${cnt}）`)
+              }))),
+          h('div', {
+            ref: (el) => { if (pickerRefs.current) pickerRefs.current[roleKey] = el },
+            style: { display: 'grid', gap: 4, fontSize: 12 },
+          },
+            h('span', { className: 'dmp-sub' }, L('模型（支持搜索）', 'Model (searchable)')),
+            h('div', { className: 'dmp-combo' },
+              h('button', {
+                type: 'button',
+                className: 'dmp-combo-btn',
+                disabled: busy || (!allModels.length && !ep.provider),
+                'aria-expanded': isOpen ? 'true' : 'false',
+                onClick: () => setOpenPicker((cur) => (cur === roleKey ? '' : roleKey)),
+              },
+                h('span', { className: 'dmp-combo-label' },
+                  selectedMeta ? (selectedMeta.name || selectedMeta.id) : (ep.model || L('— 选择或搜索模型 —', '— Select or search model —'))),
+                selRate ? h('span', { className: 'dmp-tag ' + selTone }, selRate) : null,
+                h('span', { className: 'dmp-sub', style: { flex: 'none' } }, isOpen ? '▴' : '▾')),
+              isOpen ? h('div', { className: 'dmp-combo-menu' },
+                h('div', { className: 'dmp-combo-search' },
+                  h('input', {
+                    type: 'text',
+                    className: 'dmp-input',
+                    autoFocus: true,
+                    placeholder: L('搜索模型名 / ID / 供应商 / 倍率…', 'Search name / ID / provider / rate…'),
+                    value: query,
+                    onChange: (e) => setSearchQuery((prev) => ({ ...prev, [roleKey]: e.target.value })),
+                    onKeyDown: (e) => {
+                      if (e.key === 'Escape') setOpenPicker('')
+                      else if (e.key === 'Enter' && filtered.length) {
+                        e.preventDefault()
+                        pickModel(filtered[0])
+                      }
+                    },
+                  }),
+                  query ? h('button', {
+                    type: 'button',
+                    className: 'dmp-btn sm',
+                    title: L('清空搜索', 'Clear search'),
+                    onClick: () => setSearchQuery((prev) => ({ ...prev, [roleKey]: '' })),
+                  }, '×') : null),
+                h('div', { className: 'dmp-inline', style: { justifyContent: 'space-between', padding: '4px 9px', borderBottom: '1px solid var(--dmp-line)', fontSize: 11 } },
+                  h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: crossProv,
+                      onChange: (e) => setSearchAllProv((prev) => ({ ...prev, [roleKey]: e.target.checked })),
+                    }),
+                    h('span', null, L('搜索全部供应商', 'All providers'))),
+                  h('span', { className: 'dmp-sub' }, L(`匹配 ${filtered.length} / ${baseList.length}`, `${filtered.length} / ${baseList.length}`))),
+                h('div', { className: 'dmp-combo-list' },
+                  filtered.length
+                    ? filtered.slice(0, 120).map((m) => {
+                      const mid = m.id || m.model
+                      const activeItem = m.provider === ep.provider && mid === ep.model
+                      const rate = formatOrchRateText(m)
+                      const tone = rateTagTone(m)
+                      const ctx = m.contextWindow > 0 ? fmtCtx(m.contextWindow) : ''
+                      return h('button', {
+                        key: m.provider + '|' + mid,
+                        type: 'button',
+                        className: 'dmp-combo-item' + (activeItem ? ' on' : ''),
+                        onClick: () => pickModel(m),
+                      },
+                        h('span', { className: 'dmp-combo-item-main' },
+                          h('span', { className: 'dmp-combo-item-name' }, m.name || mid),
+                          h('span', { className: 'dmp-combo-item-id' }, crossProv ? `${m.providerLabel || m.provider} · ${mid}` : mid)),
+                        rate ? h('span', { className: 'dmp-tag ' + tone }, rate) : null,
+                        ctx ? h('span', { className: 'dmp-tag' }, ctx) : null)
+                    })
+                    : h('div', { className: 'dmp-empty', style: { padding: 12 } }, L('没有匹配的模型', 'No matching models')))) : null)),
+          h('div', { style: { display: 'grid', gap: 5, fontSize: 12 } },
+            h('span', { className: 'dmp-sub' }, L('思考强度', 'Reasoning effort')),
+            h('div', { className: 'dmp-seg-group' },
+              h('button', {
+                type: 'button',
+                className: 'dmp-seg-btn' + (curEffort === '' ? (' on' + (isExec ? ' exec' : '')) : ''),
+                disabled: busy || !ep.model,
+                onClick: () => setEp({ effort: '' }),
+              }, L('默认', 'Default')),
+              rawEfforts.map((ef) => {
+                const eid = String(ef.id || '')
+                const selected = curEffort === eid
+                return h('button', {
+                  key: eid,
+                  type: 'button',
+                  className: 'dmp-seg-btn' + (selected ? (' on' + (isExec ? ' exec' : '')) : ''),
+                  disabled: busy || !ep.model,
+                  title: ef.name || eid,
+                  onClick: () => setEp({ effort: eid }),
+                }, effortDisplayLabel(eid))
+              }),
+              effortUnsupported ? h('button', {
+                type: 'button',
+                className: 'dmp-seg-btn on' + (isExec ? ' exec' : ''),
+                disabled: busy,
+                title: L('当前模型可能不支持该档位，运行时会自动回退', 'May be unsupported by this model'),
+                onClick: () => setEp({ effort: '' }),
+              }, `${effortDisplayLabel(curEffort)}*`) : null)))
+      }
+
+      if (!cfg || !draft) {
+        return h('div', { className: 'dmp-empty' }, err ? h('div', { className: 'dmp-alert err' }, err) : L('加载双模型编排配置中…', 'Loading orchestrator config…'))
+      }
+
+      const pMeta = findModelMeta(draft.planner?.provider, draft.planner?.model)
+      const eMeta = findModelMeta(draft.executor?.provider, draft.executor?.model)
+      const pRateVal = parseOrchRate(pMeta)
+      const eRateVal = parseOrchRate(eMeta)
+      const pRate = formatOrchRateText(pMeta)
+      const eRate = formatOrchRateText(eMeta)
+      const estSavings = pRateVal > 0 && eRateVal >= 0 && eRateVal < pRateVal && (eRateVal > 0 || isFreeOrchModel(eMeta))
+        ? Math.round(((pRateVal - eRateVal) / pRateVal) * 100)
+        : 0
+      const chipPos = cfg.chipPosition === 'left' ? 'left' : 'right'
+      const runtimeBadge = !cfg.enabled
+        ? h('span', { className: 'dmp-tag' }, L('已关闭', 'Disabled'))
+        : runtimeMounted
+          ? h('span', { className: 'dmp-tag ok' }, L('宿主运行时已就绪', 'Runtime mounted'))
+          : runtimeReady
+            ? h('span', { className: 'dmp-tag warn' }, L('等待挂载', 'Pending mount'))
+            : h('span', { className: 'dmp-tag warn' }, L('等待宿主重启激活', 'Restart host to activate'))
+
+      return h('div', null,
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('双模型编排（Orchestrator）', 'Dual-Model Orchestrator')),
+            runtimeBadge,
+            renderSaveTag({ dirty, busy, savedAt }),
+            pRate || eRate ? h('span', { className: 'dmp-tag accent' }, L(`规划 ${pRate || '默认'} → 执行 ${eRate || '默认'}`, `Plan ${pRate || 'def'} → Exec ${eRate || 'def'}`)) : null,
+            h('span', { className: 'dmp-grow' }),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void loadAll(selectedPresetId, true) }, L('刷新模型', 'Refresh models'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.enabled === true, onClick: () => void updateTopSwitch({ enabled: !cfg.enabled }) }),
+                h('span', null, L('启用双模型编排（显示页签与对话框开关）', 'Enable orchestrator'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.defaultSessionActive === true, onClick: () => void updateTopSwitch({ defaultSessionActive: !cfg.defaultSessionActive }) }),
+                h('span', null, L('新会话默认开启', 'Enable by default for new chats')))),
+            h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+              h('span', { className: 'dmp-sub' }, L('对话框开关位置：', 'Composer toggle position:')),
+              h('div', { className: 'dmp-seg-group' },
+                h('button', {
+                  type: 'button',
+                  className: 'dmp-seg-btn' + (chipPos === 'right' ? ' on' : ''),
+                  disabled: busy,
+                  onClick: () => { if (chipPos !== 'right') void updateTopSwitch({ chipPosition: 'right' }) },
+                }, L('输入框右侧', 'Right side')),
+                h('button', {
+                  type: 'button',
+                  className: 'dmp-seg-btn' + (chipPos === 'left' ? ' on' : ''),
+                  disabled: busy,
+                  onClick: () => { if (chipPos !== 'left') void updateTopSwitch({ chipPosition: 'left' }) },
+                }, L('输入框左侧', 'Left side')))),
+            h('div', { className: 'dmp-note', style: { margin: 0 } },
+              L('自适应两阶段协作：纯问答直接回复；小改动快速交接；复杂任务由强推理规划模型只读调研并产出方案，再交由低倍率执行模型写代码与验证，遇到连续失败或方案偏差时自动交回规划模型复核。',
+                'Adaptive two-phase loop: pure Q&A answered directly, small follow-ups hand off concisely, complex tasks are planned read-only and executed by the faster/lower-rate model.')),
+            h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+              h('span', { className: 'dmp-sub' }, L('当前预设：', 'Preset:')),
+              h('select', {
+                className: 'dmp-select',
+                style: { width: 'auto', minWidth: 180 },
+                value: selectedPresetId,
+                disabled: busy,
+                onChange: (e) => switchSelectedPreset(e.target.value),
+              }, (cfg.presets || []).map((p) => h('option', { key: p.id, value: p.id }, p.name))),
+              h('input', {
+                className: 'dmp-input',
+                style: { width: 150 },
+                placeholder: L('重命名当前预设', 'Rename preset'),
+                value: draft.name || '',
+                onChange: (e) => patchDraft({ name: e.target.value }),
+              }),
+              h('input', {
+                className: 'dmp-input',
+                style: { width: 140 },
+                placeholder: L('新预设名称…', 'New preset name…'),
+                value: newPresetName,
+                onChange: (e) => setNewPresetName(e.target.value),
+              }),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void createPreset() }, L('新建预设', 'New preset')),
+              h('button', { type: 'button', className: 'dmp-btn sm danger', disabled: busy || (cfg.presets || []).length <= 1, onClick: () => void removePreset() }, L('删除预设', 'Delete preset'))))),
+        h('section', { className: 'dmp-section dmp-overflow-visible' },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('模型分配', 'Model assignment')),
+            h('span', { className: 'dmp-row-meta' }, catalog.source === 'live' ? L('来自宿主实时模型列表', 'Live host catalog') : L('来自插件已同步目录', 'Synced plugin catalog')),
+            estSavings > 0 ? h('span', { className: 'dmp-tag ok' }, L(`预计执行省 ~${estSavings}%`, `Est. ~${estSavings}% lower exec rate`)) : null,
+            renderSaveTag({ dirty, busy, savedAt }),
+            h('span', { className: 'dmp-grow' }),
+            dirty ? h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: busy, onClick: () => void savePreset() }, L('保存配置', 'Save config')) : null,
+            h('button', {
+              type: 'button',
+              className: 'dmp-btn sm',
+              disabled: busy || (!draft.planner?.model && !draft.executor?.model),
+              onClick: swapEndpoints,
+            }, L('⇄ 互换规划/执行', '⇄ Swap'))),
+          h('div', { className: 'dmp-section-body' },
+            recommendations.length ? h('div', { style: { marginBottom: 10 } },
+              h('div', { className: 'dmp-sub', style: { marginBottom: 6 } }, L('一键推荐配对（点击自动填入下方，点保存生效）', 'Quick recommended pairs (click to fill below)')),
+              h('div', { className: 'dmp-orch-rec-bar' },
+                recommendations.map((rec) => h('button', {
+                  key: rec.key,
+                  type: 'button',
+                  className: 'dmp-orch-rec',
+                  disabled: busy,
+                  onClick: () => applyRecommendation(rec),
+                },
+                  h('span', { className: 'dmp-orch-rec-top' },
+                    h('span', null, rec.title),
+                    h('span', { className: 'dmp-grow' }),
+                    rec.savingsPct > 0 ? h('span', { className: 'dmp-tag ok' }, L(`省 ${rec.savingsPct}%`, `-${rec.savingsPct}%`)) : null),
+                  h('span', { className: 'dmp-orch-rec-pair' },
+                    `${rec.plannerMeta?.name || rec.planner.model} (${formatOrchRateText(rec.plannerMeta) || '—'}) → ${rec.executorMeta?.name || rec.executor.model} (${formatOrchRateText(rec.executorMeta) || '—'})`))))) : null,
+            h('div', { className: 'dmp-orch-grid' },
+              renderEndpointPicker('planner', L('规划模型（Planner · 强推理 / 只读规划）', 'Planner model'), L('负责调研代码、做架构决策、写清步骤与验证标准；建议选强推理模型。', 'Inspects, decides, and produces actionable plans.')),
+              renderEndpointPicker('executor', L('执行模型（Executor · 快速低倍率 / 编码执行）', 'Executor model'), L('负责按计划改代码、跑测试并汇报结果；建议选速度快或倍率低的模型。', 'Carries out edits and verification against the plan.'))))),
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' }, h('span', null, L('策略与安全护栏', 'Guardrails & cache tuning'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: draft.readOnlyPlanner !== false, onClick: () => patchDraft((prev) => ({ ...prev, readOnlyPlanner: prev.readOnlyPlanner === false })) }),
+                h('span', null, L('规划期只读保护（拦截写入/编辑/删除工具）', 'Read-only planner protection'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: draft.allowDirectQa !== false, onClick: () => patchDraft((prev) => ({ ...prev, allowDirectQa: prev.allowDirectQa === false })) }),
+                h('span', null, L('纯问答由规划模型直接回复', 'Direct answers for pure Q&A')))),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 } },
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('规划期终端命令策略', 'Planner shell mode')),
+                h('select', {
+                  className: 'dmp-select',
+                  value: draft.plannerShellMode || 'readonly',
+                  disabled: busy,
+                  onChange: (e) => patchDraft({ plannerShellMode: e.target.value }),
+                },
+                  h('option', { value: 'readonly' }, L('仅允许只读命令（推荐）', 'Read-only commands only')),
+                  h('option', { value: 'deny' }, L('禁止终端命令（最严）', 'Deny shell commands')),
+                  h('option', { value: 'allow' }, L('全部允许', 'Allow all commands')))),
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('阶段复核步数间隔（0=关闭）', 'Progress review interval')),
+                h('input', {
+                  type: 'number',
+                  min: 0,
+                  max: 200,
+                  className: 'dmp-input',
+                  value: draft.reviewEverySteps ?? 25,
+                  onChange: (e) => patchDraft({ reviewEverySteps: Number(e.target.value) }),
+                })),
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('单轮最大重规划次数', 'Max replans per turn')),
+                h('input', {
+                  type: 'number',
+                  min: 0,
+                  max: 20,
+                  className: 'dmp-input',
+                  value: draft.maxReplans ?? 3,
+                  onChange: (e) => patchDraft({ maxReplans: Number(e.target.value) }),
+                }))),
+            h('div', { className: 'dmp-note', style: { margin: 0 } },
+              L('提示：默认每 25 步触发一次阶段复核，避免过频切换导致 KV 缓存频繁失效；填 0 可关闭定期复核。',
+                'Tip: default 25 steps balances oversight and KV-cache reuse; set 0 to disable scheduled checks.')),
+            err ? h('div', { className: 'dmp-alert err' }, err) : null,
+            msg ? h('div', { className: 'dmp-alert ok' }, msg) : null)),
+        h('div', { className: 'dmp-sticky-save' + (dirty ? ' dirty' : '') },
+          h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy, onClick: () => void savePreset() }, busy ? L('保存中…', 'Saving…') : L('保存配置', 'Save config')),
+          renderSaveTag({ dirty, busy, savedAt }),
+          h('span', { className: 'dmp-sub' }, dirty
+            ? L('修改尚未保存，点击「保存配置」生效', 'Unsaved changes — click Save config to apply')
+            : L('当前配置已保存生效', 'All changes saved'))))
+    }
+
+    /* ───────── 视觉桥接（Vision Bridge · 可选双层） ───────── */
+    function stripVisionProviderPrefix (name, providerLabel) {
+      let s = String(name || '').trim()
+      if (!s) return ''
+      const prefixes = [
+        providerLabel,
+        'WorkBuddy 国际站', 'WorkBuddy 国内站', 'WorkBuddy 国际', 'WorkBuddy 国内', 'WorkBuddy',
+        '网易有道龙虾', '有道龙虾', 'CodeArts 码道', 'CodeArts', 'Qoder 国际站', 'Qoder 国内站', 'Qoder 国际', 'Qoder 国内', 'Qoder', '千问办公', 'Trae 国际站', 'Trae 国内站', 'Trae 国际', 'Trae 国内', 'Trae',
+      ].filter(Boolean)
+      for (const p of prefixes) {
+        const re = new RegExp('^' + p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*[·•\\-–—:/]\\s*', 'i')
+        if (re.test(s)) { s = s.replace(re, '').trim(); break }
+      }
+      // 去掉末尾重复的倍率后缀（如 "Hy4.1 flash · 0.03x"），保留纯模型名
+      s = s.replace(/\s*[·•]\s*(?:免费|\d+(?:\.\d+)?x|按量\/赠额|按量计费|未标倍率)\s*$/i, '').trim()
+      return s || String(name || '').trim()
+    }
+
+    function visionRateNumber (m) {
+      if (!m || typeof m !== 'object') return null
+      if (m.billingDisplay === '免费' || /^0(?:\.0+)?x$/i.test(String(m.creditDisplay || '').trim())) return 0
+      if (typeof m.creditMultiplier === 'number' && Number.isFinite(m.creditMultiplier) && m.creditMultiplier > 0) {
+        return m.creditMultiplier
+      }
+      return null
+    }
+
+    function classifyVisionModel (m) {
+      if (!m || typeof m !== 'object') return null
+      const idText = `${m.id || ''} ${m.name || ''}`
+      const rateNum = visionRateNumber(m)
+      const rateLabel = String(m.creditDisplay || m.billingDisplay || '').trim()
+      const ctxLabel = m.contextWindow > 0 ? fmtCtx(m.contextWindow) : ''
+      const shortName = stripVisionProviderPrefix(m.name || m.id, m.providerLabel)
+      const prov = String(m.provider || '').toLowerCase()
+      const isRestrictedChannel = prov === 'workbuddy-global'
+      const isReliable = !isRestrictedChannel && (
+        ['codearts', 'lobsterai', 'qoder', 'qoder-global', 'qwenwork', 'trae', 'trae-global'].includes(prov) ||
+        m.providerKind === 'apikey'
+      )
+      let tier = 'balanced'
+      let traitTag = L('均衡识图', 'Balanced')
+      let traitTone = ''
+      let traitDesc = L('精度与积分消耗兼顾，适合通用界面与报错截图', 'Balanced OCR accuracy and credit cost')
+      const isFlagship = /(?:^|[-_/.\s])(max|pro|ultra|ultimate|opus|sonnet|gpt-5|gpt-4o(?!-mini)|gemini-2\.5-pro|gemini-3|glm-5\.4|kimi-k3(?!\.2-flash)|claude|qwen4-max|qwen3\.8-max)/i.test(idText) && !/flash|mini|lite|fast|efficient/i.test(idText)
+      const isEconomy = (rateNum === 0) || (rateNum !== null && rateNum <= 0.12) || /(?:^|[-_/.\s])(flash|mini|lite|fast|efficient|nano|haiku|turbo)/i.test(idText)
+      if (isFlagship && (rateNum === null || rateNum >= 0.25)) {
+        tier = 'flagship'
+        traitTag = L('高精旗舰', 'Flagship')
+        traitTone = 'accent'
+        traitDesc = L('高精度 OCR、复杂图表与长代码截图', 'High-accuracy OCR & complex UI/code')
+      } else if (isEconomy) {
+        tier = 'economy'
+        traitTag = L('极速省积分', 'Fast & low cost')
+        traitTone = 'ok'
+        traitDesc = L('低倍率快速转写，适合日常截图与高频发图', 'Low-cost fast transcription for daily screenshots')
+      }
+      const suitBonus = isReliable ? 0 : (isRestrictedChannel ? 500 : 120)
+      return {
+        tier,
+        traitTag,
+        traitTone,
+        traitDesc,
+        rateNum,
+        rateLabel,
+        ctxLabel,
+        shortName,
+        isReliable,
+        isRestrictedChannel,
+        suitBonus,
+      }
+    }
+
+    function computeVisionRecommendations (models) {
+      const list = Array.isArray(models) ? models : []
+      const multi = list
+        .filter((m) => m && m.multimodal === true)
+        .map((m) => ({ m, c: classifyVisionModel(m) }))
+      if (!multi.length) return []
+
+      const familyKey = (x) => {
+        const bare = String(x.m.id || '').split('/').pop().toLowerCase()
+        return bare.replace(/-(?:paid|sg|preview|latest|\d{4,})$/g, '')
+      }
+      const rateScore = (x) => (x.c.rateNum !== null ? x.c.rateNum : 99)
+      const ctxVal = (x) => Number(x.m.contextWindow || 0)
+
+      const pickDeepFor = (fastItem, usedDeepIds) => {
+        const cands = multi
+          .filter((x) => x.m.id !== fastItem.m.id && familyKey(x) !== familyKey(fastItem))
+          .slice()
+          .sort((a, b) => {
+            if (a.c.suitBonus !== b.c.suitBonus) return a.c.suitBonus - b.c.suitBonus
+            const tierRank = (t) => (t === 'flagship' ? 0 : (t === 'balanced' ? 1 : 2))
+            if (tierRank(a.c.tier) !== tierRank(b.c.tier)) return tierRank(a.c.tier) - tierRank(b.c.tier)
+            const usedA = usedDeepIds.has(a.m.id) ? 1 : 0
+            const usedB = usedDeepIds.has(b.m.id) ? 1 : 0
+            if (usedA !== usedB) return usedA - usedB
+            return ctxVal(b) - ctxVal(a) || rateScore(a) - rateScore(b)
+          })
+        return cands[0] || null
+      }
+
+      const pickFallback = (fastItem, deepItem, usedFallbackIds) => {
+        const excludeIds = new Set([fastItem.m.id, deepItem?.m?.id].filter(Boolean))
+        const excludeFams = new Set([familyKey(fastItem), deepItem ? familyKey(deepItem) : ''].filter(Boolean))
+        const cands = multi
+          .filter((x) => !excludeIds.has(x.m.id) && !excludeFams.has(familyKey(x)))
+          .slice()
+          .sort((a, b) => {
+            const diffFastA = a.m.provider !== fastItem.m.provider ? 0 : 1
+            const diffFastB = b.m.provider !== fastItem.m.provider ? 0 : 1
+            if (diffFastA !== diffFastB) return diffFastA - diffFastB
+            const diffDeepA = (deepItem && a.m.provider !== deepItem.m.provider) ? 0 : 1
+            const diffDeepB = (deepItem && b.m.provider !== deepItem.m.provider) ? 0 : 1
+            if (diffDeepA !== diffDeepB) return diffDeepA - diffDeepB
+            if (a.c.suitBonus !== b.c.suitBonus) return a.c.suitBonus - b.c.suitBonus
+            const usedA = usedFallbackIds.has(a.m.id) ? 1 : 0
+            const usedB = usedFallbackIds.has(b.m.id) ? 1 : 0
+            if (usedA !== usedB) return usedA - usedB
+            return rateScore(a) - rateScore(b) || ctxVal(b) - ctxVal(a)
+          })
+        return cands[0] || null
+      }
+
+      const byEconomy = multi.slice().sort((a, b) =>
+        a.c.suitBonus - b.c.suitBonus ||
+        (a.c.tier === 'economy' ? 0 : 1) - (b.c.tier === 'economy' ? 0 : 1) ||
+        rateScore(a) - rateScore(b) ||
+        ctxVal(b) - ctxVal(a))
+      const byBalanced = multi.slice().sort((a, b) =>
+        a.c.suitBonus - b.c.suitBonus ||
+        (a.c.tier === 'balanced' ? 0 : (a.c.tier === 'economy' ? 1 : 2)) - (b.c.tier === 'balanced' ? 0 : (b.c.tier === 'economy' ? 1 : 2)) ||
+        (a.c.rateNum !== null && a.c.rateNum >= 0.08 && a.c.rateNum <= 0.6 ? 0 : 1) - (b.c.rateNum !== null && b.c.rateNum >= 0.08 && b.c.rateNum <= 0.6 ? 0 : 1) ||
+        ctxVal(b) - ctxVal(a) ||
+        rateScore(a) - rateScore(b))
+      const byFlagship = multi.slice().sort((a, b) =>
+        a.c.suitBonus - b.c.suitBonus ||
+        (a.c.tier === 'flagship' ? 0 : 1) - (b.c.tier === 'flagship' ? 0 : 1) ||
+        ctxVal(b) - ctxVal(a) ||
+        rateScore(a) - rateScore(b))
+
+      const out = []
+      const usedPrimaryIds = new Set()
+      const usedDeepIds = new Set()
+      const usedFamilies = new Set()
+      const usedFallbackIds = new Set()
+      const pickUnique = (arr, preferDiffProvFrom) => {
+        if (preferDiffProvFrom) {
+          const hit = arr.find((x) => !usedPrimaryIds.has(x.m.id) && !usedFamilies.has(familyKey(x)) && x.m.provider !== preferDiffProvFrom)
+          if (hit) return hit
+        }
+        return arr.find((x) => !usedPrimaryIds.has(x.m.id) && !usedFamilies.has(familyKey(x))) ||
+          arr.find((x) => !usedPrimaryIds.has(x.m.id)) ||
+          null
+      }
+
+      const pushRec = (key, title, badgePrefix, tone, desc, fastItem, deepOverride) => {
+        if (!fastItem) return
+        usedPrimaryIds.add(fastItem.m.id)
+        usedFamilies.add(familyKey(fastItem))
+        const deepItem = (deepOverride && deepOverride.m.id !== fastItem.m.id) ? deepOverride : pickDeepFor(fastItem, usedDeepIds)
+        if (deepItem) usedDeepIds.add(deepItem.m.id)
+        const fbItem = pickFallback(fastItem, deepItem, usedFallbackIds)
+        if (fbItem) usedFallbackIds.add(fbItem.m.id)
+        const rateTxt = fastItem.c.rateLabel || ''
+        out.push({
+          key,
+          title,
+          badge: rateTxt ? `${badgePrefix} · ${rateTxt}` : badgePrefix,
+          tone,
+          desc,
+          fast: fastItem.m,
+          fastClass: fastItem.c,
+          deep: deepItem?.m || null,
+          deepClass: deepItem?.c || null,
+          fallback: fbItem?.m || null,
+          fallbackClass: fbItem?.c || null,
+        })
+      }
+
+      const ecoFast = pickUnique(byEconomy, '')
+      const balDeep = byBalanced.find((x) => x.m.id !== ecoFast?.m?.id && familyKey(x) !== (ecoFast ? familyKey(ecoFast) : '')) || null
+      pushRec(
+        'economy',
+        L('极致省积分', 'Lowest cost'),
+        L('最省', 'Low'),
+        'ok',
+        L('粗读极速省钱 + 均衡细读 + 跨供应商备用', 'Ultra-fast coarse + balanced deep + cross-provider fallback'),
+        ecoFast,
+        balDeep,
+      )
+      const balFast = pickUnique(byBalanced, ecoFast?.m?.provider || '')
+      const flagDeep = byFlagship.find((x) => x.m.id !== balFast?.m?.id && familyKey(x) !== (balFast ? familyKey(balFast) : '')) || null
+      pushRec(
+        'balanced',
+        L('均衡识图', 'Balanced'),
+        L('均衡', 'Bal'),
+        '',
+        L('均衡粗读 + 旗舰细读 + 跨供应商秒切', 'Balanced coarse + flagship deep + instant fallback'),
+        balFast,
+        flagDeep,
+      )
+      const flagMain = pickUnique(byFlagship, balFast?.m?.provider || '')
+      const fastForFlag = byEconomy.find((x) => x.m.id !== flagMain?.m?.id && x.m.provider !== flagMain?.m?.provider) || byEconomy[0] || null
+      pushRec(
+        'flagship',
+        L('高精旗舰', 'Flagship'),
+        L('高精', 'Pro'),
+        'accent',
+        L('快模型粗扫 + 旗舰模型精读 + 异源兜底', 'Fast coarse + top flagship deep + diverse fallback'),
+        fastForFlag && flagMain && fastForFlag.m.id !== flagMain.m.id ? fastForFlag : flagMain,
+        flagMain,
+      )
+      return out
+    }
+
+    function VisionBridgeTab () {
+      const [status, setStatus] = useState(null)
+      const [cfg, setCfg] = useState(null)
+      const [selectedPresetId, setSelectedPresetId] = useState('')
+      const [draft, setDraft] = useState(null)
+      const [newPresetName, setNewPresetName] = useState('')
+      const [models, setModels] = useState([])
+      const [openPicker, setOpenPicker] = useState('')
+      const [slotProvider, setSlotProvider] = useState({ fast: '', deep: '', fallback: '' })
+      const [searchQ, setSearchQ] = useState({ fast: '', deep: '', fallback: '' })
+      const [searchAllProv, setSearchAllProv] = useState({ fast: false, deep: false, fallback: false })
+      const [onlyMultimodal, setOnlyMultimodal] = useState({ fast: true, deep: true, fallback: true })
+      const [busy, setBusy] = useState(false)
+      const [testingSlot, setTestingSlot] = useState('')
+      const [dirty, setDirty] = useState(false)
+      const [savedAt, setSavedAt] = useState(null)
+      const [err, setErr] = useState('')
+      const [msg, setMsg] = useState('')
+      const [testOut, setTestOut] = useState(null)
+      const pickerRefs = useRef({ fast: null, deep: null, fallback: null })
+
+      const syncProvidersFromPreset = (hit, curList) => {
+        const fastId = hit?.primaryFastModel || hit?.primaryModel || ''
+        const deepId = hit?.primaryDeepModel || ''
+        const fbId = hit?.fallbackModel || ''
+        const f1 = curList.find((m) => m.id === fastId)
+        const f2 = curList.find((m) => m.id === deepId)
+        const f3 = curList.find((m) => m.id === fbId)
+        setSlotProvider({
+          fast: f1?.provider || '',
+          deep: f2?.provider || '',
+          fallback: f3?.provider || '',
+        })
+      }
+
+      const applyLoaded = useCallback((stRes, list, preferredId) => {
+        const c = stRes?.config || null
+        if (!c) return
+        setStatus(stRes)
+        setCfg(c)
+        const presets = Array.isArray(c.presets) && c.presets.length
+          ? c.presets
+          : [{
+              id: 'default',
+              name: L('默认视觉识图', 'Default Vision'),
+              primaryFastModel: c.primaryFastModel || c.primaryModel || '',
+              primaryDeepModel: c.primaryDeepModel || '',
+              primaryModel: c.primaryModel || '',
+              fallbackModel: c.fallbackModel || '',
+              autoDeepOnComplex: c.autoDeepOnComplex !== false,
+              mode: c.mode || 'auto',
+              maxConcurrency: c.maxConcurrency ?? 3,
+              maxOutputTokens: c.maxOutputTokens ?? 1024,
+              timeoutMs: c.timeoutMs ?? 45000,
+              customPrompt: c.customPrompt || '',
+            }]
+        const targetId = preferredId && presets.some((p) => p.id === preferredId)
+          ? preferredId
+          : (c.activePresetId || presets[0].id)
+        const hit = presets.find((p) => p.id === targetId) || presets[0]
+        setSelectedPresetId(targetId)
+        setDraft({
+          ...hit,
+          primaryFastModel: hit.primaryFastModel || hit.primaryModel || '',
+          primaryDeepModel: hit.primaryDeepModel || '',
+          autoDeepOnComplex: hit.autoDeepOnComplex !== false,
+        })
+        syncProvidersFromPreset(hit, Array.isArray(list) ? list : models)
+        setDirty(false)
+      }, [models])
+
+      const loadAll = useCallback(async (preferredId) => {
+        setErr('')
+        try {
+          const [st, cat] = await Promise.all([
+            api('GET', '/vision-bridge/config'),
+            api('GET', '/vision-bridge/models').catch(() => ({ models: [] })),
+          ])
+          const list = Array.isArray(cat?.models) ? cat.models : []
+          setModels(list)
+          applyLoaded(st, list, preferredId)
+        } catch (e) {
+          setErr(e?.message || L('加载视觉桥接配置失败', 'Failed to load vision bridge config'))
+        }
+      }, [applyLoaded])
+
+      useEffect(() => { void loadAll() }, [])
+
+      useEffect(() => {
+        if (!openPicker) return undefined
+        const onDoc = (e) => {
+          const node = pickerRefs.current && pickerRefs.current[openPicker]
+          if (node && typeof node.contains === 'function' && !node.contains(e.target)) {
+            setOpenPicker('')
+          }
+        }
+        const onKey = (e) => {
+          if (e.key === 'Escape') setOpenPicker('')
+        }
+        if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('mousedown', onDoc)
+        if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('keydown', onKey)
+        return () => {
+          if (typeof document !== 'undefined' && document.removeEventListener) document.removeEventListener('mousedown', onDoc)
+          if (typeof window !== 'undefined' && window.removeEventListener) window.removeEventListener('keydown', onKey)
+        }
+      }, [openPicker])
+
+      const patchDraft = (patch) => {
+        setDraft((prev) => ({ ...(prev || {}), ...patch }))
+        setDirty(true)
+        setMsg('')
+      }
+
+      const updateTopSwitch = async (patch) => {
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const res = await api('POST', '/vision-bridge/config', patch)
+          if (patch.activePresetId !== undefined) {
+            applyLoaded(res, models, patch.activePresetId)
+          } else {
+            setStatus(res)
+            setCfg(res?.config || cfg)
+          }
+          if (typeof patch.enabled === 'boolean') {
+            if (typeof window.__dmpSetVisionEnabled === 'function') window.__dmpSetVisionEnabled(patch.enabled)
+            else notifyVisionChanged(patch.enabled)
+          } else {
+            notifyVisionChanged(res?.config?.enabled === true)
+          }
+          setSavedAt(Date.now())
+          setMsg(L('已保存设置。', 'Saved.'))
+        } catch (e) {
+          setErr(e?.message || L('保存设置失败', 'Failed to save'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const savePreset = async () => {
+        if (!draft) return
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const res = await api('POST', '/vision-bridge/preset', { ...draft, setActive: true })
+          applyLoaded(res, models, res?.preset?.id || draft.id)
+          notifyVisionChanged(res?.config?.enabled === true)
+          setSavedAt(Date.now())
+          setMsg(L('已保存当前视觉桥接预设。', 'Vision preset saved.'))
+        } catch (e) {
+          setErr(e?.message || L('保存视觉预设失败', 'Failed to save vision preset'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const createPreset = async () => {
+        const name = newPresetName.trim() || L('新视觉预设', 'New vision preset')
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const base = draft ? { ...draft } : {}
+          delete base.id
+          const res = await api('POST', '/vision-bridge/preset', { ...base, name, setActive: true })
+          setNewPresetName('')
+          applyLoaded(res, models, res?.preset?.id)
+          notifyVisionChanged(res?.config?.enabled === true)
+          setSavedAt(Date.now())
+          setMsg(L('已创建新视觉预设。', 'Vision preset created.'))
+        } catch (e) {
+          setErr(e?.message || L('创建视觉预设失败', 'Failed to create vision preset'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const removePreset = async () => {
+        if (!draft?.id || (cfg?.presets || []).length <= 1) return
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const res = await api('DELETE', '/vision-bridge/preset/' + encodeURIComponent(draft.id))
+          applyLoaded(res, models, res?.config?.activePresetId)
+          notifyVisionChanged(res?.config?.enabled === true)
+          setSavedAt(Date.now())
+          setMsg(L('已删除视觉预设。', 'Vision preset deleted.'))
+        } catch (e) {
+          setErr(e?.message || L('删除视觉预设失败', 'Failed to delete vision preset'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const switchSelectedPreset = (id) => {
+        setSelectedPresetId(id)
+        setOpenPicker('')
+        setDirty(false)
+        const hit = (cfg?.presets || []).find((p) => p.id === id)
+        if (hit) {
+          setDraft({
+            ...hit,
+            primaryFastModel: hit.primaryFastModel || hit.primaryModel || '',
+            primaryDeepModel: hit.primaryDeepModel || '',
+            autoDeepOnComplex: hit.autoDeepOnComplex !== false,
+          })
+          syncProvidersFromPreset(hit, models)
+        }
+      }
+
+      const runTest = async (which) => {
+        const model = which === 'fallback'
+          ? (draft?.fallbackModel || '')
+          : (which === 'deep' ? (draft?.primaryDeepModel || '') : (draft?.primaryFastModel || draft?.primaryModel || ''))
+        const detail = which === 'deep' ? 'deep' : 'fast'
+        if (!model) {
+          setErr(L('请先选择要测试的视觉模型。', 'Select a vision model first.'))
+          return
+        }
+        setTestingSlot(which); setErr(''); setTestOut(null)
+        try {
+          const res = await api('POST', '/vision-bridge/test', { model, detail })
+          setTestOut({ ...res, slot: which })
+        } catch (e) {
+          setTestOut({ ok: false, slot: which, model, ms: 0, error: e?.message || L('视觉模型测试异常', 'Vision model test error') })
+        } finally {
+          setTestingSlot('')
+        }
+      }
+
+      const clearVisionCache = async () => {
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const res = await api('POST', '/vision-bridge/cache/clear', {})
+          setStatus(res)
+          setMsg(L('已清空识图描述缓存与图片内存缓存。', 'Vision description and image caches cleared.'))
+        } catch (e) {
+          setErr(e?.message || L('清空缓存失败', 'Failed to clear cache'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const providersInfo = useMemo(() => {
+        const map = {}
+        const mmCount = {}
+        const order = []
+        const labels = {}
+        for (const m of models) {
+          const pid = m?.provider || ''
+          if (!pid) continue
+          if (!map[pid]) { map[pid] = []; mmCount[pid] = 0; order.push(pid); labels[pid] = m.providerLabel || pid }
+          map[pid].push(m)
+          if (m.multimodal === true) mmCount[pid] += 1
+        }
+        order.sort((a, b) => (mmCount[b] - mmCount[a]) || String(labels[a] || a).localeCompare(String(labels[b] || b), 'zh'))
+        return { order, map, mmCount, labels }
+      }, [models])
+
+      const recs = useMemo(() => computeVisionRecommendations(models), [models])
+      const findMeta = (id) => models.find((m) => m.id === id) || null
+
+      const applyRecommendation = (rec) => {
+        if (!rec?.fast) return
+        const patch = {
+          primaryFastModel: rec.fast.id,
+          primaryModel: rec.fast.id,
+          ...(rec.deep ? { primaryDeepModel: rec.deep.id } : {}),
+          ...(rec.fallback ? { fallbackModel: rec.fallback.id } : {}),
+        }
+        patchDraft(patch)
+        setSlotProvider({
+          fast: rec.fast.provider || '',
+          deep: rec.deep?.provider || '',
+          fallback: rec.fallback?.provider || '',
+        })
+        setOpenPicker('')
+        setErr('')
+        const fastTxt = rec.fastClass?.shortName || rec.fast.id
+        const deepTxt = rec.deep ? (rec.deepClass?.shortName || rec.deep.id) : '—'
+        const fbTxt = rec.fallback ? (rec.fallbackClass?.shortName || rec.fallback.id) : '—'
+        setMsg(L(`已填入「${rec.title}」：粗读 ${fastTxt} · 细读 ${deepTxt} → 备用 ${fbTxt}，点击下方「保存配置」生效。`, `Applied "${rec.title}": Fast ${fastTxt} · Deep ${deepTxt} → Fallback ${fbTxt}. Click Save config.`))
+      }
+
+      const swapFastDeep = () => {
+        const fastM = String(draft?.primaryFastModel || draft?.primaryModel || '')
+        const deepM = String(draft?.primaryDeepModel || '')
+        if (!fastM && !deepM) return
+        patchDraft({ primaryFastModel: deepM, primaryDeepModel: fastM, primaryModel: deepM || fastM })
+        setSlotProvider((prev) => ({ ...prev, fast: prev.deep || '', deep: prev.fast || '' }))
+        setOpenPicker('')
+        setMsg(L('已互换粗读与细读模型，点击「保存配置」生效。', 'Swapped Coarse and Fine models. Click Save config.'))
+      }
+
+      const slotMeta = (slotKey) => {
+        if (slotKey === 'deep') return { field: 'primaryDeepModel', tag: L('主·细读', 'Deep'), tagCls: 'accent', cardCls: 'plan', testLabel: L('测试细读', 'Test') }
+        if (slotKey === 'fallback') return { field: 'fallbackModel', tag: L('备用秒切', 'Fallback'), tagCls: 'ok', cardCls: 'exec', testLabel: L('测试备用', 'Test') }
+        return { field: 'primaryFastModel', tag: L('主·粗读', 'Fast'), tagCls: 'accent', cardCls: 'plan', testLabel: L('测试粗读', 'Test') }
+      }
+
+      const renderModelSlot = (slotKey, title, subtitle) => {
+        const sm = slotMeta(slotKey)
+        const field = sm.field
+        const val = String(draft?.[field] || (slotKey === 'fast' ? (draft?.primaryModel || '') : ''))
+        const meta = val ? findMeta(val) : null
+        const trait = meta ? classifyVisionModel(meta) : null
+        const curProv = slotProvider[slotKey] !== undefined ? slotProvider[slotKey] : (meta?.provider || '')
+        const isOpen = openPicker === slotKey
+        const crossProv = Boolean(searchAllProv[slotKey]) || !curProv
+        const mmOnly = onlyMultimodal[slotKey] !== false
+        const qNorm = String(searchQ[slotKey] || '').trim().toLowerCase()
+        const baseList = crossProv ? models : (providersInfo.map[curProv] || [])
+        const scopedList = mmOnly ? baseList.filter((m) => m.multimodal === true) : baseList
+        const filtered = qNorm
+          ? scopedList.filter((m) => `${m.name || ''} ${m.id || ''} ${m.providerLabel || ''} ${m.creditDisplay || ''} ${m.billingDisplay || ''}`.toLowerCase().includes(qNorm))
+          : scopedList
+        const isTesting = testingSlot === slotKey
+        const updateField = (nextId) => {
+          patchDraft(slotKey === 'fast' ? { primaryFastModel: nextId, primaryModel: nextId } : { [field]: nextId })
+        }
+        const pickModel = (m) => {
+          if (!m) return
+          updateField(m.id)
+          setSlotProvider((prev) => ({ ...prev, [slotKey]: m.provider || '' }))
+          setOpenPicker('')
+        }
+
+        return h('div', { className: 'dmp-orch-card ' + sm.cardCls },
+          h('div', { className: 'dmp-orch-card-head' },
+            h('span', { className: 'dmp-tag ' + sm.tagCls }, sm.tag),
+            h('span', { style: { fontWeight: 600 } }, title),
+            h('span', { className: 'dmp-grow' }),
+            trait ? h('span', { className: 'dmp-tag ' + (trait.traitTone || '') }, trait.traitTag) : null,
+            meta && !meta.multimodal ? h('span', { className: 'dmp-tag warn' }, L('非多模态', 'Text')) : null,
+            trait?.rateLabel ? h('span', { className: 'dmp-tag' }, trait.rateLabel) : null,
+            trait?.ctxLabel ? h('span', { className: 'dmp-tag' }, trait.ctxLabel) : null),
+          meta && trait
+            ? h('div', { className: 'dmp-note', style: { margin: 0 } },
+              L(`特点：${trait.traitTag} · ${trait.traitDesc}（${meta.providerLabel || meta.provider}${trait.rateLabel ? ' · ' + trait.rateLabel : ''}${trait.ctxLabel ? ' · ' + trait.ctxLabel : ''}）`,
+                `Traits: ${trait.traitTag} · ${trait.traitDesc} (${meta.providerLabel || meta.provider})`),
+              trait.isRestrictedChannel
+                ? h('span', { style: { color: 'var(--dmp-warn)', display: 'block', marginTop: 2 } },
+                  L('提示：该渠道可能触发 11128 客户端校验拦截，若测试报错请改选其他供应商。', 'Note: this channel may return 11128 verification errors.'))
+                : null)
+            : h('div', { className: 'dmp-note', style: { margin: 0 } }, subtitle),
+          h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+            h('span', { className: 'dmp-sub' }, L('供应商', 'Provider')),
+            h('select', {
+              className: 'dmp-select',
+              value: curProv,
+              disabled: busy,
+              onChange: (e) => {
+                const nextProv = e.target.value
+                setSlotProvider((prev) => ({ ...prev, [slotKey]: nextProv }))
+                setSearchAllProv((prev) => ({ ...prev, [slotKey]: !nextProv }))
+                setSearchQ((prev) => ({ ...prev, [slotKey]: '' }))
+                if (nextProv) {
+                  const arr = providersInfo.map[nextProv] || []
+                  const topMm = arr.find((m) => m.multimodal === true) || arr[0]
+                  if (topMm && (!meta || meta.provider !== nextProv)) {
+                    updateField(topMm.id)
+                  }
+                }
+              },
+            },
+              h('option', { value: '' }, L(`全部供应商（${models.filter((m) => m.multimodal === true).length} 个多模态）`, `All providers (${models.filter((m) => m.multimodal === true).length} vision)`)),
+              providersInfo.order.map((pid) => h('option', { key: pid, value: pid },
+                `${providersInfo.labels[pid] || pid}（${providersInfo.mmCount[pid]}/${providersInfo.map[pid].length} 多模态）`)))),
+          h('div', {
+            ref: (el) => { if (pickerRefs.current) pickerRefs.current[slotKey] = el },
+            style: { display: 'grid', gap: 4, fontSize: 12 },
+          },
+            h('span', { className: 'dmp-sub' }, L('模型（支持搜索）', 'Model (searchable)')),
+            h('div', { className: 'dmp-combo' },
+              h('button', {
+                type: 'button',
+                className: 'dmp-combo-btn',
+                disabled: busy,
+                'aria-expanded': isOpen ? 'true' : 'false',
+                onClick: () => setOpenPicker(isOpen ? '' : slotKey),
+              },
+                h('span', { className: 'dmp-combo-label' }, meta ? (trait?.shortName || meta.name || meta.id) : (val || L('— 选择多模态模型 —', '— Select vision model —'))),
+                trait?.rateLabel ? h('span', { className: 'dmp-tag ' + (trait.traitTone || '') }, trait.rateLabel) : null,
+                h('span', { className: 'dmp-sub', style: { flex: 'none' } }, isOpen ? '▲' : '▼')),
+              isOpen ? h('div', { className: 'dmp-combo-menu' },
+                h('div', { className: 'dmp-combo-search' },
+                  h('input', {
+                    type: 'text',
+                    className: 'dmp-input',
+                    autoFocus: true,
+                    style: { flex: 1 },
+                    placeholder: L('搜索多模态模型、供应商或倍率…', 'Search models, providers, rates…'),
+                    value: searchQ[slotKey] || '',
+                    onChange: (e) => setSearchQ((prev) => ({ ...prev, [slotKey]: e.target.value })),
+                    onKeyDown: (e) => {
+                      if (e.key === 'Escape') setOpenPicker('')
+                      else if (e.key === 'Enter' && filtered.length) {
+                        e.preventDefault()
+                        pickModel(filtered[0])
+                      }
+                    },
+                  }),
+                  val ? h('button', {
+                    type: 'button',
+                    className: 'dmp-btn sm',
+                    onClick: () => { updateField(''); setOpenPicker('') },
+                  }, L('清空', 'Clear')) : null),
+                h('div', { className: 'dmp-inline', style: { justifyContent: 'space-between', padding: '4px 9px', borderBottom: '1px solid var(--dmp-line)', fontSize: 11 } },
+                  h('div', { className: 'dmp-inline', style: { gap: 10 } },
+                    h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: crossProv,
+                        onChange: (e) => setSearchAllProv((prev) => ({ ...prev, [slotKey]: e.target.checked })),
+                      }),
+                      h('span', null, L('搜索全部供应商', 'All providers'))),
+                    h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: mmOnly,
+                        onChange: (e) => setOnlyMultimodal((prev) => ({ ...prev, [slotKey]: e.target.checked })),
+                      }),
+                      h('span', null, L('仅看多模态', 'Vision only')))),
+                  h('span', { className: 'dmp-sub' }, L(`${filtered.length} / ${scopedList.length}`, `${filtered.length} / ${scopedList.length}`))),
+                h('div', { className: 'dmp-combo-list' },
+                  filtered.length ? filtered.slice(0, 100).map((m) => {
+                    const mc = classifyVisionModel(m)
+                    return h('button', {
+                      key: m.id,
+                      type: 'button',
+                      className: 'dmp-combo-item' + (m.id === val ? ' on' : ''),
+                      onClick: () => pickModel(m),
+                    },
+                      h('span', { className: 'dmp-combo-item-main' },
+                        h('span', { className: 'dmp-combo-item-name' }, mc?.shortName || m.name || m.id),
+                        h('span', { className: 'dmp-combo-item-id' }, `${m.providerLabel || m.provider} · ${m.id}`)),
+                      mc ? h('span', { className: 'dmp-tag ' + (mc.traitTone || '') }, mc.traitTag) : null,
+                      m.multimodal ? h('span', { className: 'dmp-tag ok' }, L('多模态', 'V')) : null,
+                      mc?.rateLabel ? h('span', { className: 'dmp-tag' }, mc.rateLabel) : null,
+                      mc?.ctxLabel ? h('span', { className: 'dmp-tag' }, mc.ctxLabel) : null)
+                  })
+                    : h('div', { className: 'dmp-empty', style: { padding: 10 } }, L('无匹配模型', 'No matching models')))) : null)),
+          h('div', { className: 'dmp-inline', style: { gap: 6 } },
+            h('input', {
+              type: 'text',
+              className: 'dmp-input',
+              style: { flex: 1, fontSize: 12 },
+              placeholder: L('也可直接填模型别名（如 codearts/glm-5.3-flash）', 'Or enter model alias directly'),
+              value: val,
+              onChange: (e) => {
+                const nextId = e.target.value
+                updateField(nextId)
+                const hit = findMeta(nextId)
+                if (hit?.provider) setSlotProvider((prev) => ({ ...prev, [slotKey]: hit.provider }))
+              },
+            }),
+            h('button', {
+              type: 'button',
+              className: 'dmp-btn sm',
+              disabled: Boolean(testingSlot) || !val,
+              onClick: () => void runTest(slotKey),
+            }, isTesting ? L('测试中…', 'Testing…') : sm.testLabel)))
+      }
+
+      if (!cfg || !draft) {
+        return h('div', { className: 'dmp-empty' }, err ? h('div', { className: 'dmp-alert err' }, err) : L('加载视觉桥接配置中…', 'Loading vision bridge config…'))
+      }
+
+      const st = status?.stats || {}
+      const cache = status?.cache || {}
+      const degraded = Array.isArray(status?.degradedModels) ? status.degradedModels : []
+      const multiCount = models.filter((m) => m.multimodal === true).length
+      const testSlotLabel = testOut?.slot === 'fallback'
+        ? L('备用视觉模型', 'Fallback')
+        : (testOut?.slot === 'deep' ? L('主·细读模型', 'Primary Deep') : L('主·粗读模型', 'Primary Fast'))
+      const chipPos = cfg.chipPosition === 'left' ? 'left' : 'right'
+      const fastMetaHead = (draft.primaryFastModel || draft.primaryModel) ? findMeta(draft.primaryFastModel || draft.primaryModel) : null
+      const deepMetaHead = draft.primaryDeepModel ? findMeta(draft.primaryDeepModel) : null
+      const fbMetaHead = draft.fallbackModel ? findMeta(draft.fallbackModel) : null
+      const fastRateHead = fastMetaHead ? (fastMetaHead.creditDisplay || fastMetaHead.billingDisplay || '') : ''
+      const deepRateHead = deepMetaHead ? (deepMetaHead.creditDisplay || deepMetaHead.billingDisplay || '') : ''
+      const fbRateHead = fbMetaHead ? (fbMetaHead.creditDisplay || fbMetaHead.billingDisplay || '') : ''
+      const runtimeBadge = !cfg.enabled
+        ? h('span', { className: 'dmp-tag' }, L('已关闭', 'Disabled'))
+        : cfg.active === false
+          ? h('span', { className: 'dmp-tag warn' }, L('已暂停', 'Paused'))
+          : degraded.length
+            ? h('span', { className: 'dmp-tag warn' }, L('备用接管中', 'Failover active'))
+            : status?.toolMounted
+              ? h('span', { className: 'dmp-tag ok' }, L('追问工具已挂载', 'Tool mounted'))
+              : h('span', { className: 'dmp-tag accent' }, L('仅网关第一层', 'Gateway only'))
+      return h('div', null,
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('视觉桥接（Vision Bridge · 主粗细 + 备秒切）', 'Vision Bridge (Coarse/Fine + Instant Fallback)')),
+            runtimeBadge,
+            renderSaveTag({ dirty, busy, savedAt }),
+            (fastRateHead || deepRateHead || fbRateHead) ? h('span', { className: 'dmp-tag accent' }, L(`粗 ${fastRateHead || '—'} · 细 ${deepRateHead || '—'} → 备 ${fbRateHead || '—'}`, `F ${fastRateHead || '—'} · D ${deepRateHead || '—'} → B ${fbRateHead || '—'}`)) : null,
+            h('span', { className: 'dmp-grow' }),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void loadAll(selectedPresetId) }, L('刷新模型', 'Refresh models'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap' } },
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.enabled === true, onClick: () => void updateTopSwitch({ enabled: !cfg.enabled }) }),
+                h('span', null, L('启用视觉桥接（显示页签与对话框开关）', 'Enable Vision Bridge'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.active !== false, onClick: () => void updateTopSwitch({ active: cfg.active === false }) }),
+                h('span', null, L('开启识图桥接', 'Bridge active'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.enableTool !== false, onClick: () => void updateTopSwitch({ enableTool: cfg.enableTool === false }) }),
+                h('span', null, L('启用按需追问工具 (dmp_inspect_image)', 'Enable follow-up tool'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, { on: cfg.exposeImageToDsh !== false, onClick: () => void updateTopSwitch({ exposeImageToDsh: cfg.exposeImageToDsh === false }) }),
+                h('span', null, L('向 DSH 放行纯文本模型发图入口', 'Expose image input in DSH')))),
+            h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+              h('span', { className: 'dmp-sub' }, L('对话框开关位置：', 'Composer toggle position:')),
+              h('div', { className: 'dmp-seg-group' },
+                h('button', {
+                  type: 'button',
+                  className: 'dmp-seg-btn' + (chipPos === 'right' ? ' on' : ''),
+                  disabled: busy,
+                  onClick: () => { if (chipPos !== 'right') void updateTopSwitch({ chipPosition: 'right' }) },
+                }, L('输入框右侧', 'Right side')),
+                h('button', {
+                  type: 'button',
+                  className: 'dmp-seg-btn' + (chipPos === 'left' ? ' on' : ''),
+                  disabled: busy,
+                  onClick: () => { if (chipPos !== 'left') void updateTopSwitch({ chipPosition: 'left' }) },
+                }, L('输入框左侧', 'Left side')))),
+            h('div', { className: 'dmp-note', style: { margin: 0 } },
+              L('主用拆为「粗读（快）」与「细读（慢）」：平时发图优先用粗读快速扫出要点；遇复杂 OCR/代码追问（或 dmp_inspect_image 默认）切到细读精提取；一旦主用报错、限流或超时，备用模型立刻接上并进入短时冷却避免重复浪费。',
+                'Primary splits into Coarse (fast overview) and Fine (slow precise OCR). If a primary model fails or times out, Fallback takes over immediately and cools down the failing model.')),
+            h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+              h('span', { className: 'dmp-sub' }, L('当前预设：', 'Preset:')),
+              h('select', {
+                className: 'dmp-select',
+                style: { width: 'auto', minWidth: 180 },
+                value: selectedPresetId,
+                disabled: busy,
+                onChange: (e) => switchSelectedPreset(e.target.value),
+              }, (cfg.presets || []).map((p) => h('option', { key: p.id, value: p.id }, p.name))),
+              h('input', {
+                className: 'dmp-input',
+                style: { width: 150 },
+                placeholder: L('重命名当前预设', 'Rename preset'),
+                value: draft.name || '',
+                onChange: (e) => patchDraft({ name: e.target.value }),
+              }),
+              h('input', {
+                className: 'dmp-input',
+                style: { width: 140 },
+                placeholder: L('新预设名称…', 'New preset name…'),
+                value: newPresetName,
+                onChange: (e) => setNewPresetName(e.target.value),
+              }),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void createPreset() }, L('新建预设', 'New preset')),
+              h('button', { type: 'button', className: 'dmp-btn sm danger', disabled: busy || (cfg.presets || []).length <= 1, onClick: () => void removePreset() }, L('删除预设', 'Delete preset'))),
+            h('div', { className: 'dmp-cards' },
+              h('div', { className: 'dmp-stat' }, h('b', null, String(multiCount)), h('span', null, L('可选多模态模型', 'Vision models'))),
+              h('div', { className: 'dmp-stat' }, h('b', null, `${st.fastCalls || 0} / ${st.deepCalls || 0}`), h('span', null, L('粗读 / 细读次数', 'Coarse / Fine calls'))),
+              h('div', { className: 'dmp-stat' }, h('b', null, String(st.fallbacks || 0)), h('span', null, L('备用接管次数', 'Failovers'))),
+              h('div', { className: 'dmp-stat' }, h('b', null, `${st.cacheHits || 0} / ${cache.entries || 0}`), h('span', null, L('缓存命中 / 条数', 'Hits / cached')))))),
+        h('section', { className: 'dmp-section dmp-overflow-visible' },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('视觉模型分配（主用粗细 + 备用秒切）', 'Vision model assignment')),
+            h('span', { className: 'dmp-row-meta' }, L('来自本机网关多模态目录', 'Local gateway catalog')),
+            renderSaveTag({ dirty, busy, savedAt }),
+            h('span', { className: 'dmp-grow' }),
+            dirty ? h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: busy, onClick: () => void savePreset() }, L('保存配置', 'Save config')) : null,
+            h('button', {
+              type: 'button',
+              className: 'dmp-btn sm',
+              disabled: busy || (!(draft.primaryFastModel || draft.primaryModel) && !draft.primaryDeepModel),
+              onClick: swapFastDeep,
+            }, L('⇄ 互换粗/细', '⇄ Swap Fast/Deep'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            degraded.length ? h('div', { className: 'dmp-alert warn', style: { margin: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', null, L(`冷却中（正由备用接管）：${degraded.map((d) => `${d.model} (${d.remainingSec}s)`).join('，')}`, `Cooling down (fallback active): ${degraded.map((d) => `${d.model} (${d.remainingSec}s)`).join(', ')}`)),
+              h('span', { className: 'dmp-grow' }),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void clearVisionCache() }, L('重置冷却', 'Reset cooldown'))) : null,
+            recs.length ? h('div', null,
+              h('div', { className: 'dmp-sub', style: { marginBottom: 6 } }, L('一键推荐配对（点击同时填入粗读 + 细读 + 备用，点保存生效）', 'Quick recommended triples (click to fill Fast + Deep + Fallback)')),
+              h('div', { className: 'dmp-orch-rec-bar' },
+                recs.map((rec) => h('button', {
+                  key: rec.key,
+                  type: 'button',
+                  className: 'dmp-orch-rec',
+                  disabled: busy,
+                  onClick: () => applyRecommendation(rec),
+                },
+                  h('span', { className: 'dmp-orch-rec-top' },
+                    h('span', null, rec.title),
+                    h('span', { className: 'dmp-grow' }),
+                    h('span', { className: 'dmp-tag ' + (rec.tone || '') }, rec.badge)),
+                  h('span', { className: 'dmp-sub', style: { fontSize: 11 } }, rec.desc),
+                  h('span', { className: 'dmp-orch-rec-pair' },
+                    L(`粗：${rec.fastClass?.shortName || rec.fast.id} · 细：${rec.deepClass?.shortName || rec.deep?.id || '—'} → 备：${rec.fallbackClass?.shortName || rec.fallback?.id || '—'}`,
+                      `F: ${rec.fastClass?.shortName || rec.fast.id} · D: ${rec.deepClass?.shortName || rec.deep?.id || '—'} → B: ${rec.fallbackClass?.shortName || rec.fallback?.id || '—'}`)))))) : null,
+            h('div', { className: 'dmp-orch-grid' },
+              renderModelSlot('fast', L('主 · 粗读（快）', 'Primary · Coarse (Fast)'), L('日常发图第一眼快速概览，低倍率、响应快、短超时。', 'Fast low-rate overview for routine screenshots.')),
+              renderModelSlot('deep', L('主 · 细读（慢）', 'Primary · Fine (Deep)'), L('复杂 OCR、逐字代码/行号/报错与追问工具默认使用。', 'Precise OCR & code extraction for details and follow-ups.'))),
+            renderModelSlot('fallback', L('备用视觉模型（Fallback · 主用故障立刻接上）', 'Fallback VLM (Instant Failover)'), L('粗读或细读任一报错、限流或超时时立即接管，建议选跨供应商稳定低倍率模型。', 'Takes over immediately if Coarse or Fine fails; prefer another provider.')),
+            testOut ? h('div', { className: 'dmp-alert ' + (testOut.ok ? 'ok' : 'err') },
+              testOut.ok
+                ? L(`${testSlotLabel}测试通过（${testOut.model} · ${testOut.ms}ms）：${String(testOut.answer || '').slice(0, 160)}`, `${testSlotLabel} OK (${testOut.model} · ${testOut.ms}ms): ${String(testOut.answer || '').slice(0, 160)}`)
+                : L(`${testSlotLabel}测试失败（${testOut.model}${testOut.ms ? ` · ${testOut.ms}ms` : ''}）：${testOut.error || '未知错误'}`, `${testSlotLabel} failed (${testOut.model}): ${testOut.error || 'unknown error'}`)) : null)),
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' }, h('span', null, L('运行参数与缓存', 'Parameters & cache'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+              h(Switch, { on: draft.autoDeepOnComplex !== false, onClick: () => patchDraft({ autoDeepOnComplex: draft.autoDeepOnComplex === false }) }),
+              h('span', null, L('复杂 OCR / 逐字代码 / 细节提问自动升为细读（否则先粗读，需要再追问细读）', 'Auto-escalate complex OCR/detail prompts to Fine (Deep)'))),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 } },
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('桥接模式', 'Mode')),
+                h('select', {
+                  className: 'dmp-select',
+                  value: draft.mode || 'auto',
+                  onChange: (e) => patchDraft({ mode: e.target.value }),
+                },
+                  h('option', { value: 'auto' }, L('自动（仅纯文本桥接，推荐）', 'Auto (text-only only)')),
+                  h('option', { value: 'always' }, L('强制全部桥接（调试）', 'Always bridge all')))),
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('多图并发数 (1–6)', 'Max concurrency (1–6)')),
+                h('input', {
+                  type: 'number', min: 1, max: 6, className: 'dmp-input',
+                  value: draft.maxConcurrency ?? 3,
+                  onChange: (e) => patchDraft({ maxConcurrency: Number(e.target.value) }),
+                })),
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('单图最大输出 Token', 'Max output tokens')),
+                h('input', {
+                  type: 'number', min: 256, max: 4096, className: 'dmp-input',
+                  value: draft.maxOutputTokens ?? 1024,
+                  onChange: (e) => patchDraft({ maxOutputTokens: Number(e.target.value) }),
+                })),
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('超时时间（秒）', 'Timeout (sec)')),
+                h('input', {
+                  type: 'number', min: 5, max: 120, className: 'dmp-input',
+                  value: Math.round((draft.timeoutMs || 45000) / 1000),
+                  onChange: (e) => patchDraft({ timeoutMs: Math.max(5, Math.min(120, Number(e.target.value) || 45)) * 1000 }),
+                }))),
+            h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+              h('span', { className: 'dmp-sub' }, L('自定义视觉解析提示词（留空使用内置结构化 OCR 提示词）', 'Custom vision prompt (optional)')),
+              h('textarea', {
+                className: 'dmp-textarea', rows: 2,
+                value: draft.customPrompt || '',
+                placeholder: L('留空使用默认高精度 OCR + UI 布局提示词…', 'Leave blank for default structured OCR prompt…'),
+                onChange: (e) => patchDraft({ customPrompt: e.target.value }),
+              })),
+            err ? h('div', { className: 'dmp-alert err' }, err) : null,
+            msg ? h('div', { className: 'dmp-alert ok' }, msg) : null)),
+        h('div', { className: 'dmp-sticky-save' + (dirty ? ' dirty' : '') },
+          h('button', { type: 'button', className: 'dmp-btn primary', disabled: busy, onClick: () => void savePreset() }, busy ? L('保存中…', 'Saving…') : L('保存配置', 'Save config')),
+          h('button', { type: 'button', className: 'dmp-btn', disabled: busy, onClick: () => void clearVisionCache() }, L('清空识图缓存', 'Clear cache')),
+          renderSaveTag({ dirty, busy, savedAt }),
+          h('span', { className: 'dmp-sub' }, dirty
+            ? L('修改尚未保存，点击「保存配置」生效', 'Unsaved changes — click Save config to apply')
+            : L('当前配置已保存生效', 'All changes saved'))))
+    }
+
+    /* ───────── 诊断（全局） ───────── */
+    function DiagTab () {
+      const [f, setF] = useState(null)
+      const [hl, setHl] = useState(null)
+      const [ep, setEp] = useState(null)
+      const [showWaste, setShowWaste] = useState(true)
+      const [showCodex, setShowCodex] = useState(false)
+      const [showOrch, setShowOrch] = useState(false)
+      const [showVision, setShowVision] = useState(false)
+      const [showRawHealth, setShowRawHealth] = useState(false)
+      useEffect(() => {
+        api('GET', '/failures?limit=50').then(setF).catch(() => setF(null))
+        api('GET', '/models/health').then(setHl).catch(() => setHl(null))
+        api('GET', '/endpoints').then(setEp).catch(() => setEp(null))
+        api('GET', '/credit/current').then((r) => {
+          setShowWaste(!r || r.showWasteTab !== false)
+          setShowCodex(r?.showCodexTab === true)
+        }).catch(() => {})
+        api('GET', '/orchestrator/config').then((r) => setShowOrch(r?.config?.enabled === true)).catch(() => {})
+        api('GET', '/vision-bridge/config').then((r) => setShowVision(r?.config?.enabled === true)).catch(() => {})
+      }, [])
+      const toggleWaste = async (on) => {
+        setShowWaste(on)
+        try { await api('POST', '/credit/config', { showWasteTab: on }) } catch { /* ignore */ }
+        if (window.__dmpHideWaste) window.__dmpHideWaste(!on)
+      }
+      const toggleCodex = async (on) => {
+        setShowCodex(on)
+        try {
+          await api('POST', '/credit/config', { showCodexTab: on })
+          if (window.__dmpSetCodexEnabled) window.__dmpSetCodexEnabled(on)
+        } catch {
+          setShowCodex(!on)
+        }
+      }
+      const toggleOrch = async (on) => {
+        setShowOrch(on)
+        try {
+          await api('POST', '/orchestrator/config', { enabled: on })
+          if (window.__dmpSetOrchestratorEnabled) window.__dmpSetOrchestratorEnabled(on)
+          else notifyOrchestratorChanged(on)
+        } catch {
+          setShowOrch(!on)
+        }
+      }
+      const toggleVision = async (on) => {
+        setShowVision(on)
+        try {
+          await api('POST', '/vision-bridge/config', { enabled: on })
+          if (window.__dmpSetVisionEnabled) window.__dmpSetVisionEnabled(on)
+          else notifyVisionChanged(on)
+        } catch {
+          setShowVision(!on)
+        }
+      }
+      const items = normalizeFailures(f)
+      const brokenCount = hl?.broken ? Object.keys(hl.broken).length : 0
+      const proofCount = hl?.proof ? Object.keys(hl.proof).length : 0
+      return h('div', null,
+        h('div', { className: 'dmp-cards' },
+          h('div', { className: 'dmp-stat' }, h('b', null, ep?.local ? L('本机网关', 'Local gateway') : '—'), h('span', null, ep?.local || '')),
+          h('div', { className: 'dmp-stat' }, h('b', null, String(items.length)), h('span', null, L('最近失败', 'Recent failures'))),
+          h('div', { className: 'dmp-stat' }, h('b', null, String(brokenCount)), h('span', null, L('异常模型', 'Broken models'))),
+          h('div', { className: 'dmp-stat' }, h('b', null, String(proofCount)), h('span', null, L('健康记录', 'Health records')))),
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' }, h('span', null, L('最近失败请求', 'Recent failures'))),
+          h('div', { className: 'dmp-section-body' },
+            items.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+              h('thead', null, h('tr', null, h('th', null, L('时间', 'Time')), h('th', null, L('来源', 'Provider')), h('th', null, L('模型', 'Model')), h('th', null, L('错误', 'Error')))),
+              h('tbody', null, items.slice(0, 25).map((x, i) => h('tr', { key: i },
+                h('td', null, fmtTime(x.t || x.at)),
+                h('td', null, x.provider || x.source || x.k || ''),
+                h('td', null, x.model || x.m || ''),
+                h('td', null, String(x.message || x.error || x.e || '').slice(0, 100)))))))
+              : h('div', { className: 'dmp-note' }, L('没有失败记录。', 'No failures.')))),
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('模型健康明细', 'Model health')),
+            h('span', { className: 'dmp-grow' }),
+            h('button', { className: 'dmp-btn sm', onClick: () => setShowRawHealth((v) => !v) }, showRawHealth ? L('收起 JSON', 'Hide JSON') : L('查看 JSON', 'View JSON'))),
+          showRawHealth ? h('div', { className: 'dmp-section-body' },
+            h('div', { className: 'dmp-pre' }, hl ? JSON.stringify(hl, null, 2).slice(0, 3000) : '—')) : null),
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' }, h('span', null, L('网关配置与同步', 'Gateway config & sync'))),
+          h('div', { className: 'dmp-section-body' }, h(EngineTab))),
+        h('div', { className: 'dmp-inline', style: { marginTop: 12 } },
+          h(Switch, { on: showWaste, onClick: () => void toggleWaste(!showWaste) }),
+          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('显示「减少积分浪费」页签（可选功能）', 'Show the "Save credits" tab (optional)'))),
+        h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
+          h(Switch, { on: showCodex, onClick: () => void toggleCodex(!showCodex) }),
+          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('显示「导入到 Codex」页签（可选功能，开启后可将已接入供应商导入到 Codex；关闭仅隐藏页签）', 'Show the "Import to Codex" tab (optional; hiding does not unsync Codex)')),
+          showCodex ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('codex') }, L('前往导入 Codex', 'Open Codex import')) : null),
+        h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
+          h(Switch, { on: showOrch, onClick: () => void toggleOrch(!showOrch) }),
+          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('启用「双模型编排 Orchestrator」（可选功能，开启后显示配置页签与对话框开关）', 'Enable Dual-Model Orchestrator (optional; shows config tab & chat toggle)')),
+          showOrch ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('orchestrator') }, L('前往配置模型', 'Configure models')) : null),
+        h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
+          h(Switch, { on: showVision, onClick: () => void toggleVision(!showVision) }),
+          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('启用「视觉桥接 Vision Bridge」（让纯文本模型识图：网关透明转写 + dmp_inspect_image 追问工具）', 'Enable Vision Bridge (gateway image rewriting + dmp_inspect_image follow-up tool)')),
+          showVision ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('vision') }, L('前往配置视觉模型', 'Configure vision model')) : null))
+    }
+
+    /* ───────── 品牌图标与错误边界 ───────── */
+    const ICON_DATA_URL = 'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0Ij4KICA8ZGVmcz4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMSIgeTI9IjEiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiM1YjdjZmEiLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjM2I0YmM4Ii8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8cmVjdCB4PSIyIiB5PSIyIiB3aWR0aD0iNjAiIGhlaWdodD0iNjAiIHJ4PSIxNCIgZmlsbD0idXJsKCNnKSIvPgogIDxwYXRoIGQ9Ik0xOCAzOGwxMC0xMiA3IDggMTEtMTQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZiIgc3Ryb2tlLXdpZHRoPSI0LjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjE4IiBjeT0iMzgiIHI9IjMuNSIgZmlsbD0iI2ZmZiIvPgogIDxjaXJjbGUgY3g9IjI4IiBjeT0iMjYiIHI9IjMuNSIgZmlsbD0iI2ZmZiIvPgogIDxjaXJjbGUgY3g9IjM1IiBjeT0iMzQiIHI9IjMuNSIgZmlsbD0iI2ZmZiIvPgogIDxjaXJjbGUgY3g9IjQ2IiBjeT0iMjAiIHI9IjMuNSIgZmlsbD0iI2ZmZiIvPgo8L3N2Zz4K'
+
+    class SettingsBoundary extends React.Component {
+      constructor (props) { super(props); this.state = { failed: false } }
+      static getDerivedStateFromError () { return { failed: true } }
+      render () {
+        if (!this.state.failed) return this.props.children
+        return h('div', { className: 'dmp-root', role: 'alert' },
+          h('p', null, L('供应商设置页加载异常，其他页面不受影响。', 'Provider settings could not render.')),
+          h('button', { className: 'dmp-btn', onClick: () => this.setState({ failed: false }) }, L('重试', 'Retry')))
+      }
+    }
+    function SafeSettings () { return h(SettingsBoundary, null, h(SettingsSection)) }
+
+    function SettingsSection () {
+      const rootRef = useRef(null)
+      const [tab, setTab] = useState('providers')
+      const [detailId, setDetailId] = useState(() => consumeOpenProvider() || null)
+      const [reloadKey, setReloadKey] = useState(0)
+      const [showWaste, setShowWaste] = useState(true)
+      const [showCodex, setShowCodex] = useState(false)
+      const [showOrchestrator, setShowOrchestrator] = useState(false)
+      const [showVision, setShowVision] = useState(false)
+      const [backendVer, setBackendVer] = useState('')
+      const [wide, setWide] = useState(() => {
+        try { return window.localStorage?.getItem('dmp:wideLayout') !== '0' } catch { return true }
+      })
+      const toggleWide = () => {
+        setWide((prev) => {
+          const next = !prev
+          try { window.localStorage?.setItem('dmp:wideLayout', next ? '1' : '0') } catch { /* ignore */ }
+          return next
+        })
+      }
+
+      useEffect(() => {
+        if (!wide || typeof document === 'undefined' || typeof window === 'undefined' || typeof window.getComputedStyle !== 'function' || !rootRef.current) return undefined
+        const tagged = []
+        const clearTags = () => {
+          for (const el of tagged) {
+            try { el.removeAttribute('data-dmp-widen') } catch { /* ignore */ }
+          }
+          tagged.length = 0
+        }
+        const applyWide = () => {
+          clearTags()
+          const rootEl = rootRef.current
+          if (!rootEl || typeof rootEl.getBoundingClientRect !== 'function') return
+          const rootRect = rootEl.getBoundingClientRect()
+          if (rootRect.width <= 0) return
+          // 宿主（如 DS Bot / DSH 0.4 新版设置窗）已提供充足宽度时不再改写宿主 DOM，防止误扩内层容器导致裁切
+          if (rootRect.width >= 760) return
+          const vw = window.innerWidth || 1280
+          const vh = window.innerHeight || 800
+          const targetW = Math.min(1140, Math.floor(vw * 0.92))
+          const contentCandidates = []
+          let dialogEl = null
+          let el = rootEl.parentElement
+          for (let hops = 0; el && hops < 18 && el !== document.body && el !== document.documentElement; hops++, el = el.parentElement) {
+            if (el.id === 'root' || el.id === 'app') break
+            const rect = el.getBoundingClientRect()
+            if (rect.width >= vw * 0.96 && rect.height >= vh * 0.96) continue
+            const cs = window.getComputedStyle(el)
+            const maxW = cs && cs.maxWidth && cs.maxWidth.endsWith('px') ? parseFloat(cs.maxWidth) : NaN
+            const parentRect = el.parentElement && typeof el.parentElement.getBoundingClientRect === 'function'
+              ? el.parentElement.getBoundingClientRect()
+              : null
+            const isTopModalChild = !!(parentRect && parentRect.width >= vw * 0.94 && parentRect.height >= vh * 0.94)
+            const isDialog = rect.width >= 520 && rect.width < targetW && rect.height >= 360 && (
+              el.getAttribute('role') === 'dialog' ||
+              el.getAttribute('aria-modal') === 'true' ||
+              isTopModalChild
+            )
+            if (isDialog) {
+              dialogEl = el
+              break
+            }
+            if (Number.isFinite(maxW) && maxW > 0 && maxW < 1000 && rect.width <= rootRect.width + 160) {
+              contentCandidates.push(el)
+            }
+          }
+          if (dialogEl) {
+            dialogEl.setAttribute('data-dmp-widen', 'dialog')
+            tagged.push(dialogEl)
+          }
+          for (const c of contentCandidates) {
+            c.setAttribute('data-dmp-widen', 'content')
+            tagged.push(c)
+          }
+          if (tagged.length) {
+            const afterRoot = rootEl.getBoundingClientRect()
+            const boundRight = dialogEl ? dialogEl.getBoundingClientRect().right : vw
+            if (afterRoot.right > Math.min(boundRight, vw) + 2 || afterRoot.left < -2) {
+              clearTags()
+            }
+          }
+        }
+        applyWide()
+        const timer = setTimeout(applyWide, 80)
+        window.addEventListener('resize', applyWide)
+        return () => {
+          clearTimeout(timer)
+          window.removeEventListener('resize', applyWide)
+          clearTags()
+        }
+      }, [wide])
+
+      useEffect(() => {
+        ensureCss()
+        const onOpenReq = (req) => {
+          if (req && typeof req === 'object') {
+            if (req.provider) { setDetailId(req.provider); openRequest.provider = '' }
+            else if (req.tab) {
+              setDetailId(null)
+              if (req.tab === 'codex') setShowCodex(true)
+              if (req.tab === 'orchestrator') setShowOrchestrator(true)
+              if (req.tab === 'vision') setShowVision(true)
+              setTab(req.tab)
+              openRequest.tab = ''
+            }
+          } else if (typeof req === 'string' && req) {
+            setDetailId(req)
+            openRequest.provider = ''
+          }
+        }
+        openListeners.add(onOpenReq)
+        const pending = consumeOpenProvider()
+        const pendingTab = consumeOpenTab()
+        if (pending) setDetailId(pending)
+        else if (pendingTab) {
+          if (pendingTab === 'codex') setShowCodex(true)
+          if (pendingTab === 'orchestrator') setShowOrchestrator(true)
+          if (pendingTab === 'vision') setShowVision(true)
+          setTab(pendingTab)
+        }
+        api('GET', '/credit/current').then((r) => {
+          setShowWaste(!r || r.showWasteTab !== false)
+          setShowCodex(r?.showCodexTab === true)
+        }).catch(() => {})
+        api('GET', '/orchestrator/config').then((r) => setShowOrchestrator(r?.config?.enabled === true)).catch(() => {})
+        api('GET', '/vision-bridge/config').then((r) => setShowVision(r?.config?.enabled === true)).catch(() => {})
+        api('GET', '/overview').then((r) => setBackendVer(r?.backendVersion || 'old')).catch(() => {})
+        window.__dmpHideWaste = (hide) => setShowWaste(!hide)
+        window.__dmpSetCodexEnabled = (on) => {
+          setShowCodex(!!on)
+          if (!on) setTab((cur) => (cur === 'codex' ? 'providers' : cur))
+        }
+        window.__dmpSetOrchestratorEnabled = (on) => {
+          setShowOrchestrator(!!on)
+          if (!on) setTab((cur) => (cur === 'orchestrator' ? 'providers' : cur))
+          notifyOrchestratorChanged(!!on)
+        }
+        window.__dmpSetVisionEnabled = (on) => {
+          setShowVision(!!on)
+          if (!on) setTab((cur) => (cur === 'vision' ? 'providers' : cur))
+          notifyVisionChanged(!!on)
+        }
+        return () => {
+          openListeners.delete(onOpenReq)
+          try { delete window.__dmpHideWaste } catch { /* ignore */ }
+          try { delete window.__dmpSetCodexEnabled } catch { /* ignore */ }
+          try { delete window.__dmpSetOrchestratorEnabled } catch { /* ignore */ }
+          try { delete window.__dmpSetVisionEnabled } catch { /* ignore */ }
+        }
+      }, [])
+
+      const tabs = [
+        ['providers', L('提供商', 'Providers')],
+        ['third', L('第三方添加', 'Add provider')],
+        ['checkin', L('签到与自动化', 'Check-in & Auto')],
+        ['usage', L('用量', 'Usage')],
+        ['credit', L('减少积分浪费', 'Save credits')],
+        ['codex', L('导入到 Codex', 'Import to Codex')],
+        ['orchestrator', L('双模型编排', 'Orchestrator')],
+        ['vision', L('视觉桥接', 'Vision Bridge')],
+        ['diag', L('诊断', 'Diagnostics')],
+      ].filter(([k]) => (k !== 'credit' || showWaste) && (k !== 'codex' || showCodex) && (k !== 'orchestrator' || showOrchestrator) && (k !== 'vision' || showVision))
+
+      const cmpSemver = (a, b) => {
+        if (a === 'old') return -1
+        if (b === 'old') return 1
+        const pa = String(a || '').split('.').map((n) => parseInt(n, 10) || 0)
+        const pb = String(b || '').split('.').map((n) => parseInt(n, 10) || 0)
+        const len = Math.max(pa.length, pb.length)
+        for (let i = 0; i < len; i++) {
+          const d = (pa[i] || 0) - (pb[i] || 0)
+          if (d !== 0) return d < 0 ? -1 : 1
+        }
+        return 0
+      }
+      const verCmp = backendVer && backendVer !== PLUGIN_VERSION ? cmpSemver(backendVer, PLUGIN_VERSION) : 0
+      const verMismatch = verCmp !== 0
+      return h('div', { ref: rootRef, className: 'dmp-root' + (wide ? ' dmp-wide' : '') },
+        h('div', { className: 'dmp-head' },
+          h('div', { className: 'dmp-title' },
+            L('模型提供商中心', 'Model provider hub'),
+            h('span', { className: 'dmp-sub', style: { marginLeft: 8, fontWeight: 400 } }, 'v' + PLUGIN_VERSION)),
+          h('div', { className: 'dmp-grow' }),
+          h('button', {
+            type: 'button',
+            className: 'dmp-btn',
+            title: wide ? L('恢复默认窗口宽度', 'Restore default window width') : L('加宽设置窗口以完整显示表格', 'Widen settings window to fit full table'),
+            onClick: toggleWide,
+          }, wide ? L('紧凑窗口', 'Compact') : L('宽屏窗口', 'Wide view')),
+          h('button', { className: 'dmp-btn', onClick: () => setReloadKey((k) => k + 1) }, L('刷新数据', 'Reload'))),
+        verMismatch ? h('div', { className: 'dmp-alert warn', style: { marginTop: 0, marginBottom: 10 } },
+          verCmp > 0
+            ? L(
+              `检测到界面缓存仍是旧版本（v${PLUGIN_VERSION}），后端服务已是 v${backendVer}；请按 Ctrl+Shift+R 强制刷新页面。`,
+              `UI cache is still v${PLUGIN_VERSION} while backend is v${backendVer}; press Ctrl+Shift+R to hard-refresh.`,
+            )
+            : L(
+              `检测到后端服务仍在运行旧版本（${backendVer === 'old' ? '<1.6.7' : 'v' + backendVer}），当前界面已是 v${PLUGIN_VERSION}；请完全退出并重新启动 DSH（仅按 Ctrl+Shift+R 刷新页面不会重启后端）。`,
+              `Backend is still running ${backendVer === 'old' ? '<1.6.7' : 'v' + backendVer} while UI is v${PLUGIN_VERSION}; please fully restart DSH.`,
+            )) : null,
+        detailId
+          ? h(Detail, { key: detailId + ':' + reloadKey, id: detailId, onBack: () => { setDetailId(null); setReloadKey((k) => k + 1) }, onOpen: (pid) => setDetailId(pid) })
+          : h(React.Fragment, null,
+            h('div', { className: 'dmp-tabs' }, tabs.map(([k, lb]) => h('button', { key: k, className: 'dmp-tab' + (tab === k ? ' on' : ''), onClick: () => setTab(k) }, lb))),
+            tab === 'providers' ? h(ProvidersTab, { onOpen: (pid) => setDetailId(pid), reloadKey }) : null,
+            tab === 'third' ? h(ThirdPartyTab, { onOpen: (pid) => setDetailId(pid), reloadKey }) : null,
+            tab === 'checkin' ? h(CheckinTab, { key: reloadKey }) : null,
+            tab === 'usage' ? h(UsageTab, { key: reloadKey }) : null,
+            tab === 'credit' ? h(CreditTab, { key: reloadKey }) : null,
+            tab === 'codex' ? h(CodexTab, { key: reloadKey }) : null,
+            tab === 'orchestrator' ? h(OrchestratorTab, { key: reloadKey }) : null,
+            tab === 'vision' ? h(VisionBridgeTab, { key: reloadKey }) : null,
+            tab === 'diag' ? h(DiagTab, { key: reloadKey }) : null))
+    }
+
+    /* ───────── 输入框两侧胶囊：模型与倍率（左）、剩余积分（右） ───────── */
+    function modelMultiplier (m) {
+      if (!m || typeof m !== 'object') return null
+      for (const k of ['creditMultiplier', 'multiplier', 'priceMultiplier', 'rateMultiplier', 'billingMultiplier', 'creditRate', 'rate']) {
+        const v = m[k]
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v
+      }
+      return null
+    }
+    const liveSelection = { provider: '', model: '', updatedAt: 0 }
+    function reportActiveModelSelection (providerId, modelId) {
+      const p = String(providerId || '').trim()
+      const m = String(modelId || '').trim()
+      if (!p && !m) return
+      if (liveSelection.provider === p && liveSelection.model === m) return
+      liveSelection.provider = p
+      liveSelection.model = m
+      liveSelection.updatedAt = Date.now()
+      try {
+        window.dispatchEvent(new CustomEvent('dmp:active-model-changed', { detail: { provider: p, model: m } }))
+      } catch { /* ignore */ }
+    }
+    function ModelBadge (props) {
+      const model = (props && props.model) || {}
+      const provider = (props && props.provider) || {}
+      const isMenu = !!(props && props.placement === 'menu')
+      const livePid = provider.id || provider.provider || ''
+      const liveMid = model.id || model.model || ''
+      useEffect(() => {
+        if (!isMenu && (livePid || liveMid)) reportActiveModelSelection(livePid, liveMid)
+      }, [isMenu, livePid, liveMid])
+      if (isMenu) return null
+      const name = model.name || model.label || model.id || ''
+      if (!name) return null
+      const mult = modelMultiplier(model)
+      return h('span', { className: 'dmp-chip', title: (provider.name || '') + ' · ' + name + (mult ? ' ×' + mult : '') },
+        h('span', null, name),
+        mult ? h('span', { className: 'dmp-chip-x' }, ' ×' + mult) : null)
+    }
+    function readModelText () {
+      try {
+        const direct = document.querySelector('[class*="triggerLabel"],[class*="triggerText"],[class*="modelTrigger"],[class*="modelName"]')
+        if (direct) { const t = (direct.textContent || '').trim(); if (t) return t }
+        const all = document.querySelectorAll('button,div,span')
+        let best = ''
+        for (const el of all) {
+          const t = (el.textContent || '').trim()
+          if (!t || t.length > 90) continue
+          if (/[·|]\s*[x×]\s*0?\.\d+/.test(t) || /[·|]\s*\d+(?:\.\d+)?\s*[x×]/i.test(t) || /^[^·|\n]{2,40}\s*·\s*[x×]/.test(t)) {
+            if (!best || t.length < best.length) best = t
+          }
+        }
+        return best
+      } catch { return '' }
+    }
+    function ModelRateChip () {
+      const [text, setText] = useState(() => readModelText())
+      useEffect(() => {
+        const tick = () => { if (!isPageHidden()) setText(readModelText() || '') }
+        const onVis = () => { if (!isPageHidden()) setText(readModelText() || '') }
+        tick()
+        const t = setInterval(tick, 15000)
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', onVis)
+        }
+        return () => {
+          clearInterval(t)
+          if (typeof document !== 'undefined' && document.removeEventListener) {
+            document.removeEventListener('visibilitychange', onVis)
+          }
+        }
+      }, [])
+      if (!text) return null
+      const parts = text.split(/\s*·\s*/).filter(Boolean)
+      const name = parts[0] || text
+      const rate = parts.slice(1).join(' · ')
+      return h('span', { className: 'dmp-chip', title: text },
+        h('span', null, name.replace(/\s+/g, ' ').slice(0, 42)),
+        rate ? h('span', { className: 'dmp-chip-x' }, ' ' + rate) : null)
+    }
+    function readCurrentSessionId () {
+      try {
+        const v = JSON.parse(localStorage.getItem('dsh.sessions.current') || '{}')
+        return String(v.sessionId || '').trim()
+      } catch {
+        return ''
+      }
+    }
+    function OrchestratorChipBody ({ sessionIdProp, slot }) {
+      ensureCss()
+      const [status, setStatus] = useState(null)
+      const [open, setOpen] = useState(false)
+      const [busy, setBusy] = useState(false)
+      const [err, setErr] = useState('')
+      const wrapRef = useRef(null)
+      const reqSeq = useRef(0)
+
+      const resolveSid = useCallback(() => String(sessionIdProp || readCurrentSessionId() || '').trim(), [sessionIdProp])
+
+      const load = useCallback(() => {
+        const sid = resolveSid()
+        const seq = ++reqSeq.current
+        const qs = sid ? '?session=' + encodeURIComponent(sid) : ''
+        return api('GET', '/orchestrator/status' + qs).then((res) => {
+          if (seq === reqSeq.current) setStatus(res)
+        }).catch(() => {
+          if (seq === reqSeq.current) setStatus((prev) => prev || { enabled: false })
+        })
+      }, [resolveSid])
+
+      useEffect(() => {
+        void load()
+        const onChanged = () => { void load() }
+        const onVis = () => { if (!isPageHidden()) void load() }
+        window.addEventListener('dmp:orchestrator-changed', onChanged)
+        window.addEventListener('focus', onChanged)
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', onVis)
+        }
+        return () => {
+          window.removeEventListener('dmp:orchestrator-changed', onChanged)
+          window.removeEventListener('focus', onChanged)
+          if (typeof document !== 'undefined' && document.removeEventListener) {
+            document.removeEventListener('visibilitychange', onVis)
+          }
+          reqSeq.current++
+        }
+      }, [load])
+
+      const wantPos = status?.chipPosition === 'left' ? 'left' : 'right'
+      const slotMatch = !slot || wantPos === slot
+
+      useEffect(() => {
+        // 未启用或非当前激活槽位时不启动后台轮询定时器
+        if (!status || status.enabled !== true || !slotMatch) return undefined
+        const timer = setInterval(() => { if (!isPageHidden()) void load() }, 6000)
+        return () => clearInterval(timer)
+      }, [status && status.enabled === true, slotMatch, load])
+
+      useEffect(() => {
+        if (!open) return undefined
+        void load()
+        const onDoc = (e) => { if (wrapRef.current && typeof wrapRef.current.contains === 'function' && !wrapRef.current.contains(e.target)) setOpen(false) }
+        const onEsc = (e) => { if (e.key === 'Escape') setOpen(false) }
+        document.addEventListener('mousedown', onDoc)
+        window.addEventListener('keydown', onEsc)
+        return () => { document.removeEventListener('mousedown', onDoc); window.removeEventListener('keydown', onEsc) }
+      }, [open, load])
+
+      if (!status || status.enabled !== true || !slotMatch) return null
+
+      const sess = status.session || {}
+      const presets = Array.isArray(status.presets) ? status.presets : []
+      const activePreset = presets.find((p) => p.id === (sess.presetId || status.activePresetId)) || presets[0] || null
+      const active = sess.active === true
+      const phase = sess.phase === 'execute' ? 'execute' : 'plan'
+      const configured = sess.configured === true
+
+      const updateSession = async (patch) => {
+        const sid = resolveSid()
+        if (!sid) {
+          setErr(L('当前未检测到会话 ID，请先发送一条消息或切换会话。', 'No active session ID detected.'))
+          return
+        }
+        const seq = ++reqSeq.current
+        setBusy(true); setErr('')
+        try {
+          const res = await api('POST', '/orchestrator/session', { sessionId: sid, ...patch })
+          if (seq === reqSeq.current) setStatus(res)
+        } catch (e) {
+          if (seq === reqSeq.current) setErr(e?.message || L('切换编排状态失败', 'Failed to update orchestrator state'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const moveChip = async (nextPos) => {
+        ++reqSeq.current
+        setBusy(true); setErr('')
+        try {
+          await api('POST', '/orchestrator/config', { chipPosition: nextPos })
+          setOpen(false)
+          notifyOrchestratorChanged(true)
+        } catch (e) {
+          setErr(e?.message || L('调整开关位置失败', 'Failed to move toggle'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const shortEpLabel = (ep, label) => {
+        if (label) return label
+        if (!ep?.provider || !ep?.model) return L('未配置', 'Unconfigured')
+        const bare = String(ep.provider).replace(/^dsh-model-/i, '')
+        const m = String(ep.model)
+        return m.startsWith(bare + '/') ? m.slice(bare.length + 1) : m
+      }
+
+      const pName = shortEpLabel(activePreset?.planner, activePreset?.plannerLabel)
+      const eName = shortEpLabel(activePreset?.executor, activePreset?.executorLabel)
+      const pRate = activePreset?.plannerRate || ''
+      const eRate = activePreset?.executorRate || ''
+      const pEffort = activePreset?.planner?.effort || ''
+      const eEffort = activePreset?.executor?.effort || ''
+      const chipText = !active
+        ? L('编排 · 关', 'Orch · Off')
+        : phase === 'execute'
+          ? L(`编排 · 执行${sess.execSteps > 0 ? ' · ' + sess.execSteps + '步' : ''}`, `Orch · Exec${sess.execSteps > 0 ? ' · ' + sess.execSteps : ''}`)
+          : L('编排 · 规划', 'Orch · Plan')
+      const chipCls = 'dmp-chip dmp-chip-sub dmp-chip-btn' + (active ? (phase === 'execute' ? ' dmp-chip-orch-exec' : ' dmp-chip-orch-plan') : '')
+      const popCls = 'dmp-pop dmp-creditcard' + ((slot === 'left' || (!slot && wantPos === 'left')) ? ' dmp-pop-left' : '')
+      const tipText = activePreset
+        ? L(`双模型编排（${activePreset.name}）：${pName} → ${eName}`, `Orchestrator (${activePreset.name}): ${pName} → ${eName}`)
+        : L('切换双模型编排（先规划后执行）', 'Toggle Dual-Model Orchestrator')
+
+      const pop = open ? h('div', { className: popCls },
+        h('div', { className: 'dmp-credit-head' },
+          h(OrchIcon),
+          h('span', { className: 'dmp-credit-title' }, L('双模型编排', 'Orchestrator')),
+          h('span', { className: 'dmp-tag ' + (!active ? '' : (phase === 'execute' ? 'ok' : 'accent')) },
+            !active ? L('未开启', 'Off') : (phase === 'execute' ? L('执行', 'Exec') : L('规划', 'Plan'))),
+          h('span', { className: 'dmp-grow' }),
+          h(Switch, { on: active, onClick: () => { if (!busy) void updateSession({ active: !active }) } })),
+        presets.length ? h('div', { style: { marginBottom: 6 } },
+          h('select', {
+            className: 'dmp-select',
+            value: activePreset?.id || '',
+            disabled: busy,
+            onChange: (e) => void updateSession({ presetId: e.target.value }),
+          }, presets.map((p) => h('option', { key: p.id, value: p.id }, p.name)))) : null,
+        h('div', { className: 'dmp-orch-pipe' },
+          h('div', { className: 'dmp-orch-pipe-box plan' + (active && phase === 'plan' ? ' now' : '') },
+            h('span', { className: 'dmp-orch-pipe-role' }, L('规划 · Plan', 'Plan')),
+            h('span', { className: 'dmp-orch-pipe-model', title: pName }, pName),
+            h('span', { className: 'dmp-orch-pipe-meta' }, [pRate, pEffort ? effortDisplayLabel(pEffort) : ''].filter(Boolean).join(' · ') || L('默认档位', 'Default'))),
+          h('span', { className: 'dmp-orch-pipe-arrow' }, '→'),
+          h('div', { className: 'dmp-orch-pipe-box exec' + (active && phase === 'execute' ? ' now' : '') },
+            h('span', { className: 'dmp-orch-pipe-role' }, L('执行 · Exec', 'Exec')),
+            h('span', { className: 'dmp-orch-pipe-model', title: eName }, eName),
+            h('span', { className: 'dmp-orch-pipe-meta' }, [eRate, eEffort ? effortDisplayLabel(eEffort) : ''].filter(Boolean).join(' · ') || L('默认档位', 'Default')))),
+        active ? h('div', { className: 'dmp-credit-sub', style: { marginLeft: 2, marginTop: 4 } },
+          L(`已执行 ${sess.execSteps || 0} 步 · 重规划 ${sess.replanCount || 0}/${sess.maxReplans || 0}`,
+            `Steps ${sess.execSteps || 0} · Replans ${sess.replanCount || 0}/${sess.maxReplans || 0}`)) : null,
+        sess.lastWarning ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2 } }, sess.lastWarning) : null,
+        !configured ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2 } }, L('请先配置规划模型与执行模型。', 'Configure Planner and Executor models first.')) : null,
+        err ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2, color: '#dc2626' } }, err) : null,
+        h('div', { className: 'dmp-credit-foot', style: { flexWrap: 'wrap' } },
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { setOpen(false); requestOpenTab('orchestrator') } }, L('配置模型', 'Configure')),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void moveChip(wantPos === 'left' ? 'right' : 'left') },
+            wantPos === 'left' ? L('移到右侧', 'Move right') : L('移到左侧', 'Move left')),
+          active && phase === 'execute'
+            ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void updateSession({ resetPhase: true }) }, L('回到规划', 'Back to Plan'))
+            : null)) : null
+
+      return h('span', { ref: wrapRef, className: 'dmp-chip-wrap' },
+        h('button', {
+          type: 'button',
+          className: chipCls,
+          title: tipText,
+          onClick: () => setOpen((v) => !v),
+        }, h(OrchIcon), h('span', { className: 'dmp-chip-dot' }), h('span', null, chipText)),
+        pop)
+    }
+    function OrchestratorChipWithHook ({ useSession, sessionIdProp, slot }) {
+      const sid = useSession((s) => (s && (s.id || s.sessionId)) || '')
+      return h(OrchestratorChipBody, { sessionIdProp: sid || sessionIdProp || '', slot })
+    }
+    function OrchestratorChip (props) {
+      const slot = props && props.slot ? props.slot : ''
+      if (props && typeof props.useSession === 'function') {
+        return h(OrchestratorChipWithHook, { useSession: props.useSession, sessionIdProp: props.sessionId || '', slot })
+      }
+      return h(OrchestratorChipBody, { sessionIdProp: (props && props.sessionId) || '', slot })
+    }
+    function OrchestratorChipRight (props) {
+      return h(OrchestratorChip, { ...(props || {}), slot: 'right' })
+    }
+    function OrchestratorChipLeft (props) {
+      return h(OrchestratorChip, { ...(props || {}), slot: 'left' })
+    }
+
+    function VisionIcon () {
+      return h('svg', {
+        width: 13,
+        height: 13,
+        viewBox: '0 0 16 16',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        style: { flex: 'none', display: 'block' },
+      },
+        h('path', { d: 'M1.5 8s2.6-4.5 6.5-4.5S14.5 8 14.5 8s-2.6 4.5-6.5 4.5S1.5 8 1.5 8Z' }),
+        h('circle', { cx: 8, cy: 8, r: 2 }))
+    }
+
+    function VisionChipBody ({ slot }) {
+      ensureCss()
+      const [status, setStatus] = useState(null)
+      const [models, setModels] = useState([])
+      const [open, setOpen] = useState(false)
+      const [busy, setBusy] = useState(false)
+      const [err, setErr] = useState('')
+      const wrapRef = useRef(null)
+      const reqSeq = useRef(0)
+
+      const load = useCallback((withModels = false) => {
+        const seq = ++reqSeq.current
+        const pCfg = api('GET', '/vision-bridge/config')
+        const pMod = withModels ? api('GET', '/vision-bridge/models').catch(() => ({ models: [] })) : Promise.resolve(null)
+        return Promise.all([pCfg, pMod]).then(([res, cat]) => {
+          if (seq !== reqSeq.current) return
+          setStatus(res)
+          if (cat && Array.isArray(cat.models)) setModels(cat.models)
+        }).catch(() => {
+          if (seq === reqSeq.current) setStatus((prev) => prev || { config: { enabled: false } })
+        })
+      }, [])
+
+      useEffect(() => {
+        void load(false)
+        const onChanged = () => { void load(false) }
+        const onVis = () => { if (!isPageHidden()) void load(false) }
+        window.addEventListener('dmp:vision-changed', onChanged)
+        window.addEventListener('focus', onChanged)
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', onVis)
+        }
+        return () => {
+          window.removeEventListener('dmp:vision-changed', onChanged)
+          window.removeEventListener('focus', onChanged)
+          if (typeof document !== 'undefined' && document.removeEventListener) {
+            document.removeEventListener('visibilitychange', onVis)
+          }
+          reqSeq.current++
+        }
+      }, [load])
+
+      const cfg = status?.config || null
+      const wantPos = cfg?.chipPosition === 'left' ? 'left' : 'right'
+      const slotMatch = !slot || wantPos === slot
+
+      useEffect(() => {
+        if (!open) return undefined
+        void load(true)
+        const onDoc = (e) => { if (wrapRef.current && typeof wrapRef.current.contains === 'function' && !wrapRef.current.contains(e.target)) setOpen(false) }
+        const onEsc = (e) => { if (e.key === 'Escape') setOpen(false) }
+        document.addEventListener('mousedown', onDoc)
+        window.addEventListener('keydown', onEsc)
+        return () => { document.removeEventListener('mousedown', onDoc); window.removeEventListener('keydown', onEsc) }
+      }, [open, load])
+
+      if (!cfg || cfg.enabled !== true || !slotMatch) return null
+
+      const presets = Array.isArray(cfg.presets) ? cfg.presets : []
+      const activePreset = presets.find((p) => p.id === cfg.activePresetId) || presets[0] || null
+      const active = cfg.active !== false
+      const mode = cfg.mode === 'always' ? 'always' : 'auto'
+      const configured = Boolean(cfg.primaryFastModel || cfg.primaryDeepModel || cfg.primaryModel || cfg.fallbackModel)
+      const st = status?.stats || {}
+      const degraded = Array.isArray(status?.degradedModels) ? status.degradedModels : []
+
+      const patchConfig = async (patch, closeAfter = false) => {
+        ++reqSeq.current
+        setBusy(true); setErr('')
+        try {
+          const res = await api('POST', '/vision-bridge/config', patch)
+          setStatus(res)
+          if (closeAfter) setOpen(false)
+          notifyVisionChanged(res?.config?.enabled === true)
+        } catch (e) {
+          setErr(e?.message || L('更新视觉桥接状态失败', 'Failed to update vision bridge'))
+        } finally {
+          setBusy(false)
+        }
+      }
+
+      const shortInfo = (id) => {
+        if (!id) return { name: L('未配置', 'Unconfigured'), meta: '' }
+        const hit = models.find((m) => m.id === id)
+        if (!hit) {
+          const bare = String(id).includes('/') ? String(id).split('/').slice(1).join('/') : String(id)
+          return { name: bare, meta: '' }
+        }
+        const mc = classifyVisionModel(hit)
+        const meta = [mc?.rateLabel || '', mc?.ctxLabel || ''].filter(Boolean).join(' · ')
+        return { name: mc?.shortName || hit.name || id, meta }
+      }
+
+      const fastInfo = shortInfo(cfg.primaryFastModel || cfg.primaryModel)
+      const deepInfo = shortInfo(cfg.primaryDeepModel)
+      const fInfo = shortInfo(cfg.fallbackModel)
+      const chipText = !active
+        ? L('识图 · 关', 'Vision · Off')
+        : degraded.length
+          ? L('识图 · 备用', 'Vision · Fallback')
+          : mode === 'always'
+            ? L('识图 · 强制', 'Vision · Always')
+            : L('识图 · 自动', 'Vision · Auto')
+      const chipCls = 'dmp-chip dmp-chip-sub dmp-chip-btn' + (active ? (degraded.length ? ' dmp-chip-orch-exec' : (mode === 'always' ? ' dmp-chip-orch-exec' : ' dmp-chip-orch-plan')) : '')
+      const popCls = 'dmp-pop dmp-creditcard' + ((slot === 'left' || (!slot && wantPos === 'left')) ? ' dmp-pop-left' : '')
+      const tipText = activePreset
+        ? L(`视觉桥接（${activePreset.name}）：粗 ${fastInfo.name} · 细 ${deepInfo.name} → 备 ${fInfo.name}`, `Vision Bridge (${activePreset.name}): F ${fastInfo.name} · D ${deepInfo.name} → B ${fInfo.name}`)
+        : L('切换视觉桥接（让纯文本模型识图）', 'Toggle Vision Bridge')
+
+      const pop = open ? h('div', { className: popCls },
+        h('div', { className: 'dmp-credit-head' },
+          h(VisionIcon),
+          h('span', { className: 'dmp-credit-title' }, L('视觉桥接', 'Vision Bridge')),
+          h('span', { className: 'dmp-tag ' + (!active ? '' : (degraded.length ? 'warn' : (mode === 'always' ? 'ok' : 'accent'))) },
+            !active ? L('已暂停', 'Off') : (degraded.length ? L('备用接管', 'Fallback') : (mode === 'always' ? L('强制', 'Always') : L('自动', 'Auto')))),
+          h('span', { className: 'dmp-grow' }),
+          h(Switch, { on: active, onClick: () => { if (!busy) void patchConfig({ active: !active }) } })),
+        presets.length ? h('div', { style: { marginBottom: 6 } },
+          h('select', {
+            className: 'dmp-select',
+            value: activePreset?.id || '',
+            disabled: busy,
+            onChange: (e) => void patchConfig({ activePresetId: e.target.value }),
+          }, presets.map((p) => h('option', { key: p.id, value: p.id }, p.name)))) : null,
+        h('div', { className: 'dmp-orch-pipe' },
+          h('div', { className: 'dmp-orch-pipe-box plan' + (active && !degraded.length ? ' now' : '') },
+            h('span', { className: 'dmp-orch-pipe-role' }, L('主用 · 粗读 / 细读', 'Primary · F / D')),
+            h('span', { className: 'dmp-orch-pipe-model', title: cfg.primaryFastModel || cfg.primaryModel || '' }, L(`粗：${fastInfo.name}`, `F: ${fastInfo.name}`)),
+            h('span', { className: 'dmp-orch-pipe-meta', title: cfg.primaryDeepModel || '' }, L(`细：${deepInfo.name}`, `D: ${deepInfo.name}`))),
+          h('span', { className: 'dmp-orch-pipe-arrow' }, '→'),
+          h('div', { className: 'dmp-orch-pipe-box exec' + (active && degraded.length ? ' now' : '') },
+            h('span', { className: 'dmp-orch-pipe-role' }, L('备用 · 秒切', 'Fallback')),
+            h('span', { className: 'dmp-orch-pipe-model', title: cfg.fallbackModel || '' }, fInfo.name),
+            h('span', { className: 'dmp-orch-pipe-meta' }, fInfo.meta || L('自动接管', 'Failover')))),
+        degraded.length ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2, color: '#d97706' } },
+          L(`主用暂不可用（${degraded[0].model} 冷却 ${degraded[0].remainingSec}s），正由备用接管。`, `Primary cooling down (${degraded[0].remainingSec}s); fallback active.`)) : null,
+        h('div', { className: 'dmp-inline', style: { gap: 6, marginTop: 6, alignItems: 'center' } },
+          h('div', { className: 'dmp-seg-group' },
+            h('button', {
+              type: 'button',
+              className: 'dmp-seg-btn' + (mode === 'auto' ? ' on' : ''),
+              disabled: busy,
+              onClick: () => { if (mode !== 'auto') void patchConfig({ mode: 'auto' }) },
+            }, L('自动', 'Auto')),
+            h('button', {
+              type: 'button',
+              className: 'dmp-seg-btn' + (mode === 'always' ? ' on exec' : ''),
+              disabled: busy,
+              onClick: () => { if (mode !== 'always') void patchConfig({ mode: 'always' }) },
+            }, L('强制', 'Always'))),
+          h('span', { className: 'dmp-grow' }),
+          h('span', { className: 'dmp-credit-sub', style: { margin: 0 } },
+            L(`粗 ${st.fastCalls || 0} · 细 ${st.deepCalls || 0} · 兜底 ${st.fallbacks || 0} · 命中 ${st.cacheHits || 0}`, `F ${st.fastCalls || 0} · D ${st.deepCalls || 0} · FB ${st.fallbacks || 0} · H ${st.cacheHits || 0}`))),
+        !configured ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2 } }, L('请先配置主视觉模型。', 'Configure Primary VLM first.')) : null,
+        err ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2, color: '#dc2626' } }, err) : null,
+        h('div', { className: 'dmp-credit-foot', style: { flexWrap: 'wrap' } },
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { setOpen(false); requestOpenTab('vision') } }, L('配置模型', 'Configure')),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void patchConfig({ chipPosition: wantPos === 'left' ? 'right' : 'left' }, true) },
+            wantPos === 'left' ? L('移到右侧', 'Move right') : L('移到左侧', 'Move left')))) : null
+
+      return h('span', { ref: wrapRef, className: 'dmp-chip-wrap' },
+        h('button', {
+          type: 'button',
+          className: chipCls,
+          title: tipText,
+          onClick: () => setOpen((v) => !v),
+        }, h(VisionIcon), h('span', { className: 'dmp-chip-dot' }), h('span', null, chipText)),
+        pop)
+    }
+    function VisionChipRight (props) {
+      return h(VisionChipBody, { ...(props || {}), slot: 'right' })
+    }
+    function VisionChipLeft (props) {
+      return h(VisionChipBody, { ...(props || {}), slot: 'left' })
+    }
+
+    function CreditChipBody ({ sessionIdProp, liveProviderProp, liveModelProp }) {
+      ensureCss()
+      const NAMES = {
+        codearts: 'CodeArts',
+        officeace: 'OfficeAce',
+        workbuddy: 'WorkBuddy',
+        'workbuddy-global': 'WorkBuddy 国际站',
+        'workbuddy-ai': 'WorkBuddy 国际站',
+        trae: 'Trae',
+        'trae-global': 'Trae Global',
+        'trae-ai': 'Trae Global',
+        agy: 'AGY',
+        qoder: 'Qoder',
+        'qoder-global': 'Qoder Global',
+        qwenwork: '千问办公',
+        lobsterai: '网易有道龙虾',
+        meoo: '秒悟 Meoo',
+        doubao: '豆包',
+        xiaohuanxiong: '商汤小浣熊',
+      }
+      const [data, setData] = useState(null)
+      const [open, setOpen] = useState(false)
+      const [usage, setUsage] = useState({})
+      const [meta, setMeta] = useState({})
+      const [at, setAt] = useState(null)
+      const [refreshing, setRefreshing] = useState(false)
+      const [switching, setSwitching] = useState(false)
+      const wrapRef = useRef(null)
+      const requestSeq = useRef(0)
+      const refreshUsageRef = useRef(null)
+      const curProviderRef = useRef('')
+
+      const normProv = (v) => String(v || '').trim().replace(/^dsh-model-/i, '').toLowerCase()
+
+      const load = useCallback((forceRefresh = false, overrideSel = null) => {
+        const sid = String(sessionIdProp || readCurrentSessionId() || '').trim()
+        const wantProv = String(overrideSel?.provider || liveProviderProp || liveSelection.provider || '').trim()
+        const wantModel = String(overrideSel?.model || liveModelProp || liveSelection.model || '').trim()
+        const nextNorm = normProv(wantProv)
+        if (nextNorm && curProviderRef.current && nextNorm !== curProviderRef.current) {
+          setSwitching(true)
+        }
+        const seq = ++requestSeq.current
+        const qs = []
+        if (sid) qs.push('session=' + encodeURIComponent(sid))
+        if (wantProv) qs.push('provider=' + encodeURIComponent(wantProv))
+        if (wantModel) qs.push('model=' + encodeURIComponent(wantModel))
+        if (forceRefresh === true) qs.push('refresh=1')
+        if (forceRefresh === true) setRefreshing(true)
+        // 静默刷新：仅切换供应商瞬间展示加载态，其余 6 秒轮询不闪烁
+        return api('GET', '/credit/current' + (qs.length ? '?' + qs.join('&') : '')).then((result) => {
+          if (seq === requestSeq.current) {
+            curProviderRef.current = normProv(result?.provider || result?.selectionProvider || wantProv)
+            setData(result)
+            setAt(new Date())
+            setSwitching(false)
+          }
+        }).catch(() => {
+          if (seq === requestSeq.current) {
+            setData((prev) => prev || {})
+            setSwitching(false)
+          }
+        }).finally(() => {
+          if (forceRefresh === true) setRefreshing(false)
+        })
+      }, [sessionIdProp, liveProviderProp, liveModelProp])
+
+      useEffect(() => {
+        void load(false)
+        let lastModel = readModelText()
+        const pendingTimers = new Set()
+        const scheduleReload = (ms) => {
+          const id = setTimeout(() => {
+            pendingTimers.delete(id)
+            if (!isPageHidden()) void load(false)
+          }, ms)
+          pendingTimers.add(id)
+        }
+        const tick = () => {
+          if (isPageHidden()) return
+          const now = readModelText()
+          if (now && now !== lastModel) { lastModel = now; void load(false) }
+        }
+        const onActiveModel = (ev) => {
+          const d = (ev && ev.detail) || null
+          if (!isPageHidden()) void load(false, d)
+        }
+        const onStorage = (ev) => {
+          if (!ev || !ev.key || ev.key === 'dsh.sessions.current') {
+            if (!isPageHidden()) void load(false)
+          }
+        }
+        const onDocClick = (ev) => {
+          const el = ev && ev.target
+          if (!el || typeof el.closest !== 'function') return
+          if (wrapRef.current && typeof wrapRef.current.contains === 'function' && wrapRef.current.contains(el)) return
+          if (el.closest('[role="menu"],[role="listbox"],[role="option"],[data-radix-collection-item]')) {
+            scheduleReload(120)
+            scheduleReload(450)
+          }
+        }
+        const onFocus = () => { if (!isPageHidden()) void load(false) }
+        const t = setInterval(() => { if (!isPageHidden()) { tick(); void load(false) } }, 6000)
+        const t2 = setInterval(tick, 1000)
+        window.addEventListener('dmp:active-model-changed', onActiveModel)
+        window.addEventListener('storage', onStorage)
+        window.addEventListener('focus', onFocus)
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', onFocus)
+          document.addEventListener('click', onDocClick, true)
+        }
+        return () => {
+          clearInterval(t)
+          clearInterval(t2)
+          for (const id of pendingTimers) clearTimeout(id)
+          pendingTimers.clear()
+          window.removeEventListener('dmp:active-model-changed', onActiveModel)
+          window.removeEventListener('storage', onStorage)
+          window.removeEventListener('focus', onFocus)
+          if (typeof document !== 'undefined' && document.removeEventListener) {
+            document.removeEventListener('visibilitychange', onFocus)
+            document.removeEventListener('click', onDocClick, true)
+          }
+          requestSeq.current++
+        }
+      }, [load])
+
+      useEffect(() => {
+        if (!open) { refreshUsageRef.current = null; return undefined }
+        let gone = false
+        const fetchUsageAndOverview = () => Promise.all([
+          api('GET', '/usage/query?range=1d').catch(() => null),
+          api('GET', '/overview').catch(() => null),
+        ]).then(([u, o]) => {
+          if (gone) return
+          const m = {}
+          for (const x of ((u && u.byProvider) || [])) {
+            const k = String(x.provider || x.id || '').replace(/^dsh-model-/i, '')
+            if (k) m[k] = x
+          }
+          setUsage(m)
+          const mt = {}
+          for (const r of ((o && o.rows) || [])) mt[r.id] = r
+          setMeta(mt)
+        })
+        refreshUsageRef.current = fetchUsageAndOverview
+        void fetchUsageAndOverview()
+        const timer = setInterval(() => { if (!isPageHidden()) void fetchUsageAndOverview() }, 60000)
+        const onDoc = (e) => { if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false) }
+        const onEsc = (e) => { if (e.key === 'Escape') setOpen(false) }
+        document.addEventListener('mousedown', onDoc)
+        window.addEventListener('keydown', onEsc)
+        return () => {
+          gone = true
+          refreshUsageRef.current = null
+          clearInterval(timer)
+          document.removeEventListener('mousedown', onDoc)
+          window.removeEventListener('keydown', onEsc)
+        }
+      }, [open])
+
+      const fmtT = (n) => {
+        const v = Number(n) || 0
+        if (v >= 1e6) return (v / 1e6).toFixed(1) + 'M'
+        if (v >= 1e3) return (v / 1e3).toFixed(1) + 'k'
+        return String(Math.round(v))
+      }
+      const cur = data?.line || null
+      const rawPid = data?.provider || data?.selectionProvider || ''
+      const pid = String(rawPid).replace(/^dsh-model-/i, '')
+      const mt = meta[pid] || {}
+      const u = data?.accountChat ? {} : usage[pid] || {}
+      const td = data?.today || null
+      const useTd = !!(td && td.source && td.source !== 'officeace-usage' && (Number(td.requests) > 0 || !(Number(u.requests) > 0)))
+      const promptTok = Number(u.promptTokens || u.input) || 0
+      const hitPct = promptTok > 0 ? Math.min(100, Math.round(((Number(u.cached) || 0) / promptTok) * 100)) : 0
+      const inTok = useTd ? Number(td.input) || 0 : Number(u.input) || 0
+      const outTok = useTd ? Number(td.output) || 0 : Number(u.output) || 0
+      const reqN = useTd ? Number(td.requests) || 0 : Number(u.requests) || 0
+      const hitVal = useTd ? Number(td.hit) || 0 : hitPct
+      const subLabel = useTd ? L('今日入 ', 'Today in ') : L('近24小时入 ', '24h in ')
+      const label = NAMES[pid] || mt.label || (pid ? pid.charAt(0).toUpperCase() + pid.slice(1) : L('积分', 'Credits'))
+      const account = data?.accountChat ? '' : data?.account || cur?.account || mt?.account || ''
+      const warn = data?.accountChat ? L('当前对话的积分消耗尚未核验。请查看服务商账单。', 'Credit use is unverified. Check the provider billing page.') : cur && Number(cur.expiring) > 0
+        ? (account ? account + L('：', ': ') : '') + fmt(cur.expiring) + L(' 积分将在本周期结束时作废', ' credits expire this period')
+        : ''
+      const pop = open ? h('div', { className: 'dmp-pop dmp-creditcard' },
+        h('div', { className: 'dmp-credit-head' },
+          h('span', { className: 'dmp-credit-title' }, label),
+          h('span', { className: 'dmp-grow' }),
+          h('button', {
+            type: 'button', className: 'dmp-btn',
+            onClick: () => { setOpen(false); const target = pid || cur?.id || ''; if (target) requestOpenProvider(target) },
+          }, L('设置', 'Settings')),
+          h('button', { type: 'button', className: 'dmp-btn', disabled: refreshing, onClick: () => { void load(true); void refreshUsageRef.current?.() } }, refreshing ? L('刷新中…', 'Refreshing…') : L('刷新积分', 'Refresh'))),
+        h('div', { className: 'dmp-credit-row' },
+          h('div', { className: 'dmp-credit-top' },
+            h('span', { className: 'dmp-credit-dot' }),
+            h('span', { className: 'dmp-credit-name' }, account || label),
+            h('span', { className: 'dmp-credit-amt' }, cur ? fmt(cur.amount !== undefined ? cur.amount : cur.remain) : '—')),
+          data?.accountChat ? null : h('div', { className: 'dmp-credit-sub' },
+            subLabel + fmtT(inTok) + L(' · 出 ', ' · Out ') + fmtT(outTok) + L(' · 命中 ', ' · Hit ') + hitVal + '%' + L(' · ', ' · ') + fmt(reqN) + L(' 条', ' req')),
+          warn ? h('div', { className: 'dmp-credit-warn' }, warn) : null),
+        h('div', { className: 'dmp-credit-foot' },
+          h('span', null, L('最近刷新 ', 'Updated ') + (at ? at.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '—')))) : null
+
+      const btn = h('button', {
+        type: 'button',
+        className: 'dmp-chip dmp-chip-sub dmp-chip-btn',
+        title: L('当前模型的供应商剩余积分（随模型切换自动更新）', 'Credits of the provider serving the current model'),
+        onClick: () => { const next = !open; setOpen(next); if (next) void load() },
+      }, L('积分 ', 'Credits '), switching ? '…' : ((cur && fmt(cur.amount !== undefined ? cur.amount : cur.remain)) || (data ? '—' : '…')))
+      return h('span', { ref: wrapRef, className: 'dmp-chip-wrap' }, btn, pop)
+    }
+    function CreditChipWithHook ({ useSession, sessionIdProp }) {
+      const selKey = useSession((s) => {
+        if (!s || typeof s !== 'object') return ''
+        const sid = String(s.id || s.sessionId || '')
+        const ms = s.modelSelection || null
+        const pick = (ms && ms.pending && ms.pending.provider)
+          ? ms.pending
+          : ((ms && ms.lastUsed && ms.lastUsed.provider) ? ms.lastUsed : (s.model && typeof s.model === 'object' ? s.model : null))
+        const p = String((pick && (pick.provider || pick.providerId)) || s.provider || '')
+        const m = String((pick && (pick.model || pick.id)) || (typeof s.model === 'string' ? s.model : '') || '')
+        return `${sid}|${p}|${m}`
+      })
+      const parts = String(selKey || '').split('|')
+      return h(CreditChipBody, {
+        sessionIdProp: parts[0] || sessionIdProp || '',
+        liveProviderProp: parts[1] || '',
+        liveModelProp: parts[2] || '',
+      })
+    }
+    function CreditChip (props) {
+      if (props && typeof props.useSession === 'function') {
+        return h(CreditChipWithHook, { useSession: props.useSession, sessionIdProp: props.sessionId || '' })
+      }
+      return h(CreditChipBody, { sessionIdProp: (props && props.sessionId) || '', liveProviderProp: '', liveModelProp: '' })
+    }
+
+    /* ───────── 插件注册 ───────── */
+    const name = 'dsh-model-providers'
+    const inject = ['slots']
+    function apply (ctx) {
+      hostCtx = ctx
+      try {
+        ctx.slots.inject('settings.section', () => {
+          const disposers = []
+          try {
+            disposers.push(ctx.slots.register({
+              name: 'settings.section',
+              id: 'dsh-model-providers',
+              order: 26,
+              label: () => L('模型提供商中心', 'Model provider hub'),
+            }, SafeSettings))
+            try {
+              disposers.push(ctx.slots.inject('settings.section.icon', () => ctx.slots.register({
+                name: 'settings.section.icon',
+                id: 'dsh-model-providers',
+              }, function SettingsSectionIcon (props) {
+                const size = props && typeof props.size === 'number' ? props.size : 16
+                return h('img', { src: ICON_DATA_URL, width: size, height: size, alt: '', style: { display: 'block', borderRadius: 4 } })
+              })))
+            } catch (e) { console.warn('[dsh-model-providers] settings nav icon failed:', e) }
+          } catch (e) {
+            for (const d of disposers) try { d() } catch { /* ignore */ }
+            throw e
+          }
+          return () => { for (const d of disposers) try { if (typeof d === 'function') d() } catch { /* ignore */ } }
+        })
+      } catch (e) { console.warn('[dsh-model-providers] 设置页注册失败', e) }
+
+      try {
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'dsh-model-providers-model',
+          order: 5,
+          label: () => L('模型与倍率', 'Model & rate'),
+        }, ModelRateChip))
+      } catch (e) { console.warn('[dsh-model-providers] 模型倍率注册失败', e) }
+      try {
+        ctx.slots.inject('conversation.input.model.label', () => ctx.slots.register({
+          name: 'conversation.input.model.label',
+          id: 'dsh-model-providers-mult',
+        }, ModelBadge))
+      } catch (e) { console.warn('[dsh-model-providers] 模型倍率标签注册失败', e) }
+      try {
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'dsh-model-providers-orchestrator-left',
+          order: 25,
+          label: () => L('双模型编排', 'Orchestrator'),
+        }, OrchestratorChipLeft))
+      } catch (e) { console.warn('[dsh-model-providers] 双模型编排左侧开关注册失败', e) }
+      try {
+        ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
+          name: 'conversation.input.left',
+          id: 'dsh-model-providers-vision-left',
+          order: 26,
+          label: () => L('视觉桥接', 'Vision Bridge'),
+        }, VisionChipLeft))
+      } catch (e) { console.warn('[dsh-model-providers] 视觉桥接左侧开关注册失败', e) }
+      try {
+        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right',
+          id: 'dsh-model-providers-orchestrator',
+          order: 35,
+          label: () => L('双模型编排', 'Orchestrator'),
+        }, OrchestratorChipRight))
+      } catch (e) { console.warn('[dsh-model-providers] 双模型编排开关注册失败', e) }
+      try {
+        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right',
+          id: 'dsh-model-providers-vision',
+          order: 36,
+          label: () => L('视觉桥接', 'Vision Bridge'),
+        }, VisionChipRight))
+      } catch (e) { console.warn('[dsh-model-providers] 视觉桥接开关注册失败', e) }
+      try {
+        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right',
+          id: 'dsh-model-providers-credit',
+          order: 40,
+          label: () => L('积分', 'Credits'),
+        }, CreditChip))
+      } catch (e) { console.warn('[dsh-model-providers] 输入框积分注册失败', e) }
+    }
+
+    module.exports = { name, inject, apply }
+    return module.exports
+  },
+})
