@@ -1,8 +1,137 @@
 # 模型提供商中心（dsh-model-providers）
 
-一站式管理可接入 DSH 的全部模型提供商：开关来源、登录账号、保存 API Key、挑选模型、查看用量。
+**DSH 模型提供中心** — 零依赖、一站式管理可接入 DSH 的全部模型提供商：开关来源、账号登录、API Key 管理、模型与上下文挑选、倍率与实时积分展示、双模型编排、视觉桥接、Codex 单 API 聚合导入、用量统计与每日签到。
 
-## 1.21.16 Trae 新对话严格隔离与会话绑定
+- **当前版本**：`v1.21.29`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.21.29)）
+- **依赖**：零 npm 运行依赖（Node.js `>= 20`，仅用内置模块与纯 JS 实现）
+- **覆盖规模**：53 家模型提供商、10 大本地/网页渠道、7 家引擎直连 OAuth 登录
+- **质量验证**：26 套合规测试套件（含 120 类功能与边界审计、50k+ / 500k+ 确定性模糊与穷举测试，累计 725,733 项断言通过；`1.21.29` 推送前移除 OAuth 硬编码后复测 `security.mjs` 22/0）
+
+---
+
+## 核心功能介绍
+
+### 1. 统一提供商中心与模型管理
+- **国内 / 国际分组与「测试中」折叠开关**：列表按国内/国际分区展示，10 家测试中渠道（`codearts`、`workbuddy`、`officeace`、`lobsterai`、`qwenwork`、`qoder`、`meoo`、`trae`、`doubao`、`xiaohuanxiong`）自动标注 `（测试中）`，默认收起在国内供应商列表右上角的 **「已隐藏（10）」** 开关内（偏好持久化在 `localStorage`）。
+- **统一卡片与模型页**：每张卡片展示 **账号 / 模型 / 积分 / 可用状态** 与启用开关；模型页支持搜索、按国内/国际与「已通过」筛选、单模与批量测速、失败原因简短标签、最大上下文覆盖下拉（默认使用模型最大上下文），以及 **倍率展示**（如 `0.18x`、`0.79x`）。
+- **自动写回 DSH 服务商**：开启后自动将 `dsh-model-*` 服务商同步至 `cordis.patch.yml`（保留换行符、先备份、`0600` 权限，国内组排在国际组前），关闭即自动移除且不影响非托管配置。
+
+### 2. 内置回环 OpenAI 兼容网关（`127.0.0.1:9934`）
+- 仅监听本机回环地址，自动生成/复用 `DSH_MODEL_API_KEY` 并做 `timingSafeEqual` 鉴权，支持热读取轮换后的密钥。
+- 提供 `/v1/models`、`/v1/chat/completions`（SSE 透传 + 非流式遇 SSE 自动聚合）、`/v1/responses`（Responses ⇄ Chat Completions 无损互转）。
+- 严格区分国内/国际站点与大小写，独立账号路由（`account-agent`）fail-closed 隔离。
+
+### 3. 双模型编排（Orchestrator · 可选页签）
+- **规划 + 执行双模型分工**：强推理模型只读调研并制定计划，快速低倍率模型按计划执行改代码与跑测试，降低高倍率积分浪费。
+- **规划期只读护栏**：拦截写入/编辑/替换/删除/发布等修改类工具；Shell 护栏在命令位置校验修改动词（不误拦 `cat README.md` / `type README.md` / `rg "Set-Content"`），同时拦截 `curl | sh`、下载写盘、`find -delete`、`xargs rm`、`-exec rm`、`$(rm ...)` 及 `bash -c` / `cmd /c` 子壳写入。
+- **配置与状态提示**：支持推荐配对、预设管理（上限 20）、输入框左侧/右侧悬浮芯片开关，以及顶部/标题/底部吸底栏实时保存状态提示（`保存中…` / `● 未保存` / `✓ 已保存 HH:MM:SS`）。
+
+### 4. 视觉桥接（Vision Bridge · 可选页签）
+- **三槽位主备策略**：**主·粗读（快）** + **主·细读（慢）** + **备用秒切（Fallback）**，让纯文本模型也能看图并按复杂度选择识图精度。
+- **故障冷却与零浪费秒切**：上游返回 `11128` / `401` / `403` / `404` 冷却 180 秒，5xx / `429` / 超时冷却 60 秒；冷却期内直接跳过故障主模型，由备用模型立刻接上，支持手动「重置冷却」。
+- **双层缓存与按需追问**：按图片内容 SHA-256 + `detail`（`fast`/`deep`）分别缓存描述以保护多轮 KV Cache；提供 `dmp_inspect_image` 工具供主模型按需追问细节。
+- **特征推荐与 SSE 兼容**：内置 3 档特征推荐卡片（两级「供应商 → 模型」选择 + `⇄ 互换粗/细` / `⇄ 互换主/备`）；兼容上游非流式请求返回 `text/event-stream` 响应及中文错误信息提取（如 `displayTips.zh`）。
+
+### 5. 导入到 Codex（可选开关 · 独立页签）
+- 默认隐藏，可在 **诊断** 页按需打开；开启后在「诊断」前独立展示 **「导入到 Codex」** 页签。
+- 通过单个本地回环网关地址将插件全部已接入服务商一键导入 `~/.codex/config.toml`（`wire_api = "responses"`），保留原有配置并支持一键回滚。
+- 支持 **GPT 模型槽位映射**（按版本降序排列、两级「先选供应商再选模型」、展示倍率与上下文）、**思考强度映射**（默认及手动逐档覆盖），以及 Windows **`NO_PROXY` 本机回环检测与一键无损追加**。
+
+### 6. 用量统计、积分实时更新与「减少积分浪费」
+- **即时积分胶囊（`CreditChip`）**：对话框底部积分胶囊在切换模型时立即联动刷新（`dmp:active-model-changed` + `GET /credit/current?provider=&model=`），切换中显示 `…` 指示，避免旧余额残留。
+- **全局与分供应商用量**：支持 `1h / 1d / 7d / 30d / 12w / 12m / all` 多档时间窗口、按小时/天/周聚合、缓存命中率统计；旁路采集器采用双缓冲防抖原子写入 `stats.json`，并兼容只读 SQLite 账本降级。
+- **减少积分浪费**：按剩余积分与到期时间计算到期压力和日均消耗缺口，给出优先消耗建议。
+
+### 7. 渠道登录、官方账号对话与每日签到
+- **8 个独立登录渠道（一主一备双槽位）**：`trae`、`codearts`、`qoder`、`officeace`、`workbuddy`、`meoo`、`qwenwork`、`xiaohuanxiong`（另支持 `lobsterai`、`doubao` 与自定义兼容服务），支持主备切换、客户端唤起与只读本机浏览器登录态扫描（不绕过 Chromium `v20` 加密）。
+- **7 家引擎直连官方 OAuth 登录**：`codex`、`kimi`、`xai`、`meta`（设备码）与 `claude`、`antigravity`、`devin`（回调/授权码粘贴）。
+- **4 家官方账号对话**：千问办公 / 豆包工作（官方 OAuth2 OpenAPI），Trae / Qoder（本机官方 CLI ACP 通道），详见 [四家账号对话接入指南](docs/account-chat.md)。
+- **每日签到与自动化**：支持 `trae`、`workbuddy`、`codearts`、`qoder`、`officeace` 按供应商独立开关与定时签到（含可选 Trae 独立设备号、WorkBuddy 成长中心、引擎 OAuth 安全续期）。
+
+### 8. 安全防护与可靠性
+- **SSRF 出站护栏（`core/net-guard.js`）**：校验 `http`/`https` 协议、拒绝 URL 内嵌凭据、DNS 解析校验公网地址，拦截全部 IPv4 私网/环回/CGNAT/链路本地/元数据、混淆 IP、空白 host 及 IPv6 非全球单播/前导零文档地址（`2001:0db8::`）/映射地址（`::ffff:*`）。
+- **最小权限白名单网关（`index.js` `ALLOW`）**：仅放行明确声明的 HTTP 方法与路径正则，阻断路径穿越、控制字符与异常查询串。
+- **原子存储与防崩溃**：跨进程文件锁 + 临时文件原子替换（POSIX `0600`）；`yaml-lite` 严格键名与数字样转义并与 `js-yaml` 对齐；Snappy 解压防 32 位符号溢出；密钥与凭据绝不硬编码进仓库或日志。
+
+---
+
+## 安装与快速上手
+
+### 方式一：从 GitHub Release 安装（推荐）
+
+前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.21.29) 下载 `dsh-model-providers-1.21.29.tgz`，在你的 DSH profile 中执行安装：
+
+```bash
+npm install ./dsh-model-providers-1.21.29.tgz
+```
+
+然后在 profile 的 `package.json` → `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`，完全退出并重启 DSH。
+
+### 方式二：本地源码挂载
+
+在 profile 的 `package.json` 中：
+
+1. `dependencies` 加入 `"dsh-model-providers": "link:<本插件绝对路径>"`（或 `file:`）。
+2. `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`。
+3. 重启 DSH 后在 **设置 → 模型提供商中心** 即可使用。
+
+> 注：`dsh.profile.bundles` 与 `cordis.patch.yml` 里的 `- insert: - id: dsh-model-providers` 二选一，**不要同时添加**，避免 Loader 报「多源冲突」。
+
+### 回滚 / 卸载
+
+从 `dsh.profile.bundles` 移除 `"dsh-model-providers"` 并重启即可；如曾开启「自动写回 DSH 服务商」或「导入到 Codex」，建议先在界面关闭/取消同步以自动还原 `cordis.patch.yml` 与 `~/.codex/config.toml`。
+
+---
+
+## 环境变量说明（均可选）
+
+| 变量 | 用途 |
+|---|---|
+| `DMP_AG_CLIENT_ID` / `DMP_AG_CLIENT_SECRET` | Antigravity OAuth 登录与续期凭据（仓库已移除硬编码，启用该项登录前需自行配置） |
+| `DSH_MODEL_API_KEY` | 覆写内置回环网关鉴权 Key（不设则自动生成并保存至 `secrets.json`） |
+| `DMP_MEOO_AI_BASE` | 覆写秒悟 Meoo 生产兼容网关地址 |
+| `TRAE_CDP_DISABLE=1` / `DSH_TRAE_CDP_DISABLE=1` | 显式禁用 Trae CDP 端口探测 |
+| `TRAE_CDP_FORCE=1` | 强制挂载 `trae-cdp` 通道并在请求时自动拉起 Trae |
+| `TRAE_BUSY_WAIT_MS` | Trae CDP 忙时短等上限（默认 `5000` ms） |
+
+---
+
+## 目录结构
+
+| 路径 | 说明 |
+|---|---|
+| `index.js` | 宿主端入口：插件挂载、鉴权与路由白名单（`ALLOW`） |
+| `client.js` | 前端设置页与对话框悬浮芯片（Providers / 编排 / 视觉桥接 / Codex / 用量 / 诊断） |
+| `channels.js` | 渠道访问：各供应商 API 签名、登录、多账号与签到 |
+| `core/control.js` | 本地控制 API 路由核心 |
+| `core/local-gateway.js` | 内置回环 OpenAI 兼容网关与模型归一化 |
+| `core/orchestrator.js` | 双模型编排状态机与只读规划护栏 |
+| `core/vision-bridge.js` | 三槽位视觉桥接、故障冷却与缓存 |
+| `core/codex-sync.js` / `core/responses-adapter.js` | Codex 单 API 聚合导入、`NO_PROXY` 与 Responses ⇄ Chat 适配 |
+| `core/dsh-sync.js` / `core/engine-config.js` / `core/yaml-lite.js` | `cordis.patch.yml` 与 `engine.yaml` 同步与轻量 YAML 读写 |
+| `core/insights.js` / `core/gateway-usage.js` / `core/usage-ledger.js` | 用量统计、积分压力分析与 SQLite 账本读取 |
+| `core/net-guard.js` / `core/store.js` / `core/dpapi.js` | SSRF 护栏、文件锁原子存储与 DPAPI/AES-GCM 解密 |
+| `core/providers/` | 千问办公 / Trae / Qoder / Meoo / Trae CDP 直连与快照适配器 |
+| `docs/account-chat.md` | 四家官方账号对话接入指南 |
+| `locale/` | 多语言（zh / en） |
+| `tests/` | 单元测试、安全回归与大规模模糊审计套件 |
+| `cordis.patch.yml` | Bundle patch（`insert: id dsh-model-providers`） |
+
+---
+
+## 版本更新记录
+
+### 1.21.19 – 1.21.29
+- **1.21.29**：修复只读规划护栏误拦 `README.md` / `SKILL.md` 及引号参数（改按命令位置校验动词），并补充拦截 `find -delete`、`xargs rm`、`-exec rm`、`$(rm ...)` 及 `bash -c` / `cmd /c` 子壳写入；发布至 GitHub 时移除 `core/engine-login.js` 中硬编码的 Antigravity OAuth 客户端凭据，改为读取环境变量 `DMP_AG_CLIENT_ID` / `DMP_AG_CLIENT_SECRET`。
+- **1.21.28**：修复 `snappyUncompress` 32 位有符号溢出崩溃、`stringifyYaml([{}])` 崩溃、`yaml-lite` 关键字键名误转与嵌套/带引号键序列、数字样/反引号转义；修复 `isPrivateHost("   ")`、`ALLOW` `/usage/query` 查询串过滤、`inferReasoningSupport` 裸 `o1`/`o3`/`o4` 识别、`POST /credit/config` 与 `/credit/focus` 空 body 崩溃、`normalizeVisionBridgeConfig` 预设上限（20）及 `extractRateFromName` 左括号边界。
+- **1.21.27**：修复 `index.js` `ALLOW` 中 `/models/health/{show-broken,check}` 正则拼写错误与缺失的 `POST /providers/refresh`；加固 `net-guard.js` IPv6 前导零文档段 `2001:0db8::` 拦截；修复 `orchestrator.js` 管道执行/下载写盘与 `replace_in_file` 拦截、`replaceYamlBlock` 顶层标量删除 bug、`removeSyncedProviders` 末尾换行保留。
+- **1.21.26**：修复 WorkBuddy 显示「当前不可用」；修复切换模型后输入框积分胶囊未即时更新。
+- **1.21.25**：编排页与视觉桥接页顶部、模型分配区及底部吸底栏常驻 `保存中…` / `● 未保存` / `✓ 已保存 HH:MM:SS` 状态提示。
+- **1.21.23 – 1.21.24**：10 家测试中渠道标注 `（测试中）`，并在国内供应商列表右侧新增「已隐藏（10）」折叠开关（默认隐藏）。
+- **1.21.20 – 1.21.22**：视觉桥接升级为主·粗读（快）/ 主·细读（慢）/ 备用秒切三槽位、失败冷却跳过、3 档特征推荐卡片、SSE 非流式聚合与中文错误提取。
+- **1.21.19**：「导入到 Codex」页签改为可选开关（默认隐藏，在诊断页开启）。
+
+### 1.21.16 Trae 新对话严格隔离与会话绑定
 
 - **每个 DSH 新对话必在 Trae 新建对话**：按 `deriveTraeConvKey`（显式会话标识 + 首条用户消息指纹）稳定识别 DSH 会话，不再仅凭「历史里有没有 assistant」判断首轮——即使新会话首轮已夹带工具续跑/预置 assistant 记录，也会在 Trae 里新建独立对话，不再串进当前打开的会话。
 - **切回已有会话自动还原上下文**：维护 DSH 会话 ↔ Trae 对话标题映射，回到同一 DSH 会话时自动点击侧栏对应历史任务继续增量提问（实测切回后准确回忆起首轮暗号）。
@@ -101,7 +230,9 @@
 
 本版复用内置网关，支持 Chat Completions 和 Responses 的纯文本请求。每次请求会发送所附的对话历史。测试前请核对账号及费用，豆包工作会生成可见会话。界面分别显示配置、回复和积分核验状态。实际扣费以服务商账单为准，普通豆包会员积分适用性尚未确认。
 
-## 功能特性
+## 历史说明（1.16.0 及更早版本归档）
+
+### 早期功能概要（登录渠道 / OAuth / 每日签到）
 
 ### 8 个登录渠道（一主一备）
 
@@ -151,37 +282,7 @@
 - 默认开启自动签到：插件启动 30 秒后运行一次，之后每 6 小时检查，当天未跑过才执行；可在界面开关（`POST /checkin/auto`）。
 - `doubao` / `xiaohuanxiong` 的签到依赖页面 Cookie/令牌直连接口，插件内暂未启用，会在结果里标记为 `unsupported`（不影响其它功能）。
 
-## 挂载与回滚
-
-### 挂载
-
-在 profile 的 `package.json` 中：
-
-1. `dependencies` 加入 `"dsh-model-providers": "link:<本插件绝对路径>"`（或用 `file:` / npm 安装）。
-2. `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`。
-3. 重启 DSH（或热重载插件）后生效。
-
-> 注：与 `cordis.patch.yml` 里的 `- insert: - id: dsh-model-providers` 二选一，**不要两者同时加**，避免 Loader 报「多源冲突」。
-
-### 回滚
-
-从 `dsh.profile.bundles` 移除 `"dsh-model-providers"` 一项并重启即可；`dependencies` 里的 link 保留无副作用。
-
-## 下载地址
-
-- 本地包为 `dsh-model-providers-1.16.0.tgz`。
-- 托管 URL（GitHub / npm）：需提供仓库或 npm 凭证后发布，本包未代发布。
-
-## 目录结构
-
-| 路径 | 说明 |
-|---|---|
-| `index.js` | 宿主端：路由 + 鉴权 + 白名单网关 |
-| `client.js` | 客户端：设置页 UI（`settings.section` id `dsh-model-providers`） |
-| `channels.js` | 渠道访问：各供应商 API 签名 / 登录 |
-| `core/` | 本地控制核心（`catalog-data` / `control` / `store` / `yaml-lite`） |
-| `cordis.patch.yml` | bundle patch（`insert: id dsh-model-providers`） |
-| `locale/` | 多语言（zh / en） |
+## 历史版本记录
 
 ## 1.4.1 candidate
 - Account page: old-style status header, side-by-side primary/secondary account cards, responsive layout.
