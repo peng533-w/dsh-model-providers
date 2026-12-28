@@ -2,10 +2,10 @@
 
 **DSH 模型提供中心** — 零依赖、一站式管理可接入 DSH 的全部模型提供商：开关来源、账号登录、API Key 管理、模型与上下文挑选、倍率与实时积分展示、双模型编排、视觉桥接（3 层 13 引擎）、联网搜索（4 层 77 引擎）、全链路 Token 节省（含前缀缓存盈亏保护与 CoD 档位）、Codex 单 API 聚合导入、用量统计与每日签到。
 
-- **当前版本**：`v1.22.0`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.22.0)）
+- **当前版本**：`v1.22.1`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.22.1)）
 - **依赖**：零 npm 运行依赖（Node.js `>= 20`，仅用内置模块与纯 JS 实现）
 - **覆盖规模**：53 家模型提供商、10 大本地/网页渠道、7 家引擎直连 OAuth 登录、**3 层 13 视觉/OCR 引擎**、**4 层 77 联网搜索引擎**
-- **质量验证**：10 套核心回归测试全部通过（`token-saver` 17/0、`web-bridge` 12/0、`vision-bridge` 28/0、`vision-engines` 11/0、`orchestrator` 52/0、`providers-qoder` 17/0、`gateway-route` 10/0、`usage-realtime` 20/0、`security` 22/0、`smoke` 70/0）+ 基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查 **382 大类 / 2,362 小类 / 1,166,594 项通过（0 失败）**
+- **质量验证**：10 套核心回归测试全部通过（`token-saver` 17/0、`web-bridge` 12/0、`vision-bridge` 28/0、`vision-engines` 11/0、`orchestrator` 52/0、`providers-qoder` 17/0、`gateway-route` 10/0、`usage-realtime` 20/0、`security` 22/0、`smoke` 70/0）+ 基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查 **382 大类 / 2,362 小类 / 1,167,889 项通过（0 失败）**
 
 ---
 
@@ -74,10 +74,10 @@
 
 ### 方式一：从 GitHub Release 安装（推荐）
 
-前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.22.0) 下载 `dsh-model-providers-1.22.0.tgz`，在你的 DSH profile 中执行安装：
+前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.22.1) 下载 `dsh-model-providers-1.22.1.tgz`，在你的 DSH profile 中执行安装：
 
 ```bash
-npm install ./dsh-model-providers-1.22.0.tgz
+npm install ./dsh-model-providers-1.22.1.tgz
 ```
 
 然后在 profile 的 `package.json` → `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`，完全退出并重启 DSH。
@@ -137,6 +137,14 @@ npm install ./dsh-model-providers-1.22.0.tgz
 ---
 
 ## 版本更新记录
+
+### 1.22.1
+- **运行时效率与响应速度优化**：
+  - `core/token-saver.js`：默认关闭改写态跳过全消息 SHA-256 并复用 `decision.nextHashes`（`48.8 ms → 7.7 ms`，**6.3×**）；`analyzeTools` 增加 `WeakMap` 字节长度缓存（`54.8 ms → 8.5 ms`，**6.4×**）；`pruneToolDefinitions` 移除无差别 `structuredClone` 与全数组重序列化（`113.1 ms → 20.4 ms`，**5.5×**）；预编译全局正则（**1.4×**）；`sessions` Map 增设 64 条 LRU 上限，`foldOldToolOutputs` 改为延迟拷贝。
+  - `client.js`：`readModelText()` 缓存命中节点并仅扫描 `button,[role="button"]`（消除长对话每秒遍历全页 `div/span` 卡顿）；`CreditChip` 兜底轮询降频至 `15s` API / `4s` DOM（空闲请求 **-60%**，模型切换仍由事件即时驱动）。
+  - `core/local-gateway.js`：`ensureGatewayKey` 移除多余的 `existsSync` syscall。
+  - `channels.js`：行尾规范化为 `LF`（体积 **`-3,290 B`**）。
+- **验证**：10 套核心回归测试全部通过；OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 自动化审查 **382 大类 / 2,362 小类 / 1,167,889 项通过（0 失败）**。
 
 ### 1.22.0
 - **全链路 Token 节省（`Token节省` 页签 + 可选 `省流` 胶囊）**：新增 `core/token-saver.js`，涵盖 RTK 风格日志预压缩、LLMLingua 风格零 LLM 提取压缩、Observation Masking（**分块锚点** / 滑窗）、**前缀缓存盈亏保护**（`evaluateCacheBreakEven`，支持前缀重置时搭便车折叠与新尾部零代价重放）、`concise / caveman / cod` 静态表达/思考模式、`dmp_repo_map`、`dmp_fact_memo`、工具 Schema 分组统计与精简、`MEMORY.md`/规则只读审计、可选复杂度路由建议及带冷却节流的 `/compact` 与前缀变动提醒；界面内置成本分析对比表与 11 类风险操作开启前确认弹窗，`省流` 胶囊（`showChip`）默认关闭。

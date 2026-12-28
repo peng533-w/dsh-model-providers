@@ -41,6 +41,9 @@ const STOPWORDS = new Set([
 const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g
 const IMPORTANT_LOG_RE = /(?:error|err!|fail(?:ed|ure)?|exception|traceback|panic|fatal|assert|warn(?:ing)?|syntaxerror|typeerror|referenceerror|enoent|exit\s*code|timed?\s*out|passed|failed|total:|tests?:|✓|✗|×|✔|PASS|FAIL|ERR|WARN)/i
 const PATH_HINT_RE = /(?:[A-Za-z]:\\|\/)?[\w.-]+(?:[\\/][\w.-]+)+\.(?:js|mjs|cjs|ts|tsx|jsx|py|go|rs|java|cs|json|ya?ml|md)(?::\d+(?::\d+)?)?/
+const PATH_HINT_GLOBAL_RE = new RegExp(PATH_HINT_RE.source, 'g')
+const MAX_SESSIONS = 64
+const toolSizeCache = new WeakMap()
 
 const CONCISE_PROMPT = [
   '## Output Efficiency (Concise Mode)',
@@ -64,6 +67,7 @@ const COD_PROMPT = [
 ].join('\n')
 
 const COMPLEX_TASK_RE = /(?:architect|design|refactor|migrat|security|vuln|race\s*condition|deadlock|memory\s*leak|root\s*cause|traceback|stack\s*trace|typeerror|syntaxerror|referenceerror|exception|重构|架构|排查|根因|竞态|死锁|安全审计|内存泄漏|性能优化|多文件|全链路|设计方案)/i
+const COMPLEX_TASK_GLOBAL_RE = new RegExp(COMPLEX_TASK_RE.source, 'gi')
 const SIMPLE_TASK_RE = /(?:translate|翻译|润色|拼写|错别字|什么意思|怎么读|正则|regex|format|格式化|json|yaml|转成|汇总一句话|总结一句话|简短回答|你好|hi|hello)/i
 
 function clampNum (raw, fallback, min, max) {
@@ -369,17 +373,18 @@ export function foldOldToolOutputs (messages, {
   let replayed = 0
   const newlyAnchored = []
   const eligible = []
-  const next = messages.slice()
+  let next = null
 
   for (const idx of toolIndices) {
     if (idx >= cutoffIdx) break
-    const msg = next[idx]
+    const msg = messages[idx]
     const txt = extractMessageText(msg.content)
     if (!txt || txt.startsWith('[已折叠旧工具输出 ·')) continue
     const h = sha256Short(txt)
     if (anchoredMap && anchoredMap.has(h)) {
       const placeholder = anchoredMap.get(h)
       savedChars += Math.max(0, txt.length - placeholder.length)
+      if (!next) next = messages.slice()
       next[idx] = { ...msg, content: placeholder }
       replayed += 1
       continue
@@ -391,6 +396,7 @@ export function foldOldToolOutputs (messages, {
   const minBatch = Math.max(1, Number(blockSize) || 4)
   const shouldFoldNew = eligible.length > 0 && (!isBlock || eligible.length >= minBatch)
   if (shouldFoldNew) {
+    if (!next) next = messages.slice()
     for (const item of eligible) {
       const placeholder = makeFoldPlaceholder(item.txt)
       savedChars += Math.max(0, item.txt.length - placeholder.length)
@@ -505,10 +511,10 @@ export function classifyPromptComplexity (text = '') {
   if (s.length > 600) { score += 2; reasons.push('long-prompt') }
   else if (s.length > 220) { score += 1; reasons.push('medium-prompt') }
   if (/```[\s\S]*```/.test(s)) { score += 2; reasons.push('code-block') }
-  const paths = s.match(new RegExp(PATH_HINT_RE.source, 'g')) || []
+  const paths = s.match(PATH_HINT_GLOBAL_RE) || []
   if (paths.length >= 2) { score += 2; reasons.push('multi-file') }
   else if (paths.length === 1) { score += 1; reasons.push('single-file') }
-  const complexMatches = s.match(new RegExp(COMPLEX_TASK_RE.source, 'gi')) || []
+  const complexMatches = s.match(COMPLEX_TASK_GLOBAL_RE) || []
   const uniqueComplex = new Set(complexMatches.map((x) => x.toLowerCase()))
   if (uniqueComplex.size > 0) {
     score += Math.min(4, 2 + (uniqueComplex.size - 1))
@@ -523,6 +529,15 @@ export function classifyPromptComplexity (text = '') {
 
 /* ───────── 4) 工具 Schema 分析与安全精简 ───────── */
 
+function cachedToolSize (t) {
+  if (!t || typeof t !== 'object') return 2
+  const hit = toolSizeCache.get(t)
+  if (hit !== undefined) return hit
+  const sz = JSON.stringify(t).length
+  toolSizeCache.set(t, sz)
+  return sz
+}
+
 export function analyzeTools (tools) {
   const list = Array.isArray(tools) ? tools : []
   let totalChars = 0
@@ -530,14 +545,14 @@ export function analyzeTools (tools) {
   for (const t of list) {
     const fn = t?.function || t
     const name = String(fn?.name || t?.name || 'unknown')
-    const sz = JSON.stringify(t || {}).length
+    const sz = cachedToolSize(t)
     totalChars += sz
     const mcpMatch = /^mcp__([^_]+)__/.exec(name)
     const group = mcpMatch ? `mcp:${mcpMatch[1]}` : (name.startsWith('dmp_') ? 'dsh-model-providers' : 'builtin')
-    const prev = groups.get(group) || { group, count: 0, chars: 0 }
+    let prev = groups.get(group)
+    if (!prev) { prev = { group, count: 0, chars: 0 }; groups.set(group, prev) }
     prev.count += 1
     prev.chars += sz
-    groups.set(group, prev)
   }
   const topGroups = Array.from(groups.values())
     .map((g) => ({ ...g, tokensEst: Math.ceil(g.chars * 0.28) }))
@@ -554,31 +569,34 @@ export function analyzeTools (tools) {
 export function pruneToolDefinitions (tools, { mode = 'off', disabledPrefixes = [] } = {}) {
   const list = Array.isArray(tools) ? tools : []
   if (mode === 'off' || !list.length) return { tools: list, removed: 0, savedChars: 0 }
-  const before = JSON.stringify(list).length
   const prefixes = (Array.isArray(disabledPrefixes) ? disabledPrefixes : []).filter(Boolean)
   let removed = 0
+  let savedChars = 0
   const out = []
   for (const t of list) {
     const fn = t?.function || t
     const name = String(fn?.name || t?.name || '')
     if (mode === 'filter-prefix' && prefixes.some((p) => name.startsWith(p))) {
       removed += 1
+      savedChars += cachedToolSize(t) + 1
       continue
     }
     if (mode === 'safe-strip' && t && typeof t === 'object') {
-      const copy = structuredClone(t)
-      const target = copy.function || copy
-      if (typeof target.description === 'string' && target.description.length > 180) {
-        const firstSent = target.description.split(/(?<=[。；.!?\n])\s*/)[0] || ''
-        target.description = (firstSent.length >= 24 && firstSent.length < 180 ? firstSent : target.description.slice(0, 160) + '…').trim()
+      const srcTarget = t.function || t
+      const desc = srcTarget?.description
+      if (typeof desc === 'string' && desc.length > 180) {
+        const firstSent = desc.split(/(?<=[。；.!?\n])\s*/)[0] || ''
+        const nextDesc = (firstSent.length >= 24 && firstSent.length < 180 ? firstSent : desc.slice(0, 160) + '…').trim()
+        if (nextDesc.length < desc.length) {
+          savedChars += desc.length - nextDesc.length
+          out.push(t.function ? { ...t, function: { ...t.function, description: nextDesc } } : { ...t, description: nextDesc })
+          continue
+        }
       }
-      out.push(copy)
-      continue
     }
     out.push(t)
   }
-  const after = JSON.stringify(out).length
-  return { tools: out, removed, savedChars: Math.max(0, before - after) }
+  return { tools: out, removed, savedChars: Math.max(0, savedChars) }
 }
 
 /* ───────── 5) Repo Map 轻量符号索引（零依赖） ───────── */
@@ -813,18 +831,26 @@ export function createTokenSaver ({ modelHome, dshHome = '' } = {}) {
 
   function ensureSession (sessionKey) {
     let st = sessions.get(sessionKey)
-    if (!st) {
-      st = {
-        turns: 0,
-        prefixHash: '',
-        lastModel: '',
-        lastToolsCount: 0,
-        prevMsgHashes: [],
-        foldedMap: new Map(),
-        compressedCache: new Map(),
-        lastAlertAt: { session: 0, prefix: 0, route: 0 },
-      }
+    if (st) {
+      // LRU refresh
+      sessions.delete(sessionKey)
       sessions.set(sessionKey, st)
+      return st
+    }
+    st = {
+      turns: 0,
+      prefixHash: '',
+      lastModel: '',
+      lastToolsCount: 0,
+      prevMsgHashes: [],
+      foldedMap: new Map(),
+      compressedCache: new Map(),
+      lastAlertAt: { session: 0, prefix: 0, route: 0 },
+    }
+    sessions.set(sessionKey, st)
+    if (sessions.size > MAX_SESSIONS) {
+      const oldest = sessions.keys().next().value
+      if (oldest !== undefined) sessions.delete(oldest)
     }
     return st
   }
@@ -997,6 +1023,7 @@ export function createTokenSaver ({ modelHome, dshHome = '' } = {}) {
 
     // 阶段 B：Observation Masking（分块锚点 / 滑窗）+ 缓存盈亏保护（Don't Break the Cache）
     let nextMessages = workingMsgs
+    let precomputedHashes = null
     if (config.obsMaskMode === 'fold-old' && Array.isArray(nextMessages) && nextMessages.length) {
       const fm = foldOldToolOutputs(nextMessages, {
         keepRecentTurns: config.obsKeepRecentTurns,
@@ -1026,23 +1053,26 @@ export function createTokenSaver ({ modelHome, dshHome = '' } = {}) {
           // 缓存盈亏不划算：拦截本次追溯折叠，仅保留已锚定的旧折叠项，绝不打穿前缀缓存
           stats.cacheGuardBlocked += 1
           stats.cacheSavedEstTokens += Math.max(0, decision.penaltyTokens)
-          const replayedOnly = foldOldToolOutputs(nextMessages, {
-            keepRecentTurns: config.obsKeepRecentTurns,
-            thresholdChars: config.obsMaskThresholdChars,
-            strategy: 'block',
-            blockSize: 999999,
-            anchoredMap: sess.foldedMap,
-          })
-          if (replayedOnly.messages !== nextMessages) {
-            nextMessages = replayedOnly.messages
-            savedChars += replayedOnly.savedChars
-            modified = true
+          if (sess.foldedMap.size > 0) {
+            const replayedOnly = foldOldToolOutputs(nextMessages, {
+              keepRecentTurns: config.obsKeepRecentTurns,
+              thresholdChars: config.obsMaskThresholdChars,
+              strategy: 'block',
+              blockSize: 999999,
+              anchoredMap: sess.foldedMap,
+            })
+            if (replayedOnly.messages !== nextMessages) {
+              nextMessages = replayedOnly.messages
+              savedChars += replayedOnly.savedChars
+              modified = true
+            }
           }
         } else {
           for (const a of fm.newlyAnchored) {
             if (sess.foldedMap.size < 300) sess.foldedMap.set(a.hash, a.placeholder)
           }
           nextMessages = fm.messages
+          precomputedHashes = decision.nextHashes
           savedChars += fm.savedChars
           stats.obsFolded += fm.folded
           if (fm.blockTriggered) stats.blocksFolded += 1
@@ -1068,7 +1098,12 @@ export function createTokenSaver ({ modelHome, dshHome = '' } = {}) {
     if (nextMessages !== nextPayload.messages) {
       nextPayload = { ...nextPayload, messages: nextMessages }
     }
-    sess.prevMsgHashes = hashMessages(nextMessages)
+    const needMsgHashes = config.obsMaskMode === 'fold-old' || config.cliCompressMode === 'smart' || config.extractiveCompressEnabled
+    if (needMsgHashes) {
+      sess.prevMsgHashes = precomputedHashes || hashMessages(nextMessages)
+    } else if (sess.prevMsgHashes.length) {
+      sess.prevMsgHashes = []
+    }
     if (savedChars > 0) {
       stats.savedCharsTotal += savedChars
       stats.savedTokensEst += Math.ceil(savedChars * 0.28)

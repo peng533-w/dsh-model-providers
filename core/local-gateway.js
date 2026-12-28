@@ -881,7 +881,7 @@ export async function ensureGatewayKey (modelHome, { applyEnv = true } = {}) {
   const secPath = join(modelHome, 'secrets.json')
   let sec = {}
   try {
-    if (existsSync(secPath)) sec = JSON.parse(await readFile(secPath, 'utf8')) || {}
+    sec = JSON.parse(await readFile(secPath, 'utf8')) || {}
   } catch { sec = {} }
   let key = String(sec.gatewayKey || '').trim()
   if (!key) {

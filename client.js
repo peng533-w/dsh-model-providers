@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
     const h = React.createElement
 
-    const PLUGIN_VERSION = '1.22.0'
+    const PLUGIN_VERSION = '1.22.1'
     const isPageHidden = () => typeof document !== 'undefined' && document.hidden === true
 
     /* ───────── 跨组件跳转（积分/编排弹窗 → 设置详情页） ───────── */
@@ -7863,19 +7863,30 @@ window.__ModuleLoader__.load({
         h('span', null, name),
         mult ? h('span', { className: 'dmp-chip-x' }, ' ×' + mult) : null)
     }
+    let _cachedModelEl = null
     function readModelText () {
       try {
+        if (_cachedModelEl && _cachedModelEl.isConnected) {
+          const ct = (_cachedModelEl.textContent || '').trim()
+          if (ct && ct.length <= 90) return ct
+        }
         const direct = document.querySelector('[class*="triggerLabel"],[class*="triggerText"],[class*="modelTrigger"],[class*="modelName"]')
-        if (direct) { const t = (direct.textContent || '').trim(); if (t) return t }
-        const all = document.querySelectorAll('button,div,span')
+        if (direct) {
+          const t = (direct.textContent || '').trim()
+          if (t) { _cachedModelEl = direct; return t }
+        }
+        // 仅扫描按钮控件，避免在长对话里每秒遍历上万个 div/span 造成卡顿
+        const buttons = document.querySelectorAll('button,[role="button"]')
         let best = ''
-        for (const el of all) {
+        let bestEl = null
+        for (const el of buttons) {
           const t = (el.textContent || '').trim()
           if (!t || t.length > 90) continue
           if (/[·|]\s*[x×]\s*0?\.\d+/.test(t) || /[·|]\s*\d+(?:\.\d+)?\s*[x×]/i.test(t) || /^[^·|\n]{2,40}\s*·\s*[x×]/.test(t)) {
-            if (!best || t.length < best.length) best = t
+            if (!best || t.length < best.length) { best = t; bestEl = el }
           }
         }
+        _cachedModelEl = bestEl
         return best
       } catch { return '' }
     }
@@ -8609,8 +8620,9 @@ window.__ModuleLoader__.load({
           }
         }
         const onFocus = () => { if (!isPageHidden()) void load(false) }
-        const t = setInterval(() => { if (!isPageHidden()) { tick(); void load(false) } }, 6000)
-        const t2 = setInterval(tick, 1000)
+        // 模型切换已由 dmp:active-model-changed / 点击 / storage 事件即时驱动，降低兜底轮询与 DOM 扫描频率
+        const t = setInterval(() => { if (!isPageHidden()) { tick(); void load(false) } }, 15000)
+        const t2 = setInterval(tick, 4000)
         window.addEventListener('dmp:active-model-changed', onActiveModel)
         window.addEventListener('storage', onStorage)
         window.addEventListener('focus', onFocus)
