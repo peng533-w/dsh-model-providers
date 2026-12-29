@@ -14,6 +14,7 @@ import {
   normalizeOrchestratorConfig,
   buildPlannerPrompt,
   buildExecutorPrompt,
+  isLikelyPureQa,
   EXIT_PLAN_TOOL,
   ENTER_PLAN_TOOL,
 } from '../core/orchestrator.js'
@@ -1060,6 +1061,114 @@ t('可搜索模型下拉框支持打开并按关键词过滤',
     t(`OrchestratorChip 状态颜色: ${sc.name}`, clsOk && r.tagCls === sc.tagCls && r.tagText === sc.tag && r.tip.includes(sc.tag))
   }
   t('OrchestratorChip 启用后轮询间隔缩短至 2500ms', intervals.includes(2500) && !intervals.includes(6000))
+}
+
+// 纯问答前置直连执行模型（qaDirectToExecutor）单元测试 + 端到端集成测试
+{
+  t('isLikelyPureQa 默认识别纯问答/问候/概念解释',
+    isLikelyPureQa({ content: '什么是 KV 缓存？' }) === true &&
+    isLikelyPureQa({ content: '你好' }) === true &&
+    isLikelyPureQa({ content: 'What is the difference between TCP and UDP?' }) === true &&
+    isLikelyPureQa({ content: [{ type: 'text', text: '解释一下防抖和节流的区别' }] }) === true)
+  t('isLikelyPureQa 拦截代码修改/报错/路径/代码块/附件/长文本',
+    isLikelyPureQa({ content: '帮我修改一下这个按钮样式' }) === false &&
+    isLikelyPureQa({ content: '为什么 core/orchestrator.js 报错了？' }) === false &&
+    isLikelyPureQa({ content: '运行一下测试' }) === false &&
+    isLikelyPureQa({ content: '解释这段代码\n```js\nconst a = 1\n```' }) === false &&
+    isLikelyPureQa({ content: [{ type: 'text', text: '这是什么' }, { type: 'image', url: 'x' }] }) === false &&
+    isLikelyPureQa({ content: '是什么'.repeat(150) }) === false &&
+    isLikelyPureQa({ content: '' }) === false &&
+    isLikelyPureQa({ content: 'fix this bug?' }) === false &&
+    isLikelyPureQa({ content: '请你修改标题' }) === false)
+
+  const directPrompt = buildExecutorPrompt(undefined, { directQa: true })
+  const normalExecPrompt = buildExecutorPrompt(undefined, { directQa: false })
+  t('buildExecutorPrompt(directQa) 包含交回规划说明且不引用 dmp_exit_plan_mode',
+    directPrompt.includes('Direct Q&A Mode') &&
+    directPrompt.includes(ENTER_PLAN_TOOL) &&
+    !directPrompt.includes('preceding `dmp_exit_plan_mode`') &&
+    normalExecPrompt.includes('preceding `dmp_exit_plan_mode`'))
+
+  const qaTmp = mkdtempSync(join(tmpdir(), 'dmp-orch-qa-'))
+  try {
+    const host = makeMockHost()
+    const orch = createOrchestrator({ modelHome: qaTmp, dshHome: qaTmp, getFallbackModels: () => [] })
+    orch.attachHost(host.ctx)
+    await orch.ensureLoaded()
+    const defNorm = normalizeOrchestratorConfig({})
+    t('normalizeOrchestratorConfig 默认 qaDirectToExecutor=false', defNorm.presets[0].qaDirectToExecutor === false)
+
+    await orch.updateConfig({
+      enabled: true,
+      defaultSessionActive: true,
+      presets: [{
+        id: 'default',
+        name: 'Default',
+        planner: { provider: 'p-plan', model: 'plan-big', effort: 'high' },
+        executor: { provider: 'p-exec', model: 'exec-fast', effort: 'medium' },
+        qaDirectToExecutor: true,
+      }],
+    })
+    const agent = host.createAgent('qa-s1')
+    const selections = []
+    agent.model = {
+      current: () => selections[selections.length - 1] || { provider: 'p-plan', model: 'plan-big' },
+      select: (sel) => { selections.push(sel) },
+    }
+    await idle()
+    const lastSel = () => selections[selections.length - 1]
+    const emitUser = (text) => host.emitInbox(agent, { source: { kind: 'user' }, content: [{ type: 'text', text }] })
+    const promptSec = host.promptSections.get('dsh-model-providers:orchestrator')
+
+    // 1) 纯问答直连执行模型，不走规划模型
+    emitUser('什么是 KV 缓存？')
+    const stQa = orch.getStatus('qa-s1').session
+    t('qaDirectToExecutor 命中纯问答直接切执行模型',
+      stQa.phase === 'execute' && stQa.reviewReason === 'qa-direct' && lastSel()?.provider === 'p-exec' && lastSel()?.model === 'exec-fast')
+    t('qa-direct 注入精简直答提示词', promptSec.text({ agent }).includes('Direct Q&A Mode'))
+
+    // 2) 执行模型仍可通过 dmp_enter_plan_mode 交回规划模型
+    const enterTool = host.registeredTools.get(ENTER_PLAN_TOOL)
+    const hb = await enterTool.execute({ reason: 'Actually needs architecture review', category: 'decision' }, { agent })
+    t('qa-direct 允许交回规划模型', hb.ok === true && orch.getStatus('qa-s1').session.phase === 'plan')
+
+    // 3) turn/end 重置为 plan，下一轮代码/报错任务留在规划模型
+    host.emitSessionEvent(agent, { type: 'turn/end' })
+    emitUser('帮我修复登录报错并跑测试')
+    const stCode = orch.getStatus('qa-s1').session
+    t('qaDirectToExecutor 遇到改代码/报错留在规划模型',
+      stCode.phase === 'plan' && stCode.reviewReason === '' && lastSel()?.provider === 'p-plan' && lastSel()?.model === 'plan-big')
+
+    // 4) 关闭 qaDirectToExecutor 时，纯问答仍留在规划模型
+    await orch.updateConfig({
+      enabled: true,
+      defaultSessionActive: true,
+      presets: [{
+        id: 'default',
+        name: 'Default',
+        planner: { provider: 'p-plan', model: 'plan-big', effort: 'high' },
+        executor: { provider: 'p-exec', model: 'exec-fast', effort: 'medium' },
+        qaDirectToExecutor: false,
+      }],
+    })
+    host.emitSessionEvent(agent, { type: 'turn/end' })
+    emitUser('什么是 KV 缓存？')
+    t('qaDirectToExecutor=false 时纯问答留在规划模型',
+      orch.getStatus('qa-s1').session.phase === 'plan' && lastSel()?.provider === 'p-plan')
+
+    // 5) client.js 含开关与代价提示
+    const uiSrc = readFileSync(join(process.cwd(), 'client.js'), 'utf8')
+    t('client.js 包含 qaDirectToExecutor 开关、弹窗与代价说明',
+      uiSrc.includes('qaDirectToExecutor') &&
+      uiSrc.includes('orch_qa_direct') &&
+      uiSrc.includes('纯问答前置直连执行模型') &&
+      uiSrc.includes('误判与重跑代价') &&
+      uiSrc.includes('KV 缓存冷启动'))
+
+    orch.dispose()
+  } finally {
+    rmSync(qaTmp, { recursive: true, force: true })
+  }
 }
 
 console.log(`ORCHESTRATOR RESULT: pass ${pass} / fail ${fail}`)

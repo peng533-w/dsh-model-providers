@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
     const h = React.createElement
 
-    const PLUGIN_VERSION = '1.23.0'
+    const PLUGIN_VERSION = '1.23.1'
     const isPageHidden = () => typeof document !== 'undefined' && document.hidden === true
 
     /* ───────── 跨组件跳转（积分/编排弹窗 → 设置详情页） ───────── */
@@ -1064,6 +1064,23 @@ window.__ModuleLoader__.load({
             'Switching between Plan and Exec models does not share KV cache across models. Best for multi-step coding tasks rather than short Q&A.',
           ),
           confirmText: L('了解并开启', 'Enable'),
+        },
+        orch_qa_direct: {
+          danger: false,
+          title: L('开启「纯问答前置直连执行模型」前提示', 'Before enabling direct Q&A pre-routing'),
+          message: L(
+            '开启后，系统会在请求进入规划模型前用本地轻量规则识别简单纯问答（不含改文件/命令/排错/路径/代码/附件），直接发给低倍率执行模型回复。请先了解以下代价：\n' +
+            '1) 误判与重跑代价：规则分流可能把看似简短但暗含深层排查或设计的问题误送执行模型，导致回答深度不够，或需调用 dmp_enter_plan_mode 交回规划模型重跑（反而多花一轮）；\n' +
+            '2) KV 缓存冷启动：同一会话里「纯问答 ↔ 改代码」交替进行时，规划与执行模型各自维护独立 KV 缓存、不能互通，切换仍会打穿冷启动（整场都是纯问答时直接关闭「编排」更省）；\n' +
+            '3) 硬拦截差异：直连执行阶段不会经过规划期只读工具护栏（仅靠提示词约束不要改文件，复杂任务交回规划）；\n' +
+            '4) 提示词前缀差异：直答模式使用精简问答提示词，与常规执行阶段提示词不同。',
+            'Simple Q&A messages bypass the planner via local rules and go straight to the cheaper execution model. Tradeoffs:\n' +
+            '1) Misrouting / extra turn: subtle debugging or design questions may be routed to the weaker executor and need a handback via dmp_enter_plan_mode;\n' +
+            '2) KV cache cold start: alternating between Q&A and coding tasks in one session still hits separate model caches (disabling Orchestrator is cheaper for pure Q&A sessions);\n' +
+            '3) Guardrail gap: direct Q&A skips planner read-only tool interception (relies on prompt discipline);\n' +
+            '4) Prompt prefix difference: uses a lightweight direct-Q&A prompt distinct from regular execution mode.',
+          ),
+          confirmText: L('了解代价并开启', 'Accept tradeoffs & enable'),
         },
         orch_dynamic_effort: {
           danger: false,
@@ -5547,7 +5564,19 @@ window.__ModuleLoader__.load({
                 h('span', null, L('规划期只读保护（拦截写入/编辑/删除工具）', 'Read-only planner protection'))),
               h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
                 h(Switch, { on: draft.allowDirectQa !== false, onClick: () => patchDraft((prev) => ({ ...prev, allowDirectQa: prev.allowDirectQa === false })) }),
-                h('span', null, L('纯问答由规划模型直接回复', 'Direct answers for pure Q&A')))),
+                h('span', null, L('纯问答由规划模型直接回复', 'Direct answers for pure Q&A'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+                h(Switch, {
+                  on: draft.qaDirectToExecutor === true,
+                  onClick: () => {
+                    if (draft.qaDirectToExecutor === true) patchDraft({ qaDirectToExecutor: false })
+                    else {
+                      const w = getTokenRiskWarning('orch_qa_direct')
+                      setRiskConfirm({ ...w, onConfirm: () => { patchDraft({ qaDirectToExecutor: true }); setRiskConfirm(null) } })
+                    }
+                  },
+                }),
+                h('span', null, L('纯问答前置直连执行模型', 'Pre-route pure Q&A to executor')))),
             h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 10 } },
               h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
                 h('span', { className: 'dmp-sub' }, L('规划期终端命令策略', 'Planner shell mode')),
@@ -5618,8 +5647,14 @@ window.__ModuleLoader__.load({
                 h('option', { value: 'medium' }, L('中 (medium)', 'medium')),
                 h('option', { value: 'off' }, L('关闭思考', 'off'))) : null),
             h('div', { className: 'dmp-note', style: { margin: 0 } },
-              L('成本提示：默认每 25 步触发一次阶段复核，避免过频切换打穿 KV 缓存；「规划/执行」分属不同模型时缓存不互通，因此双模型编排最适合多步改代码（单轮小问答直连更省）。「精简交接」无额外缓存代价。',
+              L('成本提示：默认每 25 步触发一次阶段复核，避免过频切换打穿 KV 缓存；「规划/执行」分属不同模型时缓存不互通，因此双模型编排最适合多步改代码（整场纯问答直接关编排最省）。「精简交接」无额外缓存代价。',
                 'Cost tip: default 25 steps balances oversight and KV-cache reuse; Plan/Exec models do not share KV cache, so orchestrator pays off on multi-step coding tasks.')),
+            h('div', { className: 'dmp-note', style: { margin: 0, borderLeftColor: draft.qaDirectToExecutor === true ? '#f59e0b' : undefined } },
+              draft.qaDirectToExecutor === true
+                ? L('纯问答分流代价（已开启）：简单短问答在进入规划前由本地规则直接切给执行模型（跳过规划调用，省一次强模型费用）；拿不准的提问仍进规划模型（若上方「纯问答由规划模型直接回复」开启，则由规划模型直答不二次交接）。代价：① 规则偶有误判，暗含复杂排查的问题可能答得浅或需 dmp_enter_plan_mode 交回重跑（反多一轮）；② 同会话里「纯问答 ↔ 改代码」交替仍触发双模型 KV 缓存冷启动；③ 跳过规划期只读硬拦截（靠提示词约束）；④ 直答提示词与常规执行提示词前缀不同。',
+                  'Direct Q&A pre-routing tradeoffs (ON): simple questions skip the planner and go straight to the executor; ambiguous ones stay in Plan mode. Costs: (1) local rule heuristics may misroute subtle tasks and trigger a handback retry; (2) alternating Q&A and coding in one session still hits separate KV caches; (3) bypasses hard read-only tool blocking; (4) uses a separate direct-Q&A prompt prefix.')
+                : L('纯问答策略说明：默认「由规划模型直接回复」是因为请求已进入规划阶段，再转交执行模型反而要多花一次交接和缓存冷启动。若希望开着编排也让简单纯问答走低倍率执行模型，可开启「纯问答前置直连执行模型」——在进规划前用本地规则拦截直连执行，但需承担 4 项代价：偶有误判重跑、同会话问答/改代码切换仍冷启动 KV 缓存、跳过规划期只读硬拦截、直答提示词前缀不同。',
+                  'Pure Q&A strategy: by default the planner answers directly because the request is already in Plan mode (handing off to executor adds an extra turn and cold cache). Enabling "Pre-route pure Q&A to executor" intercepts simple Q&A before planning to save cost, at 4 tradeoffs: occasional misrouting/handback, KV cache cold starts when alternating with coding, no hard read-only tool block, and a separate prompt prefix.')),
             err ? h('div', { className: 'dmp-alert err' }, err) : null,
             msg ? h('div', { className: 'dmp-alert ok' }, msg) : null)),
         h('div', { className: 'dmp-sticky-save' + (dirty ? ' dirty' : '') },
@@ -8695,7 +8730,7 @@ window.__ModuleLoader__.load({
       return h('div', { ref: rootRef, className: 'dmp-root' + (wide ? ' dmp-wide' : '') },
         h('div', { className: 'dmp-head' },
           h('div', { className: 'dmp-title' },
-            L('模型提供商中心', 'Model provider hub'),
+            'dsh-model-providers',
             h('span', { className: 'dmp-sub', style: { marginLeft: 8, fontWeight: 400 } }, 'v' + PLUGIN_VERSION)),
           h('div', { className: 'dmp-grow' }),
           h('button', {
@@ -8955,6 +8990,7 @@ window.__ModuleLoader__.load({
       const isWarn = hasWarning || isReview
       const stateCls = !active ? '' : (isWarn ? ' dmp-chip-orch-warn' : (phase === 'execute' ? ' dmp-chip-orch-exec' : ' dmp-chip-orch-plan'))
       const tagCls = !active ? '' : (isWarn ? 'warn' : (phase === 'execute' ? 'ok' : 'accent'))
+      const isQaDirect = active && !hasWarning && phase === 'execute' && sess.reviewReason === 'qa-direct'
       const tagText = !active
         ? L('未开启', 'Off')
         : (!configured
@@ -8963,7 +8999,9 @@ window.__ModuleLoader__.load({
             ? L('告警', 'Warn')
             : (isReview
               ? L('复核', 'Review')
-              : (phase === 'execute' ? L('执行', 'Exec') : L('规划', 'Plan')))))
+              : (isQaDirect
+                ? L('直答', 'QA')
+                : (phase === 'execute' ? L('执行', 'Exec') : L('规划', 'Plan'))))))
       const chipText = L('编排', 'Orch')
       const chipCls = 'dmp-chip dmp-chip-sub dmp-chip-btn' + stateCls
       const popCls = 'dmp-pop dmp-creditcard' + ((slot === 'left' || (!slot && wantPos === 'left')) ? ' dmp-pop-left' : '')

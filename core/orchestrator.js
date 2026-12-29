@@ -38,6 +38,7 @@ const DEFAULT_PRESET = Object.freeze({
   reviewEverySteps: 25,
   maxReplans: 3,
   allowDirectQa: true,
+  qaDirectToExecutor: false,
   autoTierRouting: false,
   compactHandoff: true,
   dynamicEffort: false,
@@ -143,6 +144,7 @@ function normalizePreset(raw, index = 0) {
   const reviewEverySteps = clampInt(src.reviewEverySteps, 25, 0, 200)
   const maxReplans = clampInt(src.maxReplans, 3, 0, 20)
   const allowDirectQa = src.allowDirectQa !== undefined ? src.allowDirectQa !== false : true
+  const qaDirectToExecutor = src.qaDirectToExecutor === true
   const autoTierRouting = src.autoTierRouting === true
   const compactHandoff = src.compactHandoff !== undefined ? src.compactHandoff !== false : true
   const dynamicEffort = src.dynamicEffort === true
@@ -158,6 +160,7 @@ function normalizePreset(raw, index = 0) {
     reviewEverySteps,
     maxReplans,
     allowDirectQa,
+    qaDirectToExecutor,
     autoTierRouting,
     compactHandoff,
     dynamicEffort,
@@ -365,7 +368,19 @@ export function buildPlannerPrompt(preset = DEFAULT_PRESET) {
   return lines.join('\n')
 }
 
-export function buildExecutorPrompt() {
+export function buildExecutorPrompt(_preset = DEFAULT_PRESET, { directQa = false } = {}) {
+  if (directQa) {
+    return [
+      '## Dual-Model Orchestrator — Direct Q&A Mode (Executor)',
+      '',
+      'This turn was pre-routed directly to the **execution model** as a lightweight Q&A to skip planning overhead.',
+      '',
+      '### Rules',
+      '- Answer concisely and directly without unnecessary tool calls.',
+      '- Do NOT modify workspace files or run mutating commands directly.',
+      '- If the request actually requires code edits, debugging, multi-step planning, or deep architectural reasoning, call `dmp_enter_plan_mode(reason, category)` immediately to hand it back to the planning model.',
+    ].join('\n')
+  }
   return [
     '## Dual-Model Orchestrator — Execution Mode',
     '',
@@ -379,6 +394,48 @@ export function buildExecutorPrompt() {
     '  - A **"Re-plan if:"** trigger or key assumption in the plan turns out false,',
     '  - A major design or requirement decision was left unsettled.',
   ].join('\n')
+}
+
+/* ───────── 前置纯问答轻量分流（保守策略：拿不准一律进规划） ───────── */
+
+const QA_DIRECT_MAX_CHARS = 360
+const QA_CODE_FENCE_RE = /```|~~~|^\s{4,}\S/m
+const QA_PATH_OR_URL_RE = /https?:\/\/|[a-z]:\\|\/[\w.-]+\/[\w.-]+|\b[\w-]+\.(?:[mc]?js|tsx?|jsx|py|go|rs|java|c|cc|cpp|h|cs|rb|php|sh|ps1|bat|cmd|json|ya?ml|toml|xml|html|css|scss|sql|md|log|cfg|ini|env)\b/i
+const QA_ACTION_ASCII_RE = /\b(?:fix|edit|write|create|add|remove|delete|rm|refactor|optimi[sz]e|implement|build|compile|bundle|pack|test|run|execute|install|uninstall|deploy|publish|push|pull|commit|merge|rebase|cherry-pick|revert|debug|patch|update|upgrade|downgrade|bump|migrate|sync|check|inspect|review|audit|scan|search|fetch|browse|open|read|download|upload|config|configure|enable|disable|restart|stop|start|kill|rename|move|copy|generate|screenshot|ocr|error|exception|stack\s?trace|traceback|crash|timeout|failed|failing|bug|issue|pr|todo|continue|retry|next\s+step)\b/i
+const QA_ACTION_CJK_RE = /(?:修改|改动|改一下|改下|修复|修一下|修下|报错|错误|异常|闪退|崩溃|卡住|卡死|死循环|失败|重构|优化|实现|编写|写一个|写个|新建|创建|添加|加上|加一个|加个|补上|补充|删掉|删除|移除|去掉|清理|替换|升级|降级|发布|推送|提交|合并|打包|构建|编译|运行|执行|跑一下|跑一遍|测试|检测|检查|审查|排查|定位|调试|安装|卸载|配置|设置|启用|开启|禁用|关闭|重启|更新|同步|读取|读一下|看下|查看|打开|搜索|查一下|联网|抓取|下载|上传|截图|识图|规划|计划|方案|架构|设计|迁移|重写|帮我做|帮我改|帮我修|帮我写|帮我查|帮我跑|帮我推|帮我发|继续|重试|下一步)/
+const QA_INTENT_RE = /(?:是什么|什么是|啥意思|什么意思|什么叫|有什么区别|区别在哪|有何区别|怎么理解|如何理解|怎么用|怎么看|为何|为什么|原理|概念|解释|介绍|科普|定义|翻译|润色|改写|换个说法|总结这句话|举个例子|可以吗|行吗|对吗|是不是|能不能|是否|哪个更好|推荐什么|你好|您好|嗨|哈喽|早安|早上好|下午好|晚上好|晚安|谢谢|感谢|辛苦|再见|拜拜|^\s*(?:hi|hello|hey|thanks?|thank\s+you|good\s+(?:morning|afternoon|evening|night)|ok(?:ay)?|got\s+it|bye)\b|\b(?:what(?:'s|\s+is|\s+are)|why(?:\s+is|\s+are|\s+do|\s+does)|how\s+(?:does|do|to\s+understand)|explain|define|meaning\s+of|difference\s+between|translate|rephrase|who\s+is|when\s+was|where\s+is|can\s+you\s+explain)\b|[？?]\s*$)/i
+const QA_GREETING_RE = /^\s*(?:你好|您好|嗨|哈喽|早安|早上好|下午好|晚上好|晚安|谢谢|感谢|多谢|辛苦了?|再见|拜拜|在吗|在不在|好的?|收到|明白|了解|hi|hello|hey|thanks?|thank\s+you|ok(?:ay)?|got\s+it|bye|ping)[!！。.~～\s]*$/i
+
+export function extractUserMessageText(message) {
+  if (!message) return ''
+  if (typeof message === 'string') return message.trim()
+  if (typeof message.content === 'string') return message.content.trim()
+  if (Array.isArray(message.content)) {
+    const parts = []
+    for (const part of message.content) {
+      if (part && part.type === 'text' && typeof part.text === 'string') {
+        parts.push(part.text)
+      }
+    }
+    return parts.join('\n').trim()
+  }
+  return typeof message.text === 'string' ? message.text.trim() : ''
+}
+
+function hasNonTextAttachment(message) {
+  if (!message || !Array.isArray(message.content)) return false
+  return message.content.some((part) => part && part.type && part.type !== 'text')
+}
+
+export function isLikelyPureQa(message) {
+  if (hasNonTextAttachment(message)) return false
+  const text = extractUserMessageText(message)
+  if (!text || text.length > QA_DIRECT_MAX_CHARS) return false
+  if (QA_CODE_FENCE_RE.test(text)) return false
+  if (QA_GREETING_RE.test(text)) return true
+  if (QA_PATH_OR_URL_RE.test(text)) return false
+  if (QA_ACTION_ASCII_RE.test(text) || QA_ACTION_CJK_RE.test(text)) return false
+  return QA_INTENT_RE.test(text)
 }
 
 /* ───────── 控制器工厂 ───────── */
@@ -1047,6 +1104,7 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
       if (message?.source?.kind !== 'user') return
       const st = getSessionState(agent.id)
       if (!st.active) return
+      const preset = getPresetById(st.presetId)
       if (st.phase === 'execute') {
         st.phase = 'plan'
         st.reviewReason = 'user-message'
@@ -1055,6 +1113,15 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         st.pendingReviewNotice =
           '[plan review] The user sent a new message while execution was in progress. ' +
           'Review execution progress against the user\'s new message and current plan; call dmp_exit_plan_mode with updated steps, or answer directly if done.'
+      } else if (preset.qaDirectToExecutor === true && isLikelyPureQa(message)) {
+        st.phase = 'execute'
+        st.reviewReason = 'qa-direct'
+        st.execSteps = 0
+        st.currentPlan = ''
+        st.pendingReviewNotice = null
+        st.updatedAt = Date.now()
+      } else if (st.reviewReason === 'qa-direct') {
+        st.reviewReason = ''
       }
       // 在 wakeDriver 进入 preStep 前同步提交目标模型，避免 DSH Desktop 校验报错
       applyModelSelectionForAgent(agent, { syncOnly: true })
@@ -1181,7 +1248,9 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         const st = getSessionState(context.agent.id)
         if (!st.active) return ''
         const preset = getPresetById(st.presetId)
-        return st.phase === 'plan' ? buildPlannerPrompt(preset) : buildExecutorPrompt(preset)
+        return st.phase === 'plan'
+          ? buildPlannerPrompt(preset)
+          : buildExecutorPrompt(preset, { directQa: st.reviewReason === 'qa-direct' })
       },
     }))
 
@@ -1324,6 +1393,7 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
           reviewEverySteps: p.reviewEverySteps,
           maxReplans: p.maxReplans,
           allowDirectQa: p.allowDirectQa,
+          qaDirectToExecutor: p.qaDirectToExecutor === true,
           autoTierRouting: p.autoTierRouting === true,
           compactHandoff: p.compactHandoff !== false,
           dynamicEffort: p.dynamicEffort === true,

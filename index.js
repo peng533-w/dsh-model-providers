@@ -430,17 +430,17 @@ export function apply(ctx) {
   const mh = modelHome()
   const dh = dshHome()
   const localGateway = createLocalGateway({ modelHome: mh, dshHome: dh })
-  // 若用户已开启「自动写回 DSH 服务商」，宿主启动时自动拉起内置回环直连网关并设置进程内 DSH_MODEL_API_KEY
+  // 若用户已开启「自动写回 DSH 服务商」，宿主启动时立即拉起内置回环直连网关（先用磁盘快照绑定 9934，避免重载/启动期间触发 ECONNREFUSED），再在后台刷新渠道转发快照（写盘自动清网关缓存）
   void readFile(join(mh, 'config.json'), 'utf8')
     .then(async (raw) => {
       if (JSON.parse(raw)?.autoSyncDsh !== true) return
-      // 先把渠道直连转发入口（千问办公 / Qoder / Trae，含双区）解析并落盘，网关才能同步装配这些上游
-      await refreshProviderSnapshot(mh, dh, {
+      const startPromise = localGateway.start().catch(() => {})
+      const refreshPromise = refreshProviderSnapshot(mh, dh, {
         profileDir: profileDir(),
         pickChannelModels: makeChannelModelPicker(mh),
         onWarn: () => {},
       }).catch(() => {})
-      return localGateway.start()
+      await Promise.all([startPromise, refreshPromise])
     })
     .catch(() => {})
   try {
