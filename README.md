@@ -2,10 +2,10 @@
 
 **DSH 模型提供中心** — 零依赖、一站式管理可接入 DSH 的全部模型提供商：开关来源、账号登录、API Key 管理、模型与上下文挑选、倍率与实时积分展示、双模型编排、视觉桥接（3 层 13 引擎）、联网搜索（4 层 77 引擎）、全链路 Token 节省（含前缀缓存盈亏保护与 CoD 档位）、Codex 单 API 聚合导入、用量统计与每日签到。
 
-- **当前版本**：`v1.22.1`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.22.1)）
+- **当前版本**：`v1.23.0`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.23.0)）
 - **依赖**：零 npm 运行依赖（Node.js `>= 20`，仅用内置模块与纯 JS 实现）
 - **覆盖规模**：53 家模型提供商、10 大本地/网页渠道、7 家引擎直连 OAuth 登录、**3 层 13 视觉/OCR 引擎**、**4 层 77 联网搜索引擎**
-- **质量验证**：10 套核心回归测试全部通过（`token-saver` 17/0、`web-bridge` 12/0、`vision-bridge` 28/0、`vision-engines` 11/0、`orchestrator` 52/0、`providers-qoder` 17/0、`gateway-route` 10/0、`usage-realtime` 20/0、`security` 22/0、`smoke` 70/0）+ 基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查 **382 大类 / 2,362 小类 / 1,167,889 项通过（0 失败）**
+- **质量验证**：10 套核心回归测试全部通过（`token-saver` 25/0、`web-bridge` 12/0、`vision-bridge` 28/0、`vision-engines` 11/0、`orchestrator` 54/0、`providers-qoder` 17/0、`gateway-route` 10/0、`usage-realtime` 20/0、`security` 22/0、`smoke` 70/0）+ 基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查 **382 大类 / 2,368 小类 / 1,212,601 项通过（0 失败）**
 
 ---
 
@@ -43,9 +43,10 @@
 - **省积分抓取与安全防护**：逐跳 SSRF 校验 + HTML→Markdown + 本地 **BM25 提取式预压缩**（`extractivePrecompress`，零对话前缀缓存反噬）+ `dmp_web_fetch` 批量 `urls[]`（最多 5 页合并为单次低价摘要模型调用）；支持对话框底下「搜索」胶囊独立显隐开关（`showChip`）。
 
 ### 4.2 全链路 Token 节省（Token Saver · 可选页签）
-- **6 项省流能力**（`core/token-saver.js`，零第三方依赖，激进请求改写项默认全关）：RTK 风格 CLI/工具日志预压缩（新尾部零缓存代价压缩并字节级重放）、Repo Map 轻量符号索引工具 `dmp_repo_map`、LLMLingua 风格零 LLM BM25 提取压缩、Observation Masking（**分块锚点** / 滑窗）旧输出折叠、静态字节稳定表达/思考模式（`off` / `concise` / `caveman` / `cod` 草稿思考）、本地事实型外部记忆工具 `dmp_fact_memo`。
-- **前缀缓存盈亏保护与低打扰提醒**：内置 `evaluateCacheBreakEven` 守卫（高缓存命中长会话下追溯折叠回本过慢时自动拦截，前缀已重置时顺势搭便车折叠）；提供工具 Schema 分组统计与精简、`MEMORY.md`/规则文件只读审计、可选轻量复杂度路由建议（只提示不自动切模型）、以及带冷却节流的长对话 `/compact` 与前缀变动提醒。
-- **内置成本分析与开启前风险提示**：`Token节省` 页与三大模块页内直观说明「省了字数，反而多花钱」的反噬原理，对关闭缓存保护、滑窗折叠、工具表精简、切换表达模式等 11 类风险操作弹出原生确认框；对话框底下「省流」胶囊独立开关 **`showChip` 默认关闭**。
+- **6 项省流能力 + 3 阶段工具精简流水线**（`core/token-saver.js`，零第三方依赖，激进改写项默认全关）：RTK 风格 CLI/工具日志预压缩（新尾部零缓存代价压缩并字节级重放）、Repo Map 轻量符号索引工具 `dmp_repo_map`、LLMLingua 风格零 LLM BM25 提取压缩、Observation Masking（**分块锚点** / 滑窗）旧输出折叠、静态字节稳定表达/思考模式（`off` / `concise` / `caveman` / `cod` 草稿思考）、本地事实型外部记忆工具 `dmp_fact_memo`；工具精简支持 **独立前缀过滤 → 独立按需休眠代理（`dmp_tool_search` / 网关透明还原 `dmp_tool_call`）→ Schema 说明书瘦身（关闭 / 压缩顶层描述 / 深度无损瘦身，互斥三选一）**。
+- **网关 Compact 检查点与双模型编排联动**：内置独立于宿主原生 `/compact` 的网关历史压缩检查点（预览、锚定重放、一键撤销、可选自动压缩）；`orchLinkEnabled` 按模型分轨追踪 KV 缓存指纹，避免 `Plan↔Exec` 预期切换误报前缀变动，并在冷轨首次进入时顺带执行待处理的旧输出折叠。
+- **统计持久化、零原文占用率画像与名词解释**：`token-saver-stats.json` 持久化累计节省 Token 数量与百分比（重启/升级不清零）；新增纯数值、零原文的 **「历史占用率分析 & 针对性优化」** 卡片（堆叠占比条、零使用高占用 MCP 一键过滤、排序优化建议）；内置 22 词条悬停预览/点击固定通俗解释浮窗与 13 类风险操作开启前确认框；对话框底下「省流」胶囊独立开关 **`showChip` 默认关闭**。
+- **前缀缓存盈亏保护与低打扰提醒**：内置 `evaluateCacheBreakEven` 守卫（高缓存命中长会话下追溯折叠回本过慢时自动拦截，前缀已重置时顺势搭便车折叠）；提供 `MEMORY.md`/规则文件只读审计、可选轻量复杂度路由建议（只提示不自动切模型）、以及带冷却节流的长对话与前缀变动提醒。
 
 ### 5. 导入到 Codex（可选开关 · 独立页签）
 - 默认隐藏，可在 **诊断** 页按需打开；开启后在「诊断」前独立展示 **「导入到 Codex」** 页签。
@@ -74,10 +75,10 @@
 
 ### 方式一：从 GitHub Release 安装（推荐）
 
-前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.22.1) 下载 `dsh-model-providers-1.22.1.tgz`，在你的 DSH profile 中执行安装：
+前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.23.0) 下载 `dsh-model-providers-1.23.0.tgz`，在你的 DSH profile 中执行安装：
 
 ```bash
-npm install ./dsh-model-providers-1.22.1.tgz
+npm install ./dsh-model-providers-1.23.0.tgz
 ```
 
 然后在 profile 的 `package.json` → `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`，完全退出并重启 DSH。
@@ -137,6 +138,19 @@ npm install ./dsh-model-providers-1.22.1.tgz
 ---
 
 ## 版本更新记录
+
+### 1.23.0
+- **推荐卡片多候选轮换 + 显示修复**：`双模型编排`、`视觉桥接` 与 `联网搜索`（摘要模型）的推荐卡片全部升级为多组去重候选（最多 8/8/6 组），支持**连点同一卡片切换**、**「换一批」**按钮、`1/N` 角标与当前选中高亮；修复编排推荐重复显示倍率（如 `1.83x (1.83x)`）与副标题单行截断问题；修正视觉「高精旗舰」角标改为展示细读倍率。
+- **3 阶段可叠加工具精简流水线（兼容旧 `toolPruneMode`）**：
+  - 独立开关 **`按前缀过滤 MCP`**（优先级最高，先整组剔除，且硬保护 `dmp_tool_search`/`dmp_tool_call`）；
+  - 独立开关 **`按需休眠代理`（Deferred Tools）**：工具总数 ≥ 阈值时将非核心工具收敛成按前缀分组的极简清单，并在 `core/local-gateway.js` 内静默处理 `dmp_tool_search`（最多 2 跳）及在 **JSON / SSE 流式出口**透明还原 `dmp_tool_call` 为原生 `tool_calls`（170 工具字节减少 >85%）；
+  - 互斥三选一 **Schema 说明书瘦身**（`关闭` / `压缩顶层描述` / `深度无损瘦身`，递归剔除 `title`/`examples`/`$comment` 等冗余字段，170 工具削减 >40%）。
+- **网关内置 Compact 历史检查点**：新增 `GET /token-saver/compact/preview`、`POST /token-saver/compact/run`、`POST /token-saver/compact/clear`；独立于宿主原生 `/compact`（即使 `billion-context` 等禁用 `command-compact` 仍可用），支持预览省流与回本轮数、锚定重放、本地提取兜底、一键撤销与 `省流` 胶囊快捷按钮。
+- **双模型编排分轨联动（`orchLinkEnabled`）**：`core/orchestrator.js` 暴露只读路由上下文，`core/token-saver.js` 按模型分轨维护 KV 缓存哈希，消除 `Planner ↔ Executor` 预期切换导致的「前缀变动」误报，并在进入执行模型冷轨时顺带执行待处理的旧输出折叠。
+- **统计持久化、节省百分比与零原文占用率画像**：新增 `token-saver-stats.json` 持久化（防重启/升级清零），界面与胶囊同步显示 **节省数量 + 累计/最近一轮百分比**；新增 **`历史占用率分析 & 针对性优化`** 卡片与 `POST /token-saver/profile/clear`（仅存纯数值占比与分组调用计数，零原文落盘）。
+- **22 词条通俗名词解释浮窗**：`Token 节省` 页内全部专业名词支持悬停预览 + 点击固定浮窗解释，并在顶部明确标注仅本机网关生效范围说明。
+- **效率、I/O 与体积优化**：`core/store.js` 跳过 `keepBak: false` 写入时的多余读盘与 `.bak` chmod；`core/token-saver.js` 引入无分配 `estimateJsonChars` / 双 32 位 FNV-1a `hashJsonFast` 与 16 槽有界 LRU 缓存（`buildLazyToolProxy` **1.9×**、`analyzeAndRewriteChatPayload` **1.22×**、`analyzeTools` **1.22×**，紧凑 JSON 持久化体积 **-36.9%**）；`core/local-gateway.js` 新增 1.5s TTL 快照快路径（零 `statSync`）；`client.js` 缓存风险/词条表并消除 `liveProviderProp` 存在时的冗余 4s DOM 定时器。
+- **验证**：`token-saver`（25/0）、`orchestrator`（54/0）、`vision-bridge`（28/0）、`web-bridge`（12/0）、`gateway-route`（10/0）、`security`（22/0）、`smoke`（70/0）全部通过；自动化审查 **382 大类 / 2,368 小类 / 1,212,601 项通过（0 失败）**。
 
 ### 1.22.1
 - **运行时效率与响应速度优化**：

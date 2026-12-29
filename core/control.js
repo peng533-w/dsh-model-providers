@@ -380,6 +380,9 @@ export function createLocalControl(options = {}) {
   const tokenSaver = options.tokenSaver || createTokenSaver({
     modelHome,
     dshHome,
+    getGatewayTarget,
+    getOrchestratorContext: (sid) => orchestrator.getRoutingContext?.(sid) || null,
+    getOrchestratorSummary: () => orchestrator.getAllActiveRoutes?.() || null,
   })
   try { localGateway?.setVisionBridge?.(visionBridge) } catch { /* ignore */ }
   try { localGateway?.setTokenSaver?.(tokenSaver) } catch { /* ignore */ }
@@ -2084,6 +2087,10 @@ export function createLocalControl(options = {}) {
       await tokenSaver.ensureLoaded()
       return ok(await tokenSaver.listMemo())
     }
+    if (method === 'GET' && p === '/token-saver/compact/preview') {
+      await tokenSaver.ensureLoaded()
+      return ok(tokenSaver.getCompactPreview(String(u.searchParams.get('session') || '')))
+    }
     if (method === 'POST' && p === '/token-saver/config') {
       await tokenSaver.ensureLoaded()
       return ok(await tokenSaver.updateConfig(body || {}))
@@ -2095,6 +2102,24 @@ export function createLocalControl(options = {}) {
     if (method === 'POST' && p === '/token-saver/stats/reset') {
       await tokenSaver.ensureLoaded()
       return ok(tokenSaver.resetStats())
+    }
+    if (method === 'POST' && p === '/token-saver/profile/clear') {
+      await tokenSaver.ensureLoaded()
+      return ok(tokenSaver.clearProfile())
+    }
+    if (method === 'POST' && p === '/token-saver/compact/run') {
+      await tokenSaver.ensureLoaded()
+      const res = await tokenSaver.runCompactCheckpoint({
+        sessionKey: String(body?.sessionKey || ''),
+        summaryModel: String(body?.summaryModel || ''),
+        keepRecentTurns: body?.keepRecentTurns,
+      })
+      if (!res.ok) return fail(400, 'compact_failed', res.error || '压缩失败')
+      return ok(res)
+    }
+    if (method === 'POST' && p === '/token-saver/compact/clear') {
+      await tokenSaver.ensureLoaded()
+      return ok(await tokenSaver.clearCompactCheckpoint(String(body?.sessionKey || '')))
     }
     if (method === 'POST' && p === '/token-saver/memo') {
       await tokenSaver.ensureLoaded()

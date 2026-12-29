@@ -10,24 +10,36 @@ import { runInNewContext } from 'node:vm'
 
 import {
   FACT_MEMO_TOOL,
+  LAZY_CALL_TOOL,
+  LAZY_SEARCH_TOOL,
   REPO_MAP_TOOL,
   analyzeTools,
   auditContextFiles,
+  buildLazyToolProxy,
+  buildLocalExtractiveCheckpoint,
   buildRepoMap,
   classifyPromptComplexity,
   compressCliOutput,
+  createLazyToolStreamTranslator,
   createTokenSaver,
   estimateTokens,
   evaluateCacheBreakEven,
   extractiveCompressText,
+  foldDeferredHistoryCalls,
   foldOldToolOutputs,
   normalizeTokenSaverConfig,
   pruneToolDefinitions,
+  searchDeferredTools,
+  slimJsonSchemaNode,
+  splitMessagesForCompact,
+  translateLazyToolCallsJson,
 } from '../core/token-saver.js'
 import { createOrchestrator, EXIT_PLAN_TOOL, normalizeOrchestratorConfig } from '../core/orchestrator.js'
 import { createVisionBridge, normalizeVisionBridgeConfig } from '../core/vision-bridge.js'
 import { createWebBridge, normalizeWebBridgeConfig } from '../core/web-bridge.js'
 import { createLocalControl } from '../core/control.js'
+import { createLocalGateway } from '../core/local-gateway.js'
+import { createServer } from 'node:http'
 
 let pass = 0
 let fail = 0
@@ -873,6 +885,586 @@ await test('index.js 白名单与 client.js 标签页/三模块开关/省流芯�
   assert.ok(uiSrc.includes("对话框底下显示「搜索」"))
   assert.ok(uiSrc.includes("对话框底下显示「省流」"))
   assert.ok(uiSrc.includes('暂未返回积分余额接口'))
+  assert.ok(uiSrc.includes('生效范围说明：'))
+  assert.ok(uiSrc.includes('深度无损瘦身'))
+  assert.ok(uiSrc.includes('按需休眠代理'))
+  assert.ok(uiSrc.includes('预览并压缩 (Compact)'))
+  assert.ok(uiSrc.includes('双模型编排联动'))
+  assert.ok(uiSrc.includes('tool_lazy_on:') && uiSrc.includes('compact_auto_on:'))
+  assert.ok(indexSrc.includes('/token-saver/compact/preview'))
+  assert.ok(indexSrc.includes('/token-saver/compact/run'))
+  assert.ok(indexSrc.includes('/token-saver/compact/clear'))
+  // 验证 TokenSaverChipBody 的 hooks 全部位于 early return null 之前
+  const chipStart = uiSrc.indexOf('function TokenSaverChipBody')
+  const chipRet = uiSrc.indexOf('if (!cfg || cfg.enabled !== true || !showChip || !slotMatch) return null', chipStart)
+  const chipBodyEnd = uiSrc.indexOf('function TokenSaverChipRight', chipStart)
+  assert.ok(chipStart > 0 && chipRet > chipStart && chipBodyEnd > chipRet)
+  const afterRet = uiSrc.slice(chipRet, chipBodyEnd)
+  assert.ok(!/\buse(?:State|Effect|Callback|Memo|Ref)\s*\(/.test(afterRet), 'TokenSaverChipBody early return 后不得调用 React Hooks')
+  // 验证名词通俗解释浮窗（glossary + hover/click + 无 early-return 后 Hook）
+  assert.ok(uiSrc.includes('function getTokenSaverGlossary'))
+  assert.ok(uiSrc.includes('.dmp-tip-card'))
+  assert.ok(uiSrc.includes('.dmp-term'))
+  for (const gk of [
+    'kv_cache', 'compact', 'concise', 'caveman', 'cod', 'orch_link', 'route_hint',
+    'rtk_cli', 'obs_mask', 'obs_block', 'obs_sliding', 'cache_guard', 'llmlingua',
+    'mcp_tools', 'tool_safe_strip', 'tool_deep_strip', 'tool_filter_prefix',
+    'tool_lazy_proxy', 'repo_map', 'fact_memo', 'memory_audit',
+  ]) {
+    assert.ok(uiSrc.includes(`${gk}: {`), `client.js 缺少名词解释词条 ${gk}`)
+  }
+  const tabStart = uiSrc.indexOf('function TokenSaverTab ()')
+  const tabEarlyRet = uiSrc.indexOf('if (!draft) return ', tabStart)
+  const tabEnd = uiSrc.indexOf('function DiagTab ()', tabStart)
+  assert.ok(tabStart > 0 && tabEarlyRet > tabStart && tabEnd > tabEarlyRet)
+  assert.ok(uiSrc.includes('savedRatioPct'))
+  assert.ok(uiSrc.includes('draft.toolFilterEnabled'))
+  assert.ok(uiSrc.includes('draft.toolLazyEnabled'))
+  assert.ok(uiSrc.includes('draft.toolSlimMode'))
+  assert.ok(uiSrc.includes('draft.telemetryEnabled'))
+  assert.ok(uiSrc.includes('历史占用率分析 & 针对性优化'))
+  assert.ok(uiSrc.includes('occupancy_profile:'))
+  assert.ok(indexSrc.includes('/token-saver/profile/clear'))
+  assert.ok(!/\buse(?:State|Effect|Callback|Memo|Ref)\s*\(/.test(uiSrc.slice(tabEarlyRet, tabEnd)), 'TokenSaverTab early return 后不得调用 React Hooks')
+})
+
+await test('深度 Schema 无损瘦身（deep-strip）显著缩减 170 工具体积并保留必填结构', async () => {
+  const mkTool = (i) => ({
+    type: 'function',
+    function: {
+      name: `mcp__svc${i % 8}__action_${i}`,
+      description: `Execute remote action number ${i} on service ${i % 8}. Detailed usage documentation that explains many optional edge cases, retry semantics, rate limits, pagination guidelines, and historical notes for API callers.`.repeat(2),
+      parameters: {
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        title: `Action${i}Params`,
+        type: 'object',
+        additionalProperties: false,
+        required: ['target'],
+        properties: {
+          target: {
+            title: 'Target ID',
+            type: 'string',
+            description: 'The target parameter. Must be a valid unique identifier formatted according to RFC 4122 or internal namespace rules with full documentation.',
+            examples: ['abc-123', 'def-456', 'ghi-789'],
+          },
+          mode: {
+            type: 'string',
+            enum: ['fast', 'full'],
+            description: 'Mode parameter controlling execution speed versus thoroughness across all backend workers and secondary queues.',
+            $comment: 'internal comment',
+          },
+        },
+      },
+    },
+  })
+  const bigCatalog = Array.from({ length: 170 }, (_, i) => mkTool(i))
+  const origBytes = JSON.stringify(bigCatalog).length
+  const slimmed = pruneToolDefinitions(bigCatalog, { mode: 'deep-strip' })
+  const newBytes = JSON.stringify(slimmed.tools).length
+  assert.equal(slimmed.tools.length, 170)
+  assert.ok(newBytes < origBytes * 0.6, `deep-strip 应减少 >40%（实际 ${(100 - newBytes * 100 / origBytes).toFixed(1)}%）`)
+  const p0 = slimmed.tools[0].function.parameters
+  assert.deepEqual(p0.required, ['target'])
+  assert.deepEqual(p0.properties.mode.enum, ['fast', 'full'])
+  assert.equal(p0.title, undefined)
+  assert.equal(p0.$schema, undefined)
+  assert.equal(p0.properties.target.examples, undefined)
+  assert.equal(p0.properties.mode.$comment, undefined)
+  assert.ok(slimJsonSchemaNode({ properties: { foo: { type: 'string', description: 'The foo parameter.' } } }).properties.foo.description === undefined)
+})
+
+await test('工具休眠代理（lazy-proxy）目录化、搜索、历史折叠与 JSON/SSE 透明还原', async () => {
+  const mkTool = (name, desc) => ({
+    type: 'function',
+    function: {
+      name,
+      description: desc,
+      parameters: { type: 'object', properties: { query: { type: 'string', description: 'Search text ' + 'x'.repeat(240) } }, required: ['query'] },
+    },
+  })
+  const tools = [
+    mkTool('read', 'Read a file'),
+    mkTool('bash', 'Run shell command'),
+    ...Array.from({ length: 168 }, (_, i) => mkTool(`mcp__docs__tool_${i}`, `Docs helper operation ${i} for searching API references and metadata.`)),
+  ]
+  const lz = buildLazyToolProxy(tools, { threshold: 25 })
+  assert.equal(lz.active, true)
+  assert.equal(lz.coreCount, 2)
+  assert.equal(lz.deferredCount, 168)
+  assert.equal(lz.tools.length, 4) // read, bash, dmp_tool_search, dmp_tool_call
+  assert.ok(lz.savedChars > JSON.stringify(tools).length * 0.85, `lazy-proxy 应节省 >85% 工具字节`)
+  assert.ok(lz.catalogText.includes('mcp:docs'))
+
+  const hit = searchDeferredTools(lz.deferredMap, 'tool_42', 3)
+  assert.equal(hit.tools[0].name, 'mcp__docs__tool_42')
+
+  const folded = foldDeferredHistoryCalls([
+    { role: 'assistant', tool_calls: [{ id: 'c1', type: 'function', function: { name: 'mcp__docs__tool_42', arguments: '{"query":"hi"}' } }] },
+  ], lz.deferredMap)
+  assert.equal(folded[0].tool_calls[0].function.name, LAZY_CALL_TOOL)
+  assert.deepEqual(JSON.parse(folded[0].tool_calls[0].function.arguments), { name: 'mcp__docs__tool_42', arguments: { query: 'hi' } })
+
+  // JSON 透明还原 + searchCall 提取
+  const jsonRes = translateLazyToolCallsJson({
+    choices: [{
+      message: {
+        role: 'assistant',
+        tool_calls: [
+          { id: 'c2', type: 'function', function: { name: LAZY_CALL_TOOL, arguments: JSON.stringify({ name: 'mcp__docs__tool_7', arguments: { query: 'abc' } }) } },
+        ],
+      },
+    }],
+  }, lz.deferredMap)
+  assert.equal(jsonRes.translated, 1)
+  assert.equal(jsonRes.body.choices[0].message.tool_calls[0].function.name, 'mcp__docs__tool_7')
+  assert.equal(jsonRes.body.choices[0].message.tool_calls[0].function.arguments, '{"query":"abc"}')
+
+  // SSE 流式透明还原（普通文本直通，dmp_tool_call 聚合后还原）
+  const tr = createLazyToolStreamTranslator(lz.deferredMap)
+  const f1 = tr.pushChunk({ id: 'x', model: 'm', choices: [{ index: 0, delta: { content: 'OK ' }, finish_reason: null }] })
+  assert.ok(f1.some((f) => f.includes('OK ')), '普通文本应立即直通')
+  const f2 = tr.pushChunk({ id: 'x', model: 'm', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'sc1', type: 'function', function: { name: LAZY_CALL_TOOL, arguments: '{"name":"mcp__docs__tool_9",' } }] }, finish_reason: null }] })
+  assert.equal(f2.length, 0, '代理调用分片应暂存缓冲')
+  const f3 = tr.pushChunk({ id: 'x', model: 'm', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"arguments":{"query":"z"}}' } }] }, finish_reason: 'tool_calls' }] })
+  assert.equal(tr.getTranslatedCount(), 1)
+  assert.ok(f3.some((f) => f.includes('mcp__docs__tool_9') && f.includes('\\"query\\":\\"z\\"')))
+})
+
+await test('网关端到端：lazy-proxy 静默执行 dmp_tool_search 并在下跳透明还原 dmp_tool_call', async () => {
+  const modelHome = makeTempDir('dmp-gw-lazy-')
+  const dshHome = makeTempDir('dmp-gw-dsh-')
+  let upstreamCalls = 0
+  const upstreamBodies = []
+  const upstream = createServer(async (req, res) => {
+    const chunks = []
+    for await (const c of req) chunks.push(c)
+    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+    upstreamBodies.push(body)
+    upstreamCalls += 1
+    if (upstreamCalls === 1) {
+      assert.equal(body.tools.length, 3, '上游应仅收到 read + search + call')
+      if (body.stream) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+        res.write(`data: ${JSON.stringify({ id: 's1', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'q1', type: 'function', function: { name: LAZY_SEARCH_TOOL, arguments: '{"query":"ticket"}' } }] }, finish_reason: 'tool_calls' }] })}\n\n`)
+        res.write('data: [DONE]\n\n')
+        res.end()
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ id: 'r1', choices: [{ index: 0, message: { role: 'assistant', tool_calls: [{ id: 'q1', type: 'function', function: { name: LAZY_SEARCH_TOOL, arguments: '{"query":"ticket"}' } }] }, finish_reason: 'tool_calls' }] }))
+      return
+    }
+    const hasSchemaMsg = body.messages.some((m) => m.role === 'tool' && String(m.content).includes('mcp__jira__get_ticket'))
+    assert.ok(hasSchemaMsg, '第二跳上游应收到 dmp_tool_search 返回的真实 schema')
+    if (body.stream) {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.write(`data: ${JSON.stringify({ id: 's2', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'c9', type: 'function', function: { name: LAZY_CALL_TOOL, arguments: '{"name":"mcp__jira__get_ticket","arguments":{"id":"J-1"}}' } }] }, finish_reason: 'tool_calls' }] })}\n\n`)
+      res.write('data: [DONE]\n\n')
+      res.end()
+      return
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ id: 'r2', choices: [{ index: 0, message: { role: 'assistant', tool_calls: [{ id: 'c9', type: 'function', function: { name: LAZY_CALL_TOOL, arguments: '{"name":"mcp__jira__get_ticket","arguments":{"id":"J-1"}}' } }] }, finish_reason: 'tool_calls' }] }))
+  })
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r))
+  const upPort = upstream.address().port
+  const gwKey = 'test-gw-key-123456'
+  writeFileSync(join(modelHome, 'config.json'), JSON.stringify({ port: 0, autoSyncDsh: true, disabledSources: [] }))
+  writeFileSync(join(modelHome, 'secrets.json'), JSON.stringify({
+    gatewayKey: gwKey,
+    apikeys: { mockapi: { key: 'sk-mock', base: `http://127.0.0.1:${upPort}/v1` } },
+  }))
+  writeFileSync(join(modelHome, 'engine.yaml'), [
+    'config-version: 8',
+    'api-keys:',
+    '  openai-compatibility:',
+    '    - name: mockapi',
+    `      base-url: http://127.0.0.1:${upPort}/v1`,
+    '      keys:',
+    '        - api-key: sk-mock',
+    '      models:',
+    '        - name: m1',
+    '          alias: mockapi/m1',
+  ].join('\n'))
+  const ts = createTokenSaver({ modelHome, dshHome })
+  await ts.updateConfig({ enabled: true, toolPruneMode: 'lazy-proxy', lazyThreshold: 5 })
+  const gw = createLocalGateway({ modelHome, dshHome, port: 0, applyEnv: false, tokenSaver: ts })
+  const st = await gw.start()
+  try {
+    const tools = [
+      { type: 'function', function: { name: 'read', description: 'read file', parameters: { type: 'object', properties: {} } } },
+      { type: 'function', function: { name: 'mcp__jira__get_ticket', description: 'Fetch jira ticket', parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } } },
+      ...Array.from({ length: 6 }, (_, i) => ({ type: 'function', function: { name: `mcp__other__op_${i}`, description: `op ${i}`, parameters: { type: 'object', properties: {} } } })),
+    ]
+    const r = await fetch(`${st.baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gwKey}`, 'x-session-id': 'gw-s1' },
+      body: JSON.stringify({ model: 'mockapi/m1', stream: false, messages: [{ role: 'user', content: 'read J-1' }], tools }),
+    })
+    assert.equal(r.status, 200)
+    const j = await r.json()
+    assert.equal(j.choices[0].message.tool_calls[0].function.name, 'mcp__jira__get_ticket')
+    assert.equal(j.choices[0].message.tool_calls[0].function.arguments, '{"id":"J-1"}')
+    assert.equal(upstreamCalls, 2)
+
+    // 流式路径也做一次端到端校验
+    upstreamCalls = 0
+    const rs = await fetch(`${st.baseURL}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gwKey}`, 'x-session-id': 'gw-s2' },
+      body: JSON.stringify({ model: 'mockapi/m1', stream: true, messages: [{ role: 'user', content: 'read J-1 stream' }], tools }),
+    })
+    assert.equal(rs.status, 200)
+    const sse = await rs.text()
+    assert.ok(sse.includes('mcp__jira__get_ticket'), `SSE 应还原真实工具名: ${sse}`)
+    assert.ok(sse.includes('[DONE]'))
+    assert.equal(upstreamCalls, 2)
+    assert.ok(ts.getStatus().stats.lazyToolSearches >= 2)
+    assert.ok(ts.getStatus().stats.lazyProxyCalls >= 2)
+  } finally {
+    await gw.stop().catch(() => {})
+    await new Promise((r) => upstream.close(r))
+    rmSync(modelHome, { recursive: true, force: true })
+    rmSync(dshHome, { recursive: true, force: true })
+  }
+})
+
+await test('网关 Compact 检查点：预览、执行（含本地兜底）、重放锚定、撤销与 /token-saver/compact/* 路由', async () => {
+  const home = makeTempDir('dmp-cp-')
+  const dshHome = makeTempDir('dmp-cp-dsh-')
+  try {
+    const ts = createTokenSaver({ modelHome: home, dshHome })
+    await ts.updateConfig({ enabled: true, compactKeepRecentTurns: 2 })
+    const msgs = [
+      { role: 'system', content: 'SYS_FIXED' },
+      ...Array.from({ length: 8 }, (_, i) => [
+        { role: 'user', content: `需求 ${i}：修改 src/app${i}.js 并排查报错 Error: timeout_${i}` },
+        { role: 'assistant', content: `已处理第 ${i} 步 ` + '说明文字'.repeat(120) },
+      ]).flat(),
+    ]
+    ts.analyzeAndRewriteChatPayload({ model: 'm-a', messages: msgs }, { sessionKey: 'cp-s1' })
+    const pv = ts.getCompactPreview('cp-s1')
+    assert.equal(pv.canCompact, true)
+    assert.ok(pv.earlyCount >= 10)
+    assert.ok(pv.estSavedTokens > 0)
+
+    const split = splitMessagesForCompact(msgs, 2)
+    assert.equal(split.canCompact, true)
+    assert.ok(buildLocalExtractiveCheckpoint(split.earlyMessages).includes('src/app0.js'))
+
+    const runRes = await ts.runCompactCheckpoint({ sessionKey: 'cp-s1' })
+    assert.equal(runRes.ok, true)
+    assert.equal(runRes.checkpoint.mode, 'local-extractive')
+    assert.ok(runRes.checkpoint.afterTokens < runRes.checkpoint.beforeTokens)
+
+    // 下一轮携带同样前缀时，自动替换早期历史为固定检查点且不重复生成
+    const rAfter = ts.analyzeAndRewriteChatPayload({
+      model: 'm-a',
+      messages: [...msgs, { role: 'user', content: '继续' }],
+    }, { sessionKey: 'cp-s1' })
+    assert.equal(rAfter.modified, true)
+    assert.equal(rAfter.payload.messages[0].content, 'SYS_FIXED')
+    assert.ok(String(rAfter.payload.messages[1].content).includes('[会话历史检查点摘要'))
+    assert.ok(rAfter.payload.messages.length < msgs.length)
+
+    // 撤销后恢复完整原文
+    const clr = await ts.clearCompactCheckpoint('cp-s1')
+    assert.equal(clr.removed, 1)
+    const rUndo = ts.analyzeAndRewriteChatPayload({ model: 'm-a', messages: msgs }, { sessionKey: 'cp-s1' })
+    assert.equal(rUndo.payload.messages.length, msgs.length)
+
+    // control.js 路由联动
+    const ctrl = createLocalControl({ modelHome: home, dshHome, tokenSaver: ts })
+    try {
+      const pvHttp = await ctrl.handle('GET', '/token-saver/compact/preview?session=cp-s1')
+      assert.equal(pvHttp.status, 200)
+      assert.equal(pvHttp.body.canCompact, true)
+      const runHttp = await ctrl.handle('POST', '/token-saver/compact/run', { sessionKey: 'cp-s1' })
+      assert.equal(runHttp.status, 200)
+      assert.equal(runHttp.body.ok, true)
+      const clrHttp = await ctrl.handle('POST', '/token-saver/compact/clear', { sessionKey: 'cp-s1' })
+      assert.equal(clrHttp.status, 200)
+      assert.equal(clrHttp.body.removed, 1)
+    } finally {
+      await ctrl.close()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(dshHome, { recursive: true, force: true })
+  }
+})
+
+await test('编排联动优化：Plan↔Exec 预期切换按模型分轨不误报前缀变动，同轨篡改仍告警', async () => {
+  const home = makeTempDir('dmp-orch-link-')
+  const dshHome = makeTempDir('dmp-orch-dsh-')
+  try {
+    const orch = createOrchestrator({ modelHome: home, dshHome })
+    await orch.ensureLoaded()
+    await orch.updateConfig({
+      enabled: true,
+      presets: [{
+        id: 'default',
+        name: 'Default',
+        planner: { provider: 'dsh-model-meoo', model: 'qwen4-max', effort: 'high' },
+        executor: { provider: 'dsh-model-codearts', model: 'deepseek-v4.1-flash-1017', effort: 'medium' },
+      }],
+    })
+    const ts = createTokenSaver({
+      modelHome: home,
+      dshHome,
+      getOrchestratorContext: (sid) => orch.getRoutingContext(sid),
+      getOrchestratorSummary: () => orch.getAllActiveRoutes(),
+    })
+    await ts.updateConfig({ enabled: true, orchLinkEnabled: true, prefixAlertEnabled: true, alertCooldownMin: 2 })
+    const msgs = [{ role: 'system', content: 'SYS_A' }, { role: 'user', content: 'do work' }]
+    const r1 = ts.analyzeAndRewriteChatPayload({ model: 'meoo/qwen4-max', messages: msgs }, { sessionKey: 'default' })
+    assert.equal(r1.alerts.filter((a) => a.kind === 'prefix').length, 0)
+    // 切换至编排预设中的执行模型：应被识别为预期切换，不误报
+    const r2 = ts.analyzeAndRewriteChatPayload({ model: 'codearts/deepseek-v4.1-flash-1017', messages: msgs }, { sessionKey: 'default' })
+    assert.equal(r2.alerts.filter((a) => a.kind === 'prefix').length, 0)
+    assert.equal(ts.getStatus().stats.prefixChanges, 0)
+    assert.equal(ts.getStatus().stats.orchSwitchesSuppressed, 1)
+    assert.equal(ts.getStatus().orchestrator.enabled, true)
+    // 切回规划模型但篡改了该轨自己的 system 提示：仍应告警！
+    const r3 = ts.analyzeAndRewriteChatPayload({
+      model: 'meoo/qwen4-max',
+      messages: [{ role: 'system', content: 'SYS_CHANGED' }, { role: 'user', content: 'do work' }],
+    }, { sessionKey: 'default' })
+    assert.equal(r3.alerts.filter((a) => a.kind === 'prefix').length, 1)
+    assert.equal(ts.getStatus().stats.prefixChanges, 1)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(dshHome, { recursive: true, force: true })
+  }
+})
+
+await test('Token 节省统计持久化（重启/升级不清零）与节省百分比计算', async () => {
+  const home = makeTempDir('dmp-ts-persist-')
+  const dshHome = makeTempDir('dmp-ts-persist-dsh-')
+  try {
+    const ts1 = createTokenSaver({ modelHome: home, dshHome })
+    await ts1.updateConfig({ enabled: true, cliCompressMode: 'smart', cliCompressThresholdChars: 800 })
+    const noisyLog = Array.from({ length: 80 }, (_, i) => `build log line ${i} padding padding padding padding`).join('\n') + '\nError: failed at src/index.js:12\n'
+    const res1 = ts1.analyzeAndRewriteChatPayload({
+      model: 'mock/m1',
+      messages: [
+        { role: 'system', content: 'SYS' },
+        { role: 'user', content: 'run build' },
+        { role: 'tool', content: noisyLog },
+      ],
+      tools: [{ type: 'function', function: { name: 'bash', description: 'Run cmd', parameters: { type: 'object', properties: {} } } }],
+    }, { sessionKey: 'persist-s1' })
+    assert.equal(res1.modified, true)
+    const st1 = ts1.getStatus().stats
+    assert.ok(st1.savedTokensEst > 0)
+    assert.ok(st1.inputTokensBeforeEst >= st1.savedTokensEst)
+    assert.ok(st1.savedRatioPct > 0 && st1.savedRatioPct <= 99.9)
+    assert.ok(st1.lastSavedRatioPct > 0 && st1.lastSavedRatioPct <= 99.9)
+
+    await ts1.flushStats()
+
+    // 模拟版本更新/重启后重新创建实例
+    const ts2 = createTokenSaver({ modelHome: home, dshHome })
+    const st2 = ts2.getStatus().stats
+    assert.equal(st2.savedTokensEst, st1.savedTokensEst)
+    assert.equal(st2.savedRatioPct, st1.savedRatioPct)
+    assert.equal(st2.lastToolsCount, st1.lastToolsCount)
+    assert.equal(st2.requestsSeen, st1.requestsSeen)
+
+    // 再发一条并验证 dispose() 同步落盘
+    ts2.analyzeAndRewriteChatPayload({
+      model: 'mock/m1',
+      messages: [{ role: 'user', content: 'ping' }],
+    }, { sessionKey: 'persist-s1' })
+    const st2b = ts2.getStatus().stats
+    ts2.dispose()
+
+    const ts2Check = createTokenSaver({ modelHome: home, dshHome })
+    assert.equal(ts2Check.getStatus().stats.requestsSeen, st2b.requestsSeen)
+    assert.equal(ts2Check.getStatus().stats.savedRatioPct, st2b.savedRatioPct)
+
+    // 验证手动重置也会持久化清零
+    ts2Check.resetStats()
+    await ts2Check.flushStats()
+    const ts3 = createTokenSaver({ modelHome: home, dshHome })
+    assert.equal(ts3.getStatus().stats.savedTokensEst, 0)
+    assert.equal(ts3.getStatus().stats.savedRatioPct, 0)
+    assert.equal(ts3.getStatus().stats.requestsSeen, 0)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(dshHome, { recursive: true, force: true })
+  }
+})
+
+await test('工具精简 3 阶段可叠加流水线（先过滤 → 再休眠 → 最后核心瘦身）与旧配置兼容', async () => {
+  const legacyLazy = normalizeTokenSaverConfig({ toolPruneMode: 'lazy-proxy' })
+  assert.equal(legacyLazy.toolLazyEnabled, true)
+  assert.equal(legacyLazy.toolFilterEnabled, false)
+  assert.equal(legacyLazy.toolSlimMode, 'off')
+  const legacyDeep = normalizeTokenSaverConfig({ toolPruneMode: 'deep-strip' })
+  assert.equal(legacyDeep.toolSlimMode, 'deep-strip')
+  assert.equal(legacyDeep.toolLazyEnabled, false)
+  assert.equal(legacyDeep.toolFilterEnabled, false)
+
+  const home = makeTempDir('dmp-ts-combo-')
+  const dshHome = makeTempDir('dmp-ts-combo-dsh-')
+  try {
+    const ts = createTokenSaver({ modelHome: home, dshHome })
+    await ts.updateConfig({
+      enabled: true,
+      toolFilterEnabled: true,
+      disabledToolPrefixes: ['mcp__ban__', 'dmp_'],
+      toolLazyEnabled: true,
+      lazyThreshold: 4,
+      toolSlimMode: 'deep-strip',
+    })
+    const tools = [
+      {
+        type: 'function',
+        function: {
+          name: 'read',
+          description: 'Read a file from disk with full encoding detection and safety guards. '.repeat(6),
+          parameters: {
+            $schema: 'http://json-schema.org/draft-07/schema#',
+            title: 'ReadParams',
+            type: 'object',
+            required: ['path'],
+            properties: {
+              path: {
+                title: 'File Path',
+                type: 'string',
+                description: 'The path parameter.',
+                examples: ['/a/b.js', '/c/d.js'],
+                $comment: 'internal',
+              },
+            },
+          },
+        },
+      },
+      { type: 'function', function: { name: 'mcp__ban__a', description: 'banned a', parameters: { type: 'object', properties: {} } } },
+      { type: 'function', function: { name: 'mcp__ban__b', description: 'banned b', parameters: { type: 'object', properties: {} } } },
+      ...Array.from({ length: 5 }, (_, i) => ({
+        type: 'function',
+        function: {
+          name: `mcp__docs__op_${i}`,
+          description: `Docs operation ${i}`,
+          parameters: { type: 'object', properties: { q: { type: 'string' } } },
+        },
+      })),
+    ]
+    const res = ts.analyzeAndRewriteChatPayload({
+      model: 'mock/m1',
+      messages: [{ role: 'system', content: 'SYS' }, { role: 'user', content: 'help' }],
+      tools,
+    }, { sessionKey: 'combo-s1' })
+    assert.equal(res.lazyActive, true)
+    assert.equal(res.modified, true)
+    const outNames = res.payload.tools.map((t) => t.function.name)
+    assert.ok(!outNames.some((n) => n.startsWith('mcp__ban__')), '被过滤工具不得出现在 tools[]')
+    assert.ok(outNames.includes(LAZY_SEARCH_TOOL) && outNames.includes(LAZY_CALL_TOOL), 'dmp_tool_search/call 必须受硬保护不被过滤')
+    assert.ok(outNames.includes('read'), '核心工具应常驻')
+    const defMap = ts.getDeferredTools('combo-s1')
+    assert.ok(![...defMap.keys()].some((n) => n.startsWith('mcp__ban__')), '被过滤工具不得进入休眠目录')
+    assert.equal(ts.searchDeferredTools('combo-s1', 'ban', 5).tools.length, 0)
+    const readTool = res.payload.tools.find((t) => t.function.name === 'read')
+    assert.equal(readTool.function.parameters.title, undefined, '核心工具应被深度瘦身')
+    assert.equal(readTool.function.parameters.$schema, undefined)
+    assert.equal(readTool.function.parameters.properties.path.examples, undefined)
+    assert.equal(readTool.function.parameters.properties.path.$comment, undefined)
+    assert.deepEqual(readTool.function.parameters.required, ['path'])
+    const st = ts.getStatus().stats
+    assert.equal(st.toolsRemoved, 2)
+    assert.equal(st.lazyProxyActiveCount, 1)
+    assert.ok(st.schemaSlimSavedChars > 0)
+    ts.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(dshHome, { recursive: true, force: true })
+  }
+})
+
+await test('无隐私历史占用率分析（零原文落盘）、未使用 MCP 识别、针对性优化建议与 /token-saver/profile/clear', async () => {
+  const home = makeTempDir('dmp-ts-prof-')
+  const dshHome = makeTempDir('dmp-ts-prof-dsh-')
+  try {
+    const ts = createTokenSaver({ modelHome: home, dshHome })
+    await ts.updateConfig({ enabled: true, telemetryEnabled: true })
+    const secretUser = 'SECRET_USER_TEXT_DO_NOT_STORE_9918'
+    const secretArg = 'SECRET_TOOL_ARG_XYZ_7741'
+    const tools = [
+      ...Array.from({ length: 14 }, (_, i) => ({
+        type: 'function',
+        function: {
+          name: `mcp__unused__op_${i}`,
+          description: 'Very verbose unused external MCP tool definition '.repeat(6),
+          parameters: { type: 'object', properties: { q: { type: 'string', description: 'query '.repeat(12) } } },
+        },
+      })),
+      ...Array.from({ length: 4 }, (_, i) => ({
+        type: 'function',
+        function: {
+          name: `mcp__active__run_${i}`,
+          description: 'Active tool definition '.repeat(4),
+          parameters: { type: 'object', properties: { x: { type: 'string' } } },
+        },
+      })),
+    ]
+    ts.analyzeAndRewriteChatPayload({
+      model: 'mock/m1',
+      messages: [
+        { role: 'system', content: 'SYS_RULE '.repeat(120) },
+        { role: 'user', content: secretUser },
+        {
+          role: 'assistant',
+          content: '',
+          tool_calls: [{ id: 'tc1', type: 'function', function: { name: 'mcp__active__run_0', arguments: JSON.stringify({ x: secretArg }) } }],
+        },
+        { role: 'tool', content: 'Error: sample build failure\n' + 'log line '.repeat(400) },
+      ],
+      tools,
+    }, { sessionKey: 'prof-s1' })
+    await ts.flushStats()
+
+    // 严格证明零原文落盘
+    const rawDisk = readFileSync(join(home, 'token-saver-stats.json'), 'utf8')
+    assert.ok(!rawDisk.includes(secretUser), '磁盘统计文件绝不能包含用户提问原文')
+    assert.ok(!rawDisk.includes(secretArg), '磁盘统计文件绝不能包含工具参数原文')
+
+    const rep = ts.getStatus().profileReport
+    assert.equal(rep.samples, 1)
+    const sumPct = rep.breakdown.reduce((s, b) => s + b.pct, 0)
+    assert.ok(sumPct >= 99 && sumPct <= 101, `占比总和应约等于 100%（实际 ${sumPct}）`)
+    assert.ok(rep.unusedMcpGroups.some((g) => g.group === 'mcp:unused' && g.callsCount === 0))
+    assert.ok(!rep.unusedMcpGroups.some((g) => g.group === 'mcp:active'))
+    assert.ok(rep.recommendations.length >= 1)
+    for (let i = 1; i < rep.recommendations.length; i++) {
+      assert.ok(rep.recommendations[i - 1].estSavePct >= rep.recommendations[i].estSavePct)
+    }
+
+    // 模拟重启恢复
+    const ts2 = createTokenSaver({ modelHome: home, dshHome })
+    assert.equal(ts2.getStatus().profileReport.samples, 1)
+    assert.equal(ts2.getStatus().profileReport.unusedMcpGroups[0].group, 'mcp:unused')
+
+    // 关闭画像记录不再新增样本
+    await ts2.updateConfig({ telemetryEnabled: false })
+    ts2.analyzeAndRewriteChatPayload({ model: 'mock/m1', messages: [{ role: 'user', content: 'ignored' }] }, { sessionKey: 'prof-s1' })
+    assert.equal(ts2.getStatus().profileReport.samples, 1)
+
+    // 通过 control.js 清空画像但保留 savedTokensEst
+    const ctrl = createLocalControl({ modelHome: home, dshHome, tokenSaver: ts2 })
+    try {
+      const clr = await ctrl.handle('POST', '/token-saver/profile/clear', {})
+      assert.equal(clr.status, 200)
+      assert.equal(clr.body.profileReport.samples, 0)
+    } finally {
+      await ctrl.close()
+    }
+    ts2.dispose()
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+    rmSync(dshHome, { recursive: true, force: true })
+  }
 })
 
 console.log(`\ntoken-saver summary: ${pass} passed, ${fail} failed`)

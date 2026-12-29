@@ -21,6 +21,7 @@ import { enginePortFromText, inferReasoningSupport } from './dsh-sync.js'
 import { accountOwner, createAccountRoutes, isAccountProvider } from './account-routes.js'
 import { serveAccountChat } from './account-chat.js'
 import { responsesToChatRequest, chatToResponsesJson, aggregateChatSseToResponsesJson, createResponsesSseTranslator } from './responses-adapter.js'
+import { LAZY_SEARCH_TOOL, translateLazyToolCallsJson, createLazyToolStreamTranslator } from './token-saver.js'
 import { createUsageTap, createGatewayUsageRecorder } from './gateway-usage.js'
 import { loadProviderSnapshot } from './providers/refresh.js'
 import { MEOO_AI_BASE, MEOO_COMPAT_PATH, MEOO_PROJECT_MODELS, discoverMeooProjectEnv, isIsolatedModelHome } from './providers/meoo.js'
@@ -57,12 +58,15 @@ function readJsonSync (p, fallback = null) {
 }
 
 const GATEWAY_SNAP_CACHE_MAX = 8
+const GATEWAY_SNAP_TTL_MS = 1500
 const gatewaySnapCache = new Map()
+const gatewaySnapTtlCache = new Map() // ttlKey -> { ts, snap }
 const metaBucketIndex = new WeakMap() // metaDoc -> Map<sid, { exact: Map<string, object>, lower: Map<string, object> }>
 const upstreamIndexCache = new WeakMap() // entries -> { accountByName, directByName, byAliasExact, byAliasLower, byRawExact, byRawLower, provNames }
 
 export function clearGatewaySnapshotCache () {
   gatewaySnapCache.clear()
+  gatewaySnapTtlCache.clear()
 }
 
 onStoreWrite(() => {
@@ -635,6 +639,22 @@ export function loadChannelEntries (modelHome, dshHome, accounts = createAccount
 
 export function loadGatewaySnapshot (modelHome, dshHome = '', accounts, opts) {
   const bypass = opts?.bypassCache === true
+  const canUseTtl = !bypass && !!modelHome && !opts?.codeartsBaseUrl && !isIsolatedPath(modelHome)
+  let ttlKey = ''
+  if (canUseTtl) {
+    let accSig = ''
+    if (accounts && typeof accounts.entries === 'function') {
+      try {
+        const list = accounts.entries() || []
+        accSig = list.map((e) => `${e?.name || ''}:${(e?.models || []).map((m) => m?.alias || m?.raw || '').join(',')}`).join(';')
+      } catch { accSig = 'err' }
+    }
+    ttlKey = `${modelHome}|${dshHome}|${accSig}`
+    const ttlHit = gatewaySnapTtlCache.get(ttlKey)
+    if (ttlHit && (Date.now() - ttlHit.ts) < GATEWAY_SNAP_TTL_MS) {
+      return ttlHit.snap
+    }
+  }
   const fp = (!bypass && modelHome && !opts?.codeartsBaseUrl) ? snapshotFingerprint(modelHome, dshHome, accounts) : null
   const cacheAllowed = !!(fp && (Date.now() - fp.maxMtimeMs) > 100)
   if (cacheAllowed) {
@@ -642,6 +662,13 @@ export function loadGatewaySnapshot (modelHome, dshHome = '', accounts, opts) {
     if (hit) {
       gatewaySnapCache.delete(fp.key)
       gatewaySnapCache.set(fp.key, hit)
+      if (canUseTtl && ttlKey) {
+        if (gatewaySnapTtlCache.size >= GATEWAY_SNAP_CACHE_MAX) {
+          const oldest = gatewaySnapTtlCache.keys().next().value
+          if (oldest !== undefined) gatewaySnapTtlCache.delete(oldest)
+        }
+        gatewaySnapTtlCache.set(ttlKey, { ts: Date.now(), snap: hit })
+      }
       return hit
     }
   }
@@ -755,6 +782,14 @@ export function loadGatewaySnapshot (modelHome, dshHome = '', accounts, opts) {
       else break
     }
     gatewaySnapCache.set(fp.key, snap)
+  }
+  if (canUseTtl && ttlKey) {
+    if (gatewaySnapTtlCache.has(ttlKey)) gatewaySnapTtlCache.delete(ttlKey)
+    else if (gatewaySnapTtlCache.size >= GATEWAY_SNAP_CACHE_MAX) {
+      const oldest = gatewaySnapTtlCache.keys().next().value
+      if (oldest !== undefined) gatewaySnapTtlCache.delete(oldest)
+    }
+    gatewaySnapTtlCache.set(ttlKey, { ts: Date.now(), snap })
   }
   return snap
 }
@@ -1370,13 +1405,24 @@ export function createLocalGateway ({
         }
       } catch { /* bridge failure should not crash gateway */ }
     }
-    const isInternalCall = String(req.headers['x-dmp-vision-internal'] || '').trim() === '1' || String(req.headers['x-dmp-web-internal'] || '').trim() === '1'
+    const isInternalCall = String(req.headers['x-dmp-vision-internal'] || '').trim() === '1'
+      || String(req.headers['x-dmp-web-internal'] || '').trim() === '1'
+      || String(req.headers['x-dmp-token-saver-internal'] || '').trim() === '1'
+    let lazyMap = null
+    let tsSessKey = ''
     if (tokenSaver && !isInternalCall) {
       try {
-        const sessKey = String(req.headers['x-session-id'] || req.headers['x-dsh-session-id'] || payload?.session_id || target?.entry?.name || 'default')
-        const tsRes = tokenSaver.analyzeAndRewriteChatPayload(payload, { sessionKey: sessKey })
+        tsSessKey = String(req.headers['x-session-id'] || req.headers['x-dsh-session-id'] || payload?.session_id || target?.entry?.name || 'default')
+        const tsRes = tokenSaver.analyzeAndRewriteChatPayload(payload, { sessionKey: tsSessKey })
         if (tsRes?.modified && tsRes.payload) payload = tsRes.payload
         if (tsRes?.savedChars > 0) res.setHeader('X-Dmp-Token-Saved-Chars', String(tsRes.savedChars))
+        if (tsRes?.lazyActive) {
+          const dm = tokenSaver.getDeferredTools?.(tsSessKey)
+          if (dm instanceof Map && dm.size > 0) {
+            lazyMap = dm
+            res.setHeader('X-Dmp-Lazy-Tools', String(dm.size))
+          }
+        }
       } catch { /* token-saver failure should never break gateway */ }
     }
     const wantStream = payload?.stream === true
@@ -1389,192 +1435,375 @@ export function createLocalGateway ({
       })
     }
     const upstreamStream = target.entry.forceStream ? true : wantStream
-    if (target.entry.adapterName) {
-      const serve = await loadAdapterServe(target.entry.adapterName)
-      if (typeof serve !== 'function') {
-        return writeJson(res, 503, { error: { message: `渠道转发适配器不可用：${target.entry.adapterName}`, type: 'adapter_unavailable' } })
+
+    const buildSearchFollowUpMessages = (baseMsgs, assistantContent, searchCalls) => {
+      const assistantTcs = searchCalls.map((sc) => ({
+        id: sc.id,
+        type: 'function',
+        function: { name: LAZY_SEARCH_TOOL, arguments: JSON.stringify(sc.args || {}) },
+      }))
+      const toolMsgs = searchCalls.map((sc) => {
+        const resObj = tokenSaver.searchDeferredTools(tsSessKey, sc.args?.query || '', sc.args?.limit || 6)
+        return { role: 'tool', tool_call_id: sc.id, content: JSON.stringify(resObj) }
+      })
+      return [
+        ...(Array.isArray(baseMsgs) ? baseMsgs : []),
+        { role: 'assistant', content: assistantContent || null, tool_calls: assistantTcs },
+        ...toolMsgs,
+      ]
+    }
+
+    const runLazySseSink = (rawRes, map) => {
+      const tr = createLazyToolStreamTranslator(map)
+      let buf = ''
+      let assistantText = ''
+      const flushLine = (line) => {
+        const t = line.trim()
+        if (!t.startsWith('data:')) return
+        const data = t.slice(5).trim()
+        if (!data || data === '[DONE]') return
+        try {
+          const chunk = JSON.parse(data)
+          const dc = chunk?.choices?.[0]?.delta?.content
+          if (typeof dc === 'string') assistantText += dc
+          for (const frame of tr.pushChunk(chunk)) {
+            if (!rawRes.writableEnded && !rawRes.destroyed) rawRes.write(frame)
+          }
+        } catch { /* skip partial chunk */ }
       }
+      return {
+        get headersSent () { return rawRes.headersSent },
+        get writableEnded () { return rawRes.writableEnded },
+        get writableFinished () { return rawRes.writableFinished },
+        get destroyed () { return rawRes.destroyed },
+        setHeader (k, v) { if (!rawRes.headersSent) rawRes.setHeader(k, v) },
+        removeHeader (k) { if (!rawRes.headersSent) rawRes.removeHeader(k) },
+        once (ev, fn) { return rawRes.once(ev, fn) },
+        off (ev, fn) { return rawRes.off(ev, fn) },
+        writeHead (status, headers) { if (!rawRes.headersSent) rawRes.writeHead(status, headers) },
+        write (chunk) {
+          buf += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '')
+          const lines = buf.split(/\r?\n/)
+          buf = lines.pop() || ''
+          for (const line of lines) flushLine(line)
+          return true
+        },
+        end (tail) {
+          if (tail) this.write(tail)
+          if (buf.trim()) { flushLine(buf); buf = '' }
+          for (const frame of tr.finish()) {
+            if (!rawRes.writableEnded && !rawRes.destroyed) rawRes.write(frame)
+          }
+          return tr.getSearchCalls()
+        },
+        finishStream () {
+          if (!rawRes.writableEnded && !rawRes.destroyed) {
+            rawRes.write('data: [DONE]\n\n')
+            rawRes.end()
+          }
+        },
+        getSearchCalls: () => tr.getSearchCalls(),
+        getTranslatedCount: () => tr.getTranslatedCount(),
+        getAssistantText: () => assistantText,
+      }
+    }
+
+    const executeAttempt = async (curPayload, hop) => {
+      if (target.entry.adapterName) {
+        const serve = await loadAdapterServe(target.entry.adapterName)
+        if (typeof serve !== 'function') {
+          return writeJson(res, 503, { error: { message: `渠道转发适配器不可用：${target.entry.adapterName}`, type: 'adapter_unavailable' } })
+        }
+        const guard = createStreamGuard(res, idleTimeoutMs, maxDurationMs)
+        const tap = createUsageTap({ isStream: wantStream || upstreamStream })
+        let reqFailed = false
+        let deferredFollowUp = null
+        const tapWriteJson = (r, status, bodyObj) => {
+          if (status >= 200 && status < 300) tap.observeObject(bodyObj)
+          else if (status >= 400) reqFailed = true
+          if (lazyMap && status === 200 && !wantStream && bodyObj) {
+            const tr = translateLazyToolCallsJson(bodyObj, lazyMap)
+            tokenSaver.recordLazyActivity({ searches: tr.searchCalls.length, translated: tr.translated })
+            if (tr.searchCalls.length > 0 && hop < 2) {
+              deferredFollowUp = {
+                searchCalls: tr.searchCalls,
+                assistantContent: bodyObj?.choices?.[0]?.message?.content || '',
+              }
+              return undefined
+            }
+            return writeJson(res, status, tr.body)
+          }
+          return writeJson(r, status, bodyObj)
+        }
+        const lazySink = (lazyMap && wantStream) ? runLazySseSink(res, lazyMap) : null
+        const outTarget = lazySink
+          ? {
+              get headersSent () { return lazySink.headersSent },
+              get writableEnded () { return lazySink.writableEnded },
+              get writableFinished () { return lazySink.writableFinished },
+              get destroyed () { return lazySink.destroyed },
+              setHeader: (k, v) => lazySink.setHeader(k, v),
+              removeHeader: (k) => lazySink.removeHeader(k),
+              once: (ev, fn) => lazySink.once(ev, fn),
+              off: (ev, fn) => lazySink.off(ev, fn),
+              writeHead: (st, hd) => lazySink.writeHead(st, hd),
+              write: (chunk) => { guard.touch(); if (!reqFailed) tap.push(chunk); return lazySink.write(chunk) },
+              end: (tail) => {
+                const calls = lazySink.end(tail)
+                tokenSaver.recordLazyActivity({ searches: calls.length, translated: lazySink.getTranslatedCount() })
+                if (calls.length > 0 && hop < 2) {
+                  deferredFollowUp = { searchCalls: calls, assistantContent: lazySink.getAssistantText() }
+                  return
+                }
+                lazySink.finishStream()
+              },
+            }
+          : createTapResProxy(res, tap, (st) => { if (st >= 400) reqFailed = true })
+        try {
+          // 快照里的凭据序列化在 entry.credentials，适配器统一从 entry.adapter.credentials 取
+          const adapterEntry = {
+            ...target.entry,
+            adapter: { ...(target.entry.adapter || {}), credentials: target.entry.adapter?.credentials || target.entry.credentials || {} },
+          }
+          await serve({
+            payload: { ...curPayload, model: target.upstreamModel },
+            entry: adapterEntry,
+            model: target.model,
+            res: outTarget,
+            writeJson: tapWriteJson,
+            log: createBridgeLogger(target),
+            signal: guard.signal,
+            touch: guard.touch,
+          })
+        } catch (e) {
+          reqFailed = true
+          throw e
+        } finally {
+          recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway-adapter') })
+          guard.dispose()
+        }
+        if (deferredFollowUp) {
+          const nextMsgs = buildSearchFollowUpMessages(curPayload.messages, deferredFollowUp.assistantContent, deferredFollowUp.searchCalls)
+          return executeAttempt({ ...curPayload, messages: nextMsgs }, hop + 1)
+        }
+        return undefined
+      }
+      const reKey = `${target.entry.baseUrl}|${target.upstreamModel}`
+      const cleanPayload = normalizeChatPayload(curPayload, target.entry, target.upstreamModel, target.model)
+      if (noReasoningEffortChatKeys.has(reKey)) {
+        delete cleanPayload.reasoning_effort
+        delete cleanPayload.reasoning
+      }
+      const upstreamUrl = `${target.entry.baseUrl}${suffix}`
       const guard = createStreamGuard(res, idleTimeoutMs, maxDurationMs)
       const tap = createUsageTap({ isStream: wantStream || upstreamStream })
+      const maxConc = target.entry.signKind === 'huawei' ? codeartsMaxConcurrent : (Number(target.entry.maxConcurrent) || 0)
+      let releaseSlot = () => {}
+      let activeStream = null
+      let activeReader = null
+      let readerDone = false
       let reqFailed = false
-      const tapWriteJson = (r, status, bodyObj) => {
-        if (status >= 200 && status < 300) tap.observeObject(bodyObj)
-        else if (status >= 400) reqFailed = true
-        return writeJson(r, status, bodyObj)
-      }
-      const tapRes = createTapResProxy(res, tap, (st) => { if (st >= 400) reqFailed = true })
+      let deferredFollowUp = null
       try {
-        // 快照里的凭据序列化在 entry.credentials，适配器统一从 entry.adapter.credentials 取
-        const adapterEntry = {
-          ...target.entry,
-          adapter: { ...(target.entry.adapter || {}), credentials: target.entry.adapter?.credentials || target.entry.credentials || {} },
-        }
-        return await serve({
-          payload: { ...payload, model: target.upstreamModel },
-          entry: adapterEntry,
-          model: target.model,
-          res: tapRes,
-          writeJson: tapWriteJson,
-          log: createBridgeLogger(target),
+        releaseSlot = await acquireProviderSlot(target.entry.name, maxConc, guard.signal)
+        let result = await fetchWithHuaweiRetry({
+          entry: target.entry,
+          url: upstreamUrl,
+          body: JSON.stringify(cleanPayload),
+          upstreamStream,
           signal: guard.signal,
           touch: guard.touch,
+          peekSse: wantStream,
+        })
+        const firstErrStatus = result.sseError?.status || result.up?.status || 0
+        if (firstErrStatus === 400 && (cleanPayload.reasoning_effort !== undefined || cleanPayload.reasoning !== undefined)) {
+          if (!result.sseError && result.errText === null && result.up && !result.up.ok) {
+            const readErr = await result.up.text().catch(() => '')
+            result = { ...result, errText: readErr }
+          }
+          const firstErrMsg = String(result.sseError?.message || result.errText || '')
+          if (/reasoning|effort|unknown|unsupported|unrecognized|extra.?field|invalid.?param|param is invalid|InvalidParameter/i.test(firstErrMsg)) {
+            noReasoningEffortChatKeys.add(reKey)
+            delete cleanPayload.reasoning_effort
+            delete cleanPayload.reasoning
+            result = await fetchWithHuaweiRetry({
+              entry: target.entry,
+              url: upstreamUrl,
+              body: JSON.stringify(cleanPayload),
+              upstreamStream,
+              signal: guard.signal,
+              touch: guard.touch,
+              peekSse: wantStream,
+            })
+          }
+        }
+        const { up, exhaustedConcurrency, sseError, errText, ctype } = result
+        if (exhaustedConcurrency) {
+          reqFailed = true
+          return writeJson(res, 429, formatHuaweiConcurrency429(errText))
+        }
+        if (sseError) {
+          reqFailed = true
+          return writeJson(res, sseError.status, { error: { code: sseError.code, message: sseError.message, type: 'upstream_error' } })
+        }
+        if (errText !== null) {
+          reqFailed = up.status >= 400
+          if (!res.headersSent) res.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
+          res.end(errText)
+          return
+        }
+        if (result.reader) {
+          reqFailed = up.status >= 400
+          activeReader = result.reader
+          readerDone = !!result.readerDone
+          guard.onAbort(() => { try { result.reader.cancel().catch(() => {}) } catch { /* ignore */ } })
+          if (!res.headersSent) {
+            res.writeHead(up.status, {
+              'Content-Type': ctype,
+              'Cache-Control': 'no-cache, no-transform',
+              Connection: 'keep-alive',
+              'X-Accel-Buffering': 'no',
+            })
+          }
+          const sink = (lazyMap && wantStream && !reqFailed) ? runLazySseSink(res, lazyMap) : null
+          const writeChunk = (u8) => new Promise((resolve) => {
+            if (res.writableEnded || res.destroyed || guard.signal.aborted) { resolve(); return }
+            if (sink) { sink.write(Buffer.from(u8)); resolve(); return }
+            const ok = res.write(Buffer.from(u8))
+            if (ok) { resolve(); return }
+            const done = () => { res.off('drain', done); res.off('close', done); resolve() }
+            res.once('drain', done)
+            res.once('close', done)
+          })
+          if (result.firstChunk && !guard.signal.aborted && !res.writableEnded) {
+            tap.push(result.firstChunk)
+            await writeChunk(result.firstChunk)
+          }
+          while (!readerDone && !guard.signal.aborted && !res.writableEnded) {
+            const { value, done } = await result.reader.read()
+            if (done) { readerDone = true; break }
+            guard.touch()
+            if (value) {
+              tap.push(value)
+              await writeChunk(value)
+            }
+          }
+          if (sink) {
+            const calls = sink.end()
+            tokenSaver.recordLazyActivity({ searches: calls.length, translated: sink.getTranslatedCount() })
+            if (calls.length > 0 && hop < 2) {
+              deferredFollowUp = { searchCalls: calls, assistantContent: sink.getAssistantText() }
+            } else {
+              sink.finishStream()
+            }
+          } else if (!res.writableEnded) res.end()
+          return
+        }
+        // 若上游返回 SSE 流但调用方要求非流式 JSON（含未标 forceStream 却强行流式的渠道如 LobsterAI），自动聚合 SSE 返回
+        if (up.ok && !wantStream && /text\/event-stream/i.test(ctype)) {
+          const sseText = await up.text()
+          const agg = aggregateSseToJson(sseText, target.upstreamModel)
+          tap.observeObject(agg)
+          if (lazyMap) {
+            const tr = translateLazyToolCallsJson(agg, lazyMap)
+            tokenSaver.recordLazyActivity({ searches: tr.searchCalls.length, translated: tr.translated })
+            if (tr.searchCalls.length > 0 && hop < 2) {
+              deferredFollowUp = { searchCalls: tr.searchCalls, assistantContent: agg?.choices?.[0]?.message?.content || '' }
+              return
+            }
+            return writeJson(res, 200, tr.body)
+          }
+          return writeJson(res, 200, agg)
+        }
+        if (lazyMap && up.ok && !wantStream) {
+          const rawJson = await up.text().catch(() => '')
+          let parsed = null
+          try { parsed = JSON.parse(rawJson) } catch { parsed = null }
+          if (parsed) {
+            tap.observeObject(parsed)
+            const tr = translateLazyToolCallsJson(parsed, lazyMap)
+            tokenSaver.recordLazyActivity({ searches: tr.searchCalls.length, translated: tr.translated })
+            if (tr.searchCalls.length > 0 && hop < 2) {
+              deferredFollowUp = { searchCalls: tr.searchCalls, assistantContent: parsed?.choices?.[0]?.message?.content || '' }
+              return
+            }
+            return writeJson(res, up.status, tr.body)
+          }
+          res.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
+          res.end(rawJson)
+          return
+        }
+        if (!up.body) {
+          const text = await up.text().catch(() => '')
+          reqFailed = up.status >= 400
+          if (!reqFailed) tap.push(text)
+          if (!res.headersSent) res.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
+          res.end(text)
+          return
+        }
+        reqFailed = up.status >= 400
+        if (!res.headersSent) {
+          res.writeHead(up.status, {
+            'Content-Type': ctype,
+            'Cache-Control': 'no-cache, no-transform',
+            ...(wantStream ? { Connection: 'keep-alive', 'X-Accel-Buffering': 'no' } : {}),
+          })
+        }
+        const nodeStream = Readable.fromWeb(up.body)
+        activeStream = nodeStream
+        guard.onAbort(() => { try { nodeStream.destroy() } catch { /* ignore */ } })
+        if (lazyMap && wantStream && !reqFailed) {
+          const sink = runLazySseSink(res, lazyMap)
+          nodeStream.on('data', (chunk) => { guard.touch(); tap.push(chunk); sink.write(chunk) })
+          nodeStream.on('error', () => { reqFailed = true; sink.finishStream() })
+          await new Promise((resolve) => {
+            nodeStream.once('end', () => {
+              const calls = sink.end()
+              tokenSaver.recordLazyActivity({ searches: calls.length, translated: sink.getTranslatedCount() })
+              if (calls.length > 0 && hop < 2) {
+                deferredFollowUp = { searchCalls: calls, assistantContent: sink.getAssistantText() }
+              } else {
+                sink.finishStream()
+              }
+              resolve()
+            })
+            res.once('close', resolve)
+          })
+          return
+        }
+        nodeStream.on('data', (chunk) => { guard.touch(); if (!reqFailed) tap.push(chunk) })
+        nodeStream.on('error', () => { reqFailed = true; try { res.end() } catch { /* ignore */ } })
+        nodeStream.pipe(res)
+        await new Promise((resolve) => {
+          res.once('finish', resolve)
+          res.once('close', resolve)
         })
       } catch (e) {
         reqFailed = true
-        throw e
+        if (!res.headersSent) {
+          const msg = e?.name === 'AbortError' ? 'Upstream request aborted or timed out' : String(e?.message || e)
+          writeJson(res, 502, { error: { message: msg, type: 'upstream_error' } })
+        } else {
+          try { res.end() } catch { /* ignore */ }
+        }
       } finally {
-        recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway-adapter') })
+        if (activeReader && !readerDone) {
+          try { activeReader.cancel().catch(() => {}) } catch { /* ignore */ }
+        }
+        if (activeStream && !activeStream.destroyed) {
+          try { activeStream.destroy() } catch { /* ignore */ }
+        }
+        recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway') })
+        releaseSlot()
         guard.dispose()
+        if (deferredFollowUp && !res.destroyed && !res.writableEnded) {
+          const nextMsgs = buildSearchFollowUpMessages(curPayload.messages, deferredFollowUp.assistantContent, deferredFollowUp.searchCalls)
+          await executeAttempt({ ...curPayload, messages: nextMsgs }, hop + 1)
+        }
       }
     }
-    const reKey = `${target.entry.baseUrl}|${target.upstreamModel}`
-    const cleanPayload = normalizeChatPayload(payload, target.entry, target.upstreamModel, target.model)
-    if (noReasoningEffortChatKeys.has(reKey)) {
-      delete cleanPayload.reasoning_effort
-      delete cleanPayload.reasoning
-    }
-    const upstreamUrl = `${target.entry.baseUrl}${suffix}`
-    const guard = createStreamGuard(res, idleTimeoutMs, maxDurationMs)
-    const tap = createUsageTap({ isStream: wantStream || upstreamStream })
-    const maxConc = target.entry.signKind === 'huawei' ? codeartsMaxConcurrent : (Number(target.entry.maxConcurrent) || 0)
-    let releaseSlot = () => {}
-    let activeStream = null
-    let activeReader = null
-    let readerDone = false
-    let reqFailed = false
-    try {
-      releaseSlot = await acquireProviderSlot(target.entry.name, maxConc, guard.signal)
-      let result = await fetchWithHuaweiRetry({
-        entry: target.entry,
-        url: upstreamUrl,
-        body: JSON.stringify(cleanPayload),
-        upstreamStream,
-        signal: guard.signal,
-        touch: guard.touch,
-        peekSse: wantStream,
-      })
-      const firstErrStatus = result.sseError?.status || result.up?.status || 0
-      if (firstErrStatus === 400 && (cleanPayload.reasoning_effort !== undefined || cleanPayload.reasoning !== undefined)) {
-        if (!result.sseError && result.errText === null && result.up && !result.up.ok) {
-          const readErr = await result.up.text().catch(() => '')
-          result = { ...result, errText: readErr }
-        }
-        const firstErrMsg = String(result.sseError?.message || result.errText || '')
-        if (/reasoning|effort|unknown|unsupported|unrecognized|extra.?field|invalid.?param|param is invalid|InvalidParameter/i.test(firstErrMsg)) {
-          noReasoningEffortChatKeys.add(reKey)
-          delete cleanPayload.reasoning_effort
-          delete cleanPayload.reasoning
-          result = await fetchWithHuaweiRetry({
-            entry: target.entry,
-            url: upstreamUrl,
-            body: JSON.stringify(cleanPayload),
-            upstreamStream,
-            signal: guard.signal,
-            touch: guard.touch,
-            peekSse: wantStream,
-          })
-        }
-      }
-      const { up, exhaustedConcurrency, sseError, errText, ctype } = result
-      if (exhaustedConcurrency) {
-        reqFailed = true
-        return writeJson(res, 429, formatHuaweiConcurrency429(errText))
-      }
-      if (sseError) {
-        reqFailed = true
-        return writeJson(res, sseError.status, { error: { code: sseError.code, message: sseError.message, type: 'upstream_error' } })
-      }
-      if (errText !== null) {
-        reqFailed = up.status >= 400
-        res.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
-        res.end(errText)
-        return
-      }
-      if (result.reader) {
-        reqFailed = up.status >= 400
-        activeReader = result.reader
-        readerDone = !!result.readerDone
-        guard.onAbort(() => { try { result.reader.cancel().catch(() => {}) } catch { /* ignore */ } })
-        res.writeHead(up.status, {
-          'Content-Type': ctype,
-          'Cache-Control': 'no-cache, no-transform',
-          Connection: 'keep-alive',
-          'X-Accel-Buffering': 'no',
-        })
-        const writeChunk = (u8) => new Promise((resolve) => {
-          if (res.writableEnded || res.destroyed || guard.signal.aborted) { resolve(); return }
-          const ok = res.write(Buffer.from(u8))
-          if (ok) { resolve(); return }
-          const done = () => { res.off('drain', done); res.off('close', done); resolve() }
-          res.once('drain', done)
-          res.once('close', done)
-        })
-        if (result.firstChunk && !guard.signal.aborted && !res.writableEnded) {
-          tap.push(result.firstChunk)
-          await writeChunk(result.firstChunk)
-        }
-        while (!readerDone && !guard.signal.aborted && !res.writableEnded) {
-          const { value, done } = await result.reader.read()
-          if (done) { readerDone = true; break }
-          guard.touch()
-          if (value) {
-            tap.push(value)
-            await writeChunk(value)
-          }
-        }
-        if (!res.writableEnded) res.end()
-        return
-      }
-      // 若上游返回 SSE 流但调用方要求非流式 JSON（含未标 forceStream 却强行流式的渠道如 LobsterAI），自动聚合 SSE 返回
-      if (up.ok && !wantStream && /text\/event-stream/i.test(ctype)) {
-        const sseText = await up.text()
-        const agg = aggregateSseToJson(sseText, target.upstreamModel)
-        tap.observeObject(agg)
-        return writeJson(res, 200, agg)
-      }
-      if (!up.body) {
-        const text = await up.text().catch(() => '')
-        reqFailed = up.status >= 400
-        if (!reqFailed) tap.push(text)
-        res.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
-        res.end(text)
-        return
-      }
-      reqFailed = up.status >= 400
-      res.writeHead(up.status, {
-        'Content-Type': ctype,
-        'Cache-Control': 'no-cache, no-transform',
-        ...(wantStream ? { Connection: 'keep-alive', 'X-Accel-Buffering': 'no' } : {}),
-      })
-      const nodeStream = Readable.fromWeb(up.body)
-      activeStream = nodeStream
-      guard.onAbort(() => { try { nodeStream.destroy() } catch { /* ignore */ } })
-      nodeStream.on('data', (chunk) => { guard.touch(); if (!reqFailed) tap.push(chunk) })
-      nodeStream.on('error', () => { reqFailed = true; try { res.end() } catch { /* ignore */ } })
-      nodeStream.pipe(res)
-      await new Promise((resolve) => {
-        res.once('finish', resolve)
-        res.once('close', resolve)
-      })
-    } catch (e) {
-      reqFailed = true
-      if (!res.headersSent) {
-        const msg = e?.name === 'AbortError' ? 'Upstream request aborted or timed out' : String(e?.message || e)
-        writeJson(res, 502, { error: { message: msg, type: 'upstream_error' } })
-      } else {
-        try { res.end() } catch { /* ignore */ }
-      }
-    } finally {
-      if (activeReader && !readerDone) {
-        try { activeReader.cancel().catch(() => {}) } catch { /* ignore */ }
-      }
-      if (activeStream && !activeStream.destroyed) {
-        try { activeStream.destroy() } catch { /* ignore */ }
-      }
-      recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway') })
-      releaseSlot()
-      guard.dispose()
-    }
+
+    return executeAttempt(payload, 0)
   }
 
   async function handleResponses (req, res, snap) {

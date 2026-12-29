@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
     const h = React.createElement
 
-    const PLUGIN_VERSION = '1.22.1'
+    const PLUGIN_VERSION = '1.23.0'
     const isPageHidden = () => typeof document !== 'undefined' && document.hidden === true
 
     /* ───────── 跨组件跳转（积分/编排弹窗 → 设置详情页） ───────── */
@@ -416,11 +416,14 @@ window.__ModuleLoader__.load({
 .dmp-orch-card.exec{border-top:3px solid var(--dmp-ok)}
 .dmp-orch-card-head{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .dmp-orch-rec-bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;margin-bottom:10px}
+.dmp-orch-rec-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px}
 .dmp-orch-rec{border:1px solid var(--dmp-line);border-radius:9px;padding:8px 10px;background:var(--dmp-bg);text-align:left;cursor:pointer;color:inherit;display:flex;flex-direction:column;gap:3px;transition:.12s;min-width:0}
 .dmp-orch-rec:hover:not([disabled]){border-color:var(--dmp-accent);background:rgba(59,130,246,.05)}
+.dmp-orch-rec.active{border-color:var(--dmp-accent);background:rgba(59,130,246,.08)}
 .dmp-orch-rec[disabled]{opacity:.5;cursor:default}
 .dmp-orch-rec-top{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600;flex-wrap:wrap}
-.dmp-orch-rec-pair{font-size:11px;color:var(--dmp-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dmp-orch-rec-idx{font-size:10px;font-weight:500;color:var(--dmp-dim);padding:0 5px;border-radius:999px;border:1px solid var(--dmp-line);line-height:1.5}
+.dmp-orch-rec-pair{font-size:11px;color:var(--dmp-dim);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;white-space:normal;line-height:1.4;word-break:break-word}
 .dmp-combo{position:relative;width:100%;min-width:0}
 .dmp-combo-btn{display:flex;align-items:center;gap:6px;width:100%;min-width:0;border:1px solid var(--dmp-line);border-radius:7px;padding:6px 9px;background:transparent;color:inherit;font-size:12px;cursor:pointer;text-align:left;transition:.12s}
 .dmp-combo-btn:hover:not([disabled]){border-color:rgba(59,130,246,.55)}
@@ -456,6 +459,20 @@ window.__ModuleLoader__.load({
 .dmp-orch-pipe-model{font-size:11.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dmp-orch-pipe-meta{font-size:10.5px;color:#6b7280;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dmp-orch-pipe-arrow{display:flex;align-items:center;color:#9ca3af;font-weight:700;font-size:12px}
+.dmp-term{display:inline-flex;align-items:center;gap:3px;cursor:help;border-bottom:1px dashed rgba(59,130,246,.55);transition:color .12s}
+.dmp-term:hover{color:var(--dmp-accent)}
+.dmp-term-q{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;border-radius:999px;font-size:10px;font-weight:700;line-height:1;border:1px solid rgba(59,130,246,.45);color:var(--dmp-accent);background:rgba(59,130,246,.08);flex:none;cursor:pointer}
+.dmp-seg-btn .dmp-term-q{margin-left:4px;vertical-align:middle}
+.dmp-seg-btn.on .dmp-term-q{border-color:rgba(255,255,255,.65);color:#fff;background:rgba(255,255,255,.18)}
+.dmp-tip-card{position:fixed;z-index:12500;width:min(340px,calc(100vw - 24px));padding:11px 13px;border-radius:11px;border:1px solid var(--dmp-line);background:var(--dsw-alias-bg-elevated,#fff);color:var(--dsw-alias-label-primary,#1f2329);box-shadow:0 14px 36px rgba(15,23,42,.24);font-size:12px;line-height:1.55;display:grid;gap:6px;text-align:left}
+.dmp-tip-head{display:flex;align-items:center;gap:6px;font-weight:700;font-size:12.5px}
+.dmp-tip-close{border:0;background:transparent;color:var(--dmp-dim);cursor:pointer;font-size:14px;line-height:1;padding:0 4px}
+.dmp-tip-advice{font-size:11.5px;padding:6px 8px;border-radius:7px;background:rgba(59,130,246,.07);color:inherit}
+.dmp-occ-bar{display:flex;height:12px;border-radius:999px;overflow:hidden;background:rgba(127,127,127,.14);border:1px solid var(--dmp-line)}
+.dmp-occ-seg{height:100%;min-width:2px;transition:width .2s ease}
+.dmp-occ-legend{display:flex;flex-wrap:wrap;gap:8px 14px;font-size:11.5px}
+.dmp-occ-dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:middle}
+.dmp-rec-item{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:8px 10px;border:1px solid var(--dmp-line);border-radius:9px;background:var(--dmp-bg)}
 `
     function ensureCss () {
       try {
@@ -946,8 +963,9 @@ window.__ModuleLoader__.load({
           }, busy ? L('处理中…', 'Working…') : (confirmText || L('确认', 'Confirm')))))
     }
 
+    let cachedRiskMap = null
     function getTokenRiskWarning (kind) {
-      const map = {
+      if (!cachedRiskMap) cachedRiskMap = {
         cache_guard_off: {
           danger: true,
           title: L('警告：关闭前缀缓存盈亏保护可能反而多花钱', 'Warning: disabling cache guard can spike costs'),
@@ -997,10 +1015,28 @@ window.__ModuleLoader__.load({
           danger: true,
           title: L('高风险：修改/过滤工具表会打穿整段 KV 缓存', 'Caution: modifying tool schemas resets full KV cache'),
           message: L(
-            '工具定义（payload.tools）位于提示词最前方！如果在长对话中途开启或调整「压缩冗长描述 / 按前缀过滤 MCP」，会导致后面整段系统提示与全部历史缓存一次性全部失效。正确用法：只在「开新会话前」调整并保持固定；过滤 MCP 时确认当前任务不会用到对应工具。',
-            'Tool definitions sit at the very front of the prompt. Changing them mid-session invalidates the ENTIRE KV cache. Only adjust before starting a new session.',
+            '工具定义（payload.tools）位于提示词最前方！如果在长对话中途开启或调整「压缩顶层描述 / 深度无损瘦身 / 按前缀过滤 MCP」，会导致后面整段系统提示与全部历史缓存一次性全部失效。正确用法：只在「开新会话前」调整并保持固定；该能力仅对经本插件本机网关转发的模型生效。',
+            'Tool definitions sit at the very front of the prompt. Changing them mid-session invalidates the ENTIRE KV cache. Only adjust before starting a new session; applies to local-gateway-routed models only.',
           ),
           confirmText: L('了解并应用', 'Apply'),
+        },
+        tool_lazy_on: {
+          danger: true,
+          title: L('开启「工具按需休眠代理（Deferred Tools）」前提示', 'Before enabling deferred lazy tool proxy'),
+          message: L(
+            '开启后仅保留核心工具常驻完整 Schema，其余工具会收敛成静态清单并经 dmp_tool_search（按需查 Schema）与 dmp_tool_call（网关透明还原成原生调用）使用，通常可把 170 个工具从 ~48K 压到 ~4–6K 且不打穿后续 KV 缓存。注意：① 建议在「新开会话前」开启并固定；② 仅对经本插件本机网关转发的模型生效；③ 极少数严格校验工具名的模型若异常可切回「深度无损瘦身」或关闭。',
+            'Keeps only core tools in full schema; hibernated tools live in a static catalog and use dmp_tool_search + transparent gateway dmp_tool_call (~85% smaller on cold start without breaking subsequent KV cache). Best enabled before a new session; gateway-routed models only.',
+          ),
+          confirmText: L('了解并开启', 'Enable'),
+        },
+        compact_auto_on: {
+          danger: false,
+          title: L('开启「超阈值自动 Compact 检查点」前提示', 'Before enabling auto Compact checkpoint'),
+          message: L(
+            '达到 Token 阈值后会在后台异步生成一次锚定摘要检查点（不阻塞当前回复，下一轮生效），相当于一次前缀重置，并可通过「撤销压缩」随时恢复原文。若偏好完全手动控制，建议保持关闭并用「预览并压缩」按钮。',
+            'Generates a one-time anchored summary checkpoint in background once the threshold is reached (takes effect next turn, undoable anytime).',
+          ),
+          confirmText: L('了解并开启', 'Enable'),
         },
         concise_style_on: {
           danger: false,
@@ -1048,7 +1084,190 @@ window.__ModuleLoader__.load({
           confirmText: L('了解并开启', 'Enable'),
         },
       }
-      return map[kind] || null
+      return cachedRiskMap[kind] || null
+    }
+
+    let cachedGlossary = null
+    function getTokenSaverGlossary () {
+      if (!cachedGlossary) cachedGlossary = {
+        kv_cache: {
+          title: L('KV 缓存 / 前缀缓存', 'KV / Prefix Cache'),
+          tag: L('省钱核心', 'Core'),
+          tagTone: 'ok',
+          summary: L('模型服务商把对话开头「一字不差」的那段内容临时记住，下一轮不用重算、通常只收约 1/10 的价格。', 'Providers cache the unchanged beginning of your prompt and charge ~1/10 price on subsequent turns.'),
+          detail: L('请求从前往后的顺序大致是：工具定义 → 系统提示词 → 早期对话 → 最新提问。只要前面任意一个字改了（或换了模型），它后面的缓存就会全部作废。', 'Order: tools → system prompt → older turns → latest message. Editing anything early invalidates everything after it.'),
+          advice: L('工具表、表达模式尽量在「开新会话前」一次选好，中途别乱切。', 'Pick tools and style before starting a new session and keep them fixed.'),
+        },
+        compact: {
+          title: L('Compact 历史压缩检查点', 'Compact Checkpoint'),
+          tag: L('长对话救星', 'Long chats'),
+          tagTone: 'accent',
+          summary: L('把很长对话里早期的冗长过程浓缩成一段简短摘要，只保留最近几轮原文继续聊。', 'Summarizes early verbose history into a short checkpoint while keeping the last few turns verbatim.'),
+          detail: L('聊天越久，每轮都要把全部旧内容重新发给模型。插件自带的网关 Compact 会把摘要固定成锚点，之后每轮稳定重放，不依赖宿主原生 /compact（即使被其他插件禁用也能用）。', 'Gateway Compact anchors the summary so it replays identically each turn, even when native /compact is disabled.'),
+          advice: L('轮数多或输入超过 60K Token 时用一次；随时可以点「撤销压缩」恢复原文。仅对经本插件网关转发的模型生效。', 'Use when turns or tokens grow large; undoable anytime. Applies to gateway-routed models only.'),
+        },
+        concise: {
+          title: L('精简模式（Concise）', 'Concise Mode'),
+          tag: L('省输出字数', 'Output'),
+          tagTone: 'ok',
+          summary: L('告诉模型「少说客套话、别重复问题，直接给结论和关键点」。', 'Asks the model to skip filler and give concise bullets and exact paths.'),
+          detail: L('在系统提示词末尾固定加几行简短要求，每轮字节完全一致，不会反复破坏缓存。', 'Appends a fixed static system rule without thrashing cache.'),
+          advice: L('日常改代码、查问题很适合；在「开新会话前」开启效果最好。', 'Great for daily coding; best enabled before starting a new session.'),
+        },
+        caveman: {
+          title: L('Caveman 极简模式', 'Caveman Mode'),
+          tag: L('极短输出', 'Ultra-terse'),
+          tagTone: 'warn',
+          summary: L('让模型像发电报一样只回最核心的 3～5 条要点，几乎不写解释和过渡句。', 'Telegraphic style: only core decision, file:line, command, and result.'),
+          detail: L('比「精简模式」压得更狠，主要节省模型生成答案时消耗的输出 Token（输出通常比输入更贵）。', 'Saves output tokens aggressively—useful when output pricing is high.'),
+          advice: L('适合老手快速排查；如果是学习原理或要看详细讲解，建议切回关闭或精简模式。', 'Best for quick debugging; turn off for tutorials or detailed explanations.'),
+        },
+        cod: {
+          title: L('CoD 草稿思考（Chain of Draft）', 'Chain of Draft (CoD)'),
+          tag: L('精简推理', 'Reasoning'),
+          tagTone: 'accent',
+          summary: L('让模型打草稿思考时别写长篇小作文，每一步只留简短关键词、公式或事实。', 'Keeps intermediate reasoning steps brief (<=10 words per step).'),
+          detail: L('在尽量保留推理正确率的同时，大幅缩短「思考过程」的字数和等待时间。', 'Reduces thinking token usage and latency while keeping accuracy.'),
+          advice: L('适合日常开发和数学/逻辑题；特别复杂的方案评审可按需关闭。', 'Good for routine coding and analysis; turn off for deep architectural reviews if needed.'),
+        },
+        orch_link: {
+          title: L('双模型编排联动', 'Orchestrator Link'),
+          tag: L('推荐常开', 'Recommended'),
+          tagTone: 'ok',
+          summary: L('规划模型和执行模型本来就会来回切换，打开后插件不会再把它误报成「前缀变动」。', 'Tracks KV cache lanes per model so planned Plan↔Exec switches stop triggering false warnings.'),
+          detail: L('按每个模型分别记录缓存指纹：正常编排切换不告警，但同一个模型中途改了规则或工具表仍会提醒；第一次进入执行模型冷轨时还能顺带折叠旧输出。', 'Maintains separate hashes per model lane and piggybacks pending folding on cold-lane entry.'),
+          advice: L('只要用了「双模型编排」就建议保持开启。', 'Keep ON whenever Dual-Model Orchestrator is enabled.'),
+        },
+        route_hint: {
+          title: L('轻量复杂度路由建议', 'Complexity Routing Hint'),
+          tag: L('仅提示', 'Advisory'),
+          tagTone: '',
+          summary: L('判断你这次提问是简单还是复杂，简单问题就提醒你「其实用便宜的小模型就够了」。', 'Scores prompt complexity and suggests a lighter effort/model for simple questions.'),
+          detail: L('参考 RouteLLM 的思路在本地做轻量规则判断，只展示提示，绝不会偷偷帮你切换模型。', 'Local rule-based heuristic; never switches models automatically.'),
+          advice: L('担心额度花太快可以打开，不想看提示就关掉。', 'Helpful for saving quota; optional and read-only.'),
+        },
+        rtk_cli: {
+          title: L('RTK 风格日志预压缩', 'RTK CLI Log Compression'),
+          tag: L('安全推荐', 'Safe'),
+          tagTone: 'ok',
+          summary: L('把命令行跑出来的又长又乱的日志（进度条、颜色代码、重复刷屏行）先清干净再发给模型。', 'Strips ANSI color codes, progress noise, and repeated lines while preserving errors and test summaries.'),
+          detail: L('只在新日志刚到达的那一刻压缩一次，后面每轮原样重放，不会破坏前面已有对话的缓存，同时完整保留报错、文件路径和测试汇总。', 'Compresses fresh tool logs once and replays verbatim—zero cache break.'),
+          advice: L('经常跑编译/测试命令时非常实用，建议开启。仅对本机网关转发的模型生效。', 'Very useful for build/test runs. Gateway-routed models only.'),
+        },
+        obs_mask: {
+          title: L('Observation Masking（折叠旧工具输出）', 'Observation Masking'),
+          tag: L('省长上下文', 'Long context'),
+          tagTone: 'warn',
+          summary: L('把好几轮之前已经看完的超大工具返回内容，折叠成一行摘要（保留开头和关键报错），只留最近几轮原文。', 'Replaces old oversized tool outputs with compact one-line placeholders while keeping recent turns intact.'),
+          detail: L('避免几万字的旧文件内容或日志一直霸占上下文，每轮反复计费；如果模型真的需要，仍然可以重新读对应文件。', 'Prevents old large outputs from being re-billed every turn.'),
+          advice: L('一定要配合「分块锚点」和「前缀缓存盈亏保护」一起用，否则可能反而多花钱。仅对本机网关生效。', 'Always pair with Block Anchoring and Cache Guard. Gateway-routed models only.'),
+        },
+        obs_block: {
+          title: L('分块锚点（Block Anchoring）', 'Block Anchoring'),
+          tag: L('推荐', 'Recommended'),
+          tagTone: 'ok',
+          summary: L('等旧的超大输出「攒够几条」再一次性打包折叠，而不是每轮都改历史。', 'Batches old tool outputs and folds them together once a block fills up.'),
+          detail: L('相比滑窗每轮都变动前缀，分块锚点大幅减少缓存失效次数，折叠结果也会锁定重放。', 'Far fewer cache invalidations than per-turn sliding rewrites.'),
+          advice: L('使用旧输出折叠时优先选这个模式。', 'Preferred strategy for Observation Masking.'),
+        },
+        obs_sliding: {
+          title: L('滑窗折叠（Sliding）', 'Sliding Window'),
+          tag: L('易破缓存', 'Cache risk'),
+          tagTone: 'warn',
+          summary: L('每多聊一轮，就立刻把更早一条超长输出折叠掉。', 'Folds newly aged outputs on almost every turn.'),
+          detail: L('虽然字数降得最快，但在高缓存命中的对话里容易每轮都改写历史前缀，导致缓存反复失效。', 'Shrinks text immediately but frequently breaks KV prefix cache.'),
+          advice: L('除非你的上游完全不收缓存差价，否则建议改用「分块锚点」。', 'Prefer Block Anchoring unless your provider has no cache discount.'),
+        },
+        cache_guard: {
+          title: L('前缀缓存盈亏保护', 'Prefix Cache Break-Even Guard'),
+          tag: L('强烈建议常开', 'Keep ON'),
+          tagTone: 'ok',
+          summary: L('改写旧历史之前先帮你算笔账：如果省的字数抵不上「缓存作废」多花的钱，就自动拦下来不改。', 'Calculates whether folding old history saves more than invalidating cached tokens; blocks unprofitable rewrites.'),
+          detail: L('很多 API 命中缓存只要 1/10 价格；为了省 30% 字数强行打破缓存，本轮可能反而贵好几倍。这个保护就是防「越省越贵」。', 'Prevents the classic trap where shrinking prompt size makes the turn 4x–6x more expensive.'),
+          advice: L('强烈建议始终保持开启，不要随便关掉。', 'Strongly recommended to keep enabled at all times.'),
+        },
+        llmlingua: {
+          title: L('LLMLingua 式零 LLM 提取压缩', 'Extractive Compression'),
+          tag: L('可能漏细节', 'May omit lines'),
+          tagTone: 'warn',
+          summary: L('不额外花钱调用大模型，直接用本地算法挑出长文本里最关键的段落，删掉重复和废话。', 'Uses local keyword/density scoring (no extra LLM call) to keep key paragraphs and drop boilerplate.'),
+          detail: L('对长文章、网页说明文档效果很好；但用于代码或细节调试日志时，可能会删掉没有报错词却很重要的上下文行。', 'Great for docs/articles, but may drop subtle context lines in code or debug logs.'),
+          advice: L('只看文档/长报告时可开；改代码排查 Bug 时建议关闭。仅对本机网关生效。', 'Use for long prose/docs; keep off for delicate code debugging. Gateway-routed models only.'),
+        },
+        mcp_tools: {
+          title: L('MCP 工具表精简 & 宿主工具', 'MCP Tool Pruning & Tools'),
+          tag: L('大户省流', 'High impact'),
+          tagTone: 'accent',
+          summary: L('你装的插件和外部工具（MCP）每次对话都要附带一份「说明书」（Schema），工具越多越费 Token。', 'Every installed tool/MCP sends its JSON schema definition on every turn; 170 tools can cost ~48K tokens/turn.'),
+          detail: L('「Schema」就是告诉模型这个工具叫什么、有什么参数、怎么填的 JSON 说明书。工具定义排在请求最前面，一旦变动就会让后面缓存全部失效。', 'Schemas sit at the very front of the request, so changing them mid-session resets the entire cache.'),
+          advice: L('工具超过 30 个时非常值得精简或休眠，记得在「开新会话前」调整好。', 'Worth tuning when you have many tools; adjust before starting a new session.'),
+        },
+        tool_safe_strip: {
+          title: L('压缩顶层描述', 'Trim Top Description'),
+          tag: L('温和瘦身', 'Mild'),
+          tagTone: 'ok',
+          summary: L('只把每个工具最外层超过 180 字的长篇介绍截短成第一句话，参数完全不动。', 'Shortens only long top-level tool descriptions (>180 chars) without touching parameter schemas.'),
+          detail: L('改动最小、最稳妥，但通常只能省掉一部分说明文字，参数内部的冗长注释还在。', 'Safest light option, though nested parameter descriptions remain untouched.'),
+          advice: L('担心影响模型调用准确率时，可以先从这个温和选项开始试。仅对本机网关生效。', 'Good conservative starting option. Gateway-routed models only.'),
+        },
+        tool_deep_strip: {
+          title: L('深度无损瘦身', 'Deep Schema Slimming'),
+          tag: L('省 30%–55%', '-30% to -55%'),
+          tagTone: 'accent',
+          summary: L('保留所有参数名、类型、必填项和枚举值，删掉示例、标题、内部注释等模型用不着的啰嗦字段。', 'Removes title/examples/$comment and trims verbose nested descriptions while keeping types, required, and enums.'),
+          detail: L('170 个工具通常可立减 30%～55% 的工具定义体积（比如 ~48K → ~22–33K），正常传参基本不受影响。', 'Typically cuts 170-tool schema overhead by 30%–55% with intact parameter structure.'),
+          advice: L('性价比很高，建议「开新会话前」开启并固定。仅对本机网关生效。', 'High value; enable before a new session. Gateway-routed models only.'),
+        },
+        tool_filter_prefix: {
+          title: L('按前缀过滤 MCP', 'Filter by Prefix'),
+          tag: L('彻底隐藏', 'Exclude'),
+          tagTone: 'warn',
+          summary: L('把某组当前根本用不到的外部工具直接移出发送列表（例如暂时不用的 mcp__figma__）。', 'Completely strips matching tool prefixes from outbound requests.'),
+          detail: L('被过滤掉的工具模型完全看不到也无法调用，省 Token 最彻底。', 'Filtered tools consume 0 tokens and cannot be called by the model.'),
+          advice: L('适合长期挂着很多不用 MCP 插件的情况，注意别误删当前任务要用的前缀。', 'Great for disabling unused MCP packs; avoid filtering tools you need.'),
+        },
+        tool_lazy_proxy: {
+          title: L('按需休眠代理（Deferred Tools）', 'Lazy Tool Proxy'),
+          tag: L('省 85%+', '-85%+'),
+          tagTone: 'ok',
+          summary: L('平时只给模型保留常用核心工具；其余上百个工具先「休眠」成一份极简名字清单，模型真的要用时再按需查说明书并调用。', 'Keeps core tools active and hibernates the rest into a tiny name catalog, loaded on demand via search + proxy call.'),
+          detail: L('网关会自动把模型的代理调用（dmp_tool_search / dmp_tool_call）透明还原成原生工具调用，软件照常执行和弹窗审批；170 个工具冷启动可从 ~48K 压到 ~4–6K，且前缀全程稳定。', 'Transparently unwraps proxy calls back to native tool_calls inside the local gateway; keeps prefix stable.'),
+          advice: L('工具非常多（比如 50～200 个）时最推荐！同样建议新开会话前开启，且仅对本机网关转发的模型生效。', 'Best option for large tool catalogs; enable before a new session. Gateway-routed models only.'),
+        },
+        repo_map: {
+          title: L('dmp_repo_map（代码结构地图）', 'Repo Map Tool'),
+          tag: L('省读文件', 'Code nav'),
+          tagTone: 'accent',
+          summary: L('帮模型先生成一张「哪个文件里有哪些函数和类」的目录地图，不用为了找代码把几十个文件全读一遍。', 'Generates a compact symbol outline (files, functions, classes) so the model reads fewer full files.'),
+          detail: L('作为宿主级只读工具挂载，所有渠道模型都能用；会额外占一点点固定工具说明空间。', 'Host-level read-only tool available to all channels with a tiny fixed schema cost.'),
+          advice: L('项目文件比较多时建议开启；小项目可以关掉省一点固定开销。', 'Great for medium/large repos; optional for tiny projects.'),
+        },
+        fact_memo: {
+          title: L('dmp_fact_memo（事实型外部记忆）', 'Fact Memo Tool'),
+          tag: L('跨轮记忆', 'Memory'),
+          tagTone: 'accent',
+          summary: L('提供一个本地小本本，让模型把确认过的重要结论记下来；以后不用背着几万字聊天记录，也能随时查回来。', 'Local key-value memo tool so verified facts survive across turns or fresh sessions without huge history.'),
+          detail: L('数据保存在本机 JSON 文件里，支持写入、搜索和删除，所有渠道模型通用。', 'Stored locally in JSON; works across all channels.'),
+          advice: L('适合长期项目或经常需要开新会话接力干活的场景。', 'Useful for long-running projects across multiple sessions.'),
+        },
+        memory_audit: {
+          title: L('MEMORY.md / 全局规则体积审计', 'Context & Rules Audit'),
+          tag: L('只读检查', 'Read-only'),
+          tagTone: '',
+          summary: L('帮你扫描每次发消息都会自动带上的规则和记忆文件，看看是不是写得太长在偷偷烧 Token。', 'Scans always-injected rule and memory files to spot bloated context.'),
+          detail: L('只读取统计行数、字节和估算 Token，绝对不会自动修改或删除你的文件。', 'Strictly read-only; never edits or deletes your files.'),
+          advice: L('建议这些自动注入的文件尽量精简到 50～100 行以内。', 'Try to keep always-injected rule files concise (50–100 lines).'),
+        },
+        occupancy_profile: {
+          title: L('历史占用率分析（零原文）', 'Occupancy Profiler (Zero-Content)'),
+          tag: L('隐私安全', 'Privacy-safe'),
+          tagTone: 'ok',
+          summary: L('只统计「工具说明书 / 日志 / 历史对话 / 系统规则 / 图片」各自占了多少百分比，绝不读取或保存任何聊天文字。', 'Counts only numeric token shares by category and tool group—never stores message text or tool arguments.'),
+          detail: L('数据存在本机 token-saver-stats.json 里，用来找出「长期占空间却几乎没用过」的 MCP 分组，并按真实痛点给你排序优化建议。', 'Persisted locally as numbers only to spot unused MCP packs and rank optimization tips.'),
+          advice: L('聊几十轮后回来看一眼占比条，优先处理排第一的大户，省得最明显。', 'Check after a few dozen turns and optimize the largest category first.'),
+        },
+      }
+      return cachedGlossary
     }
 
     function openSafeUrl (url) {
@@ -4540,6 +4759,18 @@ window.__ModuleLoader__.load({
       return m.billingDisplay || ''
     }
 
+    function formatOrchRecEndpoint (m, fallbackId) {
+      const rawName = String(m?.name || fallbackId || '').trim()
+      const rate = formatOrchRateText(m)
+      if (!rate) return rawName
+      const normName = rawName.toLowerCase()
+      const normRate = String(rate).trim().toLowerCase()
+      if (normName.includes(normRate)) return rawName
+      const numOnly = normRate.match(/(\d+(?:\.\d+)?x)/)
+      if (numOnly && normName.includes(numOnly[1])) return rawName
+      return `${rawName} (${rate})`
+    }
+
     function pickEffortForModel (m, preferredList) {
       const efforts = Array.isArray(m?.efforts) ? m.efforts : []
       if (!efforts.length) return (preferredList && preferredList[0]) || ''
@@ -4605,19 +4836,14 @@ window.__ModuleLoader__.load({
       const byPlanner = list.slice().sort((a, b) => plannerScore(b) - plannerScore(a) || parseOrchRate(b) - parseOrchRate(a))
       const byExecutor = list.slice().sort((a, b) => executorScore(b) - executorScore(a) || (parseOrchRate(a) || 99) - (parseOrchRate(b) || 99))
 
-      const out = []
-      const seen = new Set()
-      const pushRec = (key, title, p, e) => {
-        if (!p || !e || keyOf(p) === keyOf(e)) return
-        const pairKey = `${keyOf(p)}=>${keyOf(e)}`
-        if (seen.has(pairKey)) return
-        seen.add(pairKey)
+      const buildPair = (key, title, p, e) => {
+        if (!p || !e || keyOf(p) === keyOf(e)) return null
         const pRate = parseOrchRate(p)
         const eRate = parseOrchRate(e)
         const savingsPct = pRate > 0 && eRate >= 0 && eRate < pRate && (eRate > 0 || isFreeOrchModel(e))
           ? Math.round(((pRate - eRate) / pRate) * 100)
           : 0
-        out.push({
+        return {
           key,
           title,
           planner: { provider: p.provider, model: p.id || p.model, effort: pickEffortForModel(p, ['high', 'xhigh', 'medium']) },
@@ -4627,56 +4853,115 @@ window.__ModuleLoader__.load({
           pRate,
           eRate,
           savingsPct,
-        })
+        }
       }
 
-      // 1. 性价比推荐：强规划 + 低倍率/快速执行
+      const MAX_POOL = 8
+      const addToPool = (pool, seenSet, key, title, p, e) => {
+        if (pool.length >= MAX_POOL || !p || !e || keyOf(p) === keyOf(e)) return false
+        const pairKey = `${keyOf(p)}=>${keyOf(e)}`
+        if (seenSet.has(pairKey)) return false
+        const item = buildPair(key, title, p, e)
+        if (!item) return false
+        seenSet.add(pairKey)
+        pool.push(item)
+        return true
+      }
+
+      const out = []
+      const primarySeen = new Set()
+      const finalizeBucket = (key, title, pool) => {
+        if (!pool.length) return
+        const first = pool[0]
+        primarySeen.add(`${first.planner.provider}|${first.planner.model}=>${first.executor.provider}|${first.executor.model}`)
+        out.push({ ...first, key, title, candidates: pool })
+      }
+
+      // 1. 性价比推荐：强规划 + 低倍率/快速执行（多组候选可轮换）
+      const balTitle = L('性价比推荐', 'Best value')
+      const balPool = []
+      const balSeen = new Set()
+      const balPlanners = byPlanner.slice(0, 6)
+      const balExecutors = byExecutor.slice(0, 8)
       const topP = byPlanner[0]
       if (topP) {
         const topPRate = parseOrchRate(topP)
-        const balE = byExecutor.find((e) => keyOf(e) !== keyOf(topP) && (isFreeOrchModel(e) || !topPRate || (parseOrchRate(e) > 0 && parseOrchRate(e) < topPRate))) || byExecutor.find((e) => keyOf(e) !== keyOf(topP))
-        pushRec('balanced', L('性价比推荐', 'Best value'), topP, balE)
+        const firstBalE = byExecutor.find((e) => keyOf(e) !== keyOf(topP) && (isFreeOrchModel(e) || !topPRate || (parseOrchRate(e) > 0 && parseOrchRate(e) < topPRate))) || byExecutor.find((e) => keyOf(e) !== keyOf(topP))
+        addToPool(balPool, balSeen, 'balanced', balTitle, topP, firstBalE)
+        for (let round = 0; round < balExecutors.length && balPool.length < MAX_POOL; round++) {
+          for (let i = 0; i < balPlanners.length && balPool.length < MAX_POOL; i++) {
+            const p = balPlanners[i]
+            const pRate = parseOrchRate(p)
+            const e = balExecutors[(round + i) % balExecutors.length]
+            if (!e || keyOf(e) === keyOf(p)) continue
+            if (pRate > 0 && !isFreeOrchModel(e) && parseOrchRate(e) >= pRate) continue
+            addToPool(balPool, balSeen, 'balanced', balTitle, p, e)
+          }
+        }
+        finalizeBucket('balanced', balTitle, balPool)
       }
 
-      // 2. 极致省积分：强规划 + 最低倍率或免费执行
+      // 2. 极致省积分：强规划 + 最低倍率或免费执行（多组候选可轮换）
+      const econTitle = L('极致省积分', 'Lowest cost')
+      const econPool = []
+      const econSeen = new Set()
       if (topP) {
         const econCandidates = list
-          .filter((m) => keyOf(m) !== keyOf(topP) && (isFreeOrchModel(m) || parseOrchRate(m) > 0) && (!m.contextWindow || m.contextWindow >= 32000))
+          .filter((m) => (isFreeOrchModel(m) || parseOrchRate(m) > 0) && (!m.contextWindow || m.contextWindow >= 32000))
           .sort((a, b) => {
             const ra = isFreeOrchModel(a) ? 0 : parseOrchRate(a)
             const rb = isFreeOrchModel(b) ? 0 : parseOrchRate(b)
             return ra - rb || Number(b.contextWindow || 0) - Number(a.contextWindow || 0)
           })
-        if (econCandidates[0]) {
-          pushRec('economy', L('极致省积分', 'Lowest cost'), topP, econCandidates[0])
+        const firstEconE = econCandidates.find((e) => keyOf(e) !== keyOf(topP) && !primarySeen.has(`${keyOf(topP)}=>${keyOf(e)}`)) || econCandidates.find((e) => keyOf(e) !== keyOf(topP))
+        if (firstEconE) addToPool(econPool, econSeen, 'economy', econTitle, topP, firstEconE)
+        const econTopP = byPlanner.slice(0, 5)
+        const econTopE = econCandidates.slice(0, 6)
+        for (let ei = 0; ei < econTopE.length && econPool.length < MAX_POOL; ei++) {
+          for (let pi = 0; pi < econTopP.length && econPool.length < MAX_POOL; pi++) {
+            const p = econTopP[pi]
+            const e = econTopE[ei]
+            if (!p || !e || keyOf(p) === keyOf(e)) continue
+            if (primarySeen.has(`${keyOf(p)}=>${keyOf(e)}`)) continue
+            addToPool(econPool, econSeen, 'economy', econTitle, p, e)
+          }
         }
+        finalizeBucket('economy', econTitle, econPool)
       }
 
-      // 3. 同供应商协同：单供应商内高低倍率组合
+      // 3. 同供应商协同：单供应商内高低倍率组合（多组候选可轮换）
+      const sameTitle = L('同供应商协同', 'Same provider')
       const byProv = {}
       for (const m of list) {
         if (!byProv[m.provider]) byProv[m.provider] = []
         byProv[m.provider].push(m)
       }
-      let bestSame = null
+      const sameRanked = []
       for (const arr of Object.values(byProv)) {
         if (arr.length < 2) continue
         const pList = arr.slice().sort((a, b) => plannerScore(b) - plannerScore(a) || parseOrchRate(b) - parseOrchRate(a))
         const p = pList[0]
         const pRate = parseOrchRate(p)
         const eList = arr.filter((m) => keyOf(m) !== keyOf(p)).sort((a, b) => executorScore(b) - executorScore(a))
-        const e = eList[0]
-        if (!p || !e) continue
-        const eRate = parseOrchRate(e)
-        const spread = (pRate > 0 && (eRate > 0 || isFreeOrchModel(e)) && eRate < pRate) ? (pRate - eRate) / pRate : 0
-        const combined = plannerScore(p) + executorScore(e) + Math.round(spread * 20)
-        if (!bestSame || combined > bestSame.combined) {
-          bestSame = { p, e, combined }
+        for (let j = 0; j < Math.min(2, eList.length); j++) {
+          const e = eList[j]
+          if (!p || !e) continue
+          const eRate = parseOrchRate(e)
+          const spread = (pRate > 0 && (eRate > 0 || isFreeOrchModel(e)) && eRate < pRate) ? (pRate - eRate) / pRate : 0
+          const combined = plannerScore(p) + executorScore(e) + Math.round(spread * 20)
+          sameRanked.push({ p, e, combined, isPrimary: j === 0 })
         }
       }
-      if (bestSame) {
-        pushRec('same-provider', L('同供应商协同', 'Same provider'), bestSame.p, bestSame.e)
+      sameRanked.sort((a, b) => (b.combined - a.combined) || ((b.isPrimary ? 1 : 0) - (a.isPrimary ? 1 : 0)))
+      const samePool = []
+      const sameSeen = new Set()
+      for (const cand of sameRanked) {
+        if (samePool.length >= MAX_POOL) break
+        const pairKey = `${keyOf(cand.p)}=>${keyOf(cand.e)}`
+        if (primarySeen.has(pairKey)) continue
+        addToPool(samePool, sameSeen, 'same-provider', sameTitle, cand.p, cand.e)
       }
+      finalizeBucket('same-provider', sameTitle, samePool)
 
       return out.slice(0, 3)
     }
@@ -4717,6 +5002,7 @@ window.__ModuleLoader__.load({
       const [msg, setMsg] = useState('')
       const [err, setErr] = useState('')
       const [riskConfirm, setRiskConfirm] = useState(null)
+      const [recIndices, setRecIndices] = useState({ balanced: 0, economy: 0, 'same-provider': 0 })
       const pickerRefs = useRef({ planner: null, executor: null })
 
       const applyLoaded = useCallback((cfgRes, preferredId) => {
@@ -4894,7 +5180,7 @@ window.__ModuleLoader__.load({
         setDraft((prev) => (typeof updater === 'function' ? updater(prev || {}) : { ...(prev || {}), ...updater }))
       }
 
-      const applyRecommendation = (rec) => {
+      const applyRecommendation = (rec, idx, total) => {
         if (!rec) return
         patchDraft((prev) => ({
           ...prev,
@@ -4903,7 +5189,40 @@ window.__ModuleLoader__.load({
         }))
         setOpenPicker('')
         setErr('')
-        setMsg(L(`已填入推荐配对「${rec.title}」，点击下方「保存配置」生效。`, `Applied "${rec.title}". Click Save config to apply.`))
+        const suffix = total > 1 ? ` (${(idx || 0) + 1}/${total})` : ''
+        setMsg(L(`已填入推荐配对「${rec.title}」${suffix}，点击下方「保存配置」生效。`, `Applied "${rec.title}"${suffix}. Click Save config to apply.`))
+      }
+
+      const isOrchRecActive = (rec) => !!(
+        rec &&
+        draft?.planner?.provider === rec.planner?.provider &&
+        draft?.planner?.model === rec.planner?.model &&
+        draft?.executor?.provider === rec.executor?.provider &&
+        draft?.executor?.model === rec.executor?.model
+      )
+
+      const onClickOrchRec = (bucket) => {
+        const pool = Array.isArray(bucket?.candidates) && bucket.candidates.length ? bucket.candidates : [bucket]
+        const curIdx = (recIndices[bucket.key] || 0) % pool.length
+        const curRec = pool[curIdx]
+        if (pool.length > 1 && isOrchRecActive(curRec)) {
+          const nextIdx = (curIdx + 1) % pool.length
+          setRecIndices((prev) => ({ ...prev, [bucket.key]: nextIdx }))
+          applyRecommendation(pool[nextIdx], nextIdx, pool.length)
+        } else {
+          applyRecommendation(curRec, curIdx, pool.length)
+        }
+      }
+
+      const cycleAllOrchRecs = () => {
+        setRecIndices((prev) => {
+          const next = { ...prev }
+          for (const bucket of recommendations) {
+            const len = Array.isArray(bucket?.candidates) ? bucket.candidates.length : 1
+            if (len > 1) next[bucket.key] = ((prev[bucket.key] || 0) + 1) % len
+          }
+          return next
+        })
       }
 
       const swapEndpoints = () => {
@@ -5184,21 +5503,38 @@ window.__ModuleLoader__.load({
             }, L('⇄ 互换规划/执行', '⇄ Swap'))),
           h('div', { className: 'dmp-section-body' },
             recommendations.length ? h('div', { style: { marginBottom: 10 } },
-              h('div', { className: 'dmp-sub', style: { marginBottom: 6 } }, L('一键推荐配对（点击自动填入下方，点保存生效）', 'Quick recommended pairs (click to fill below)')),
-              h('div', { className: 'dmp-orch-rec-bar' },
-                recommendations.map((rec) => h('button', {
-                  key: rec.key,
+              h('div', { className: 'dmp-orch-rec-head' },
+                h('div', { className: 'dmp-sub' }, L('一键推荐配对（连点同一卡片或点「换一批」切换候选，点保存生效）', 'Quick recommended pairs (click again or Shuffle to cycle)')),
+                recommendations.some((b) => (b.candidates?.length || 1) > 1) ? h('button', {
                   type: 'button',
-                  className: 'dmp-orch-rec',
+                  className: 'dmp-btn sm',
                   disabled: busy,
-                  onClick: () => applyRecommendation(rec),
-                },
-                  h('span', { className: 'dmp-orch-rec-top' },
-                    h('span', null, rec.title),
-                    h('span', { className: 'dmp-grow' }),
-                    rec.savingsPct > 0 ? h('span', { className: 'dmp-tag ok' }, L(`省 ${rec.savingsPct}%`, `-${rec.savingsPct}%`)) : null),
-                  h('span', { className: 'dmp-orch-rec-pair' },
-                    `${rec.plannerMeta?.name || rec.planner.model} (${formatOrchRateText(rec.plannerMeta) || '—'}) → ${rec.executorMeta?.name || rec.executor.model} (${formatOrchRateText(rec.executorMeta) || '—'})`))))) : null,
+                  onClick: cycleAllOrchRecs,
+                }, L('换一批', 'Shuffle')) : null),
+              h('div', { className: 'dmp-orch-rec-bar' },
+                recommendations.map((bucket) => {
+                  const pool = Array.isArray(bucket.candidates) && bucket.candidates.length ? bucket.candidates : [bucket]
+                  const curIdx = (recIndices[bucket.key] || 0) % pool.length
+                  const rec = pool[curIdx]
+                  const pairText = `${formatOrchRecEndpoint(rec.plannerMeta, rec.planner.model)} → ${formatOrchRecEndpoint(rec.executorMeta, rec.executor.model)}`
+                  const active = isOrchRecActive(rec)
+                  return h('button', {
+                    key: bucket.key,
+                    type: 'button',
+                    className: 'dmp-orch-rec' + (active ? ' active' : ''),
+                    disabled: busy,
+                    title: pool.length > 1
+                      ? L(`${pairText}\n再次点击切换到下一个推荐 (${curIdx + 1}/${pool.length})`, `${pairText}\nClick again for next pick (${curIdx + 1}/${pool.length})`)
+                      : pairText,
+                    onClick: () => onClickOrchRec(bucket),
+                  },
+                    h('span', { className: 'dmp-orch-rec-top' },
+                      h('span', null, rec.title),
+                      pool.length > 1 ? h('span', { className: 'dmp-orch-rec-idx' }, `${curIdx + 1}/${pool.length}`) : null,
+                      h('span', { className: 'dmp-grow' }),
+                      rec.savingsPct > 0 ? h('span', { className: 'dmp-tag ok' }, L(`省 ${rec.savingsPct}%`, `-${rec.savingsPct}%`)) : null),
+                    h('span', { className: 'dmp-orch-rec-pair' }, pairText))
+                }))) : null,
             h('div', { className: 'dmp-orch-grid' },
               renderEndpointPicker('planner', L('规划模型（Planner · 强推理 / 只读规划）', 'Planner model'), L('负责调研代码、做架构决策、写清步骤与验证标准；建议选强推理模型。', 'Inspects, decides, and produces actionable plans.')),
               renderEndpointPicker('executor', L('执行模型（Executor · 快速低倍率 / 编码执行）', 'Executor model'), L('负责按计划改代码、跑测试并汇报结果；建议选速度快或倍率低的模型。', 'Carries out edits and verification against the plan.'))))),
@@ -5389,44 +5725,6 @@ window.__ModuleLoader__.load({
       const rateScore = (x) => (x.c.rateNum !== null ? x.c.rateNum : 99)
       const ctxVal = (x) => Number(x.m.contextWindow || 0)
 
-      const pickDeepFor = (fastItem, usedDeepIds) => {
-        const cands = multi
-          .filter((x) => x.m.id !== fastItem.m.id && familyKey(x) !== familyKey(fastItem))
-          .slice()
-          .sort((a, b) => {
-            if (a.c.suitBonus !== b.c.suitBonus) return a.c.suitBonus - b.c.suitBonus
-            const tierRank = (t) => (t === 'flagship' ? 0 : (t === 'balanced' ? 1 : 2))
-            if (tierRank(a.c.tier) !== tierRank(b.c.tier)) return tierRank(a.c.tier) - tierRank(b.c.tier)
-            const usedA = usedDeepIds.has(a.m.id) ? 1 : 0
-            const usedB = usedDeepIds.has(b.m.id) ? 1 : 0
-            if (usedA !== usedB) return usedA - usedB
-            return ctxVal(b) - ctxVal(a) || rateScore(a) - rateScore(b)
-          })
-        return cands[0] || null
-      }
-
-      const pickFallback = (fastItem, deepItem, usedFallbackIds) => {
-        const excludeIds = new Set([fastItem.m.id, deepItem?.m?.id].filter(Boolean))
-        const excludeFams = new Set([familyKey(fastItem), deepItem ? familyKey(deepItem) : ''].filter(Boolean))
-        const cands = multi
-          .filter((x) => !excludeIds.has(x.m.id) && !excludeFams.has(familyKey(x)))
-          .slice()
-          .sort((a, b) => {
-            const diffFastA = a.m.provider !== fastItem.m.provider ? 0 : 1
-            const diffFastB = b.m.provider !== fastItem.m.provider ? 0 : 1
-            if (diffFastA !== diffFastB) return diffFastA - diffFastB
-            const diffDeepA = (deepItem && a.m.provider !== deepItem.m.provider) ? 0 : 1
-            const diffDeepB = (deepItem && b.m.provider !== deepItem.m.provider) ? 0 : 1
-            if (diffDeepA !== diffDeepB) return diffDeepA - diffDeepB
-            if (a.c.suitBonus !== b.c.suitBonus) return a.c.suitBonus - b.c.suitBonus
-            const usedA = usedFallbackIds.has(a.m.id) ? 1 : 0
-            const usedB = usedFallbackIds.has(b.m.id) ? 1 : 0
-            if (usedA !== usedB) return usedA - usedB
-            return rateScore(a) - rateScore(b) || ctxVal(b) - ctxVal(a)
-          })
-        return cands[0] || null
-      }
-
       const byEconomy = multi.slice().sort((a, b) =>
         a.c.suitBonus - b.c.suitBonus ||
         (a.c.tier === 'economy' ? 0 : 1) - (b.c.tier === 'economy' ? 0 : 1) ||
@@ -5444,6 +5742,64 @@ window.__ModuleLoader__.load({
         ctxVal(b) - ctxVal(a) ||
         rateScore(a) - rateScore(b))
 
+      const MAX_POOL = 8
+      const makeVisionTriple = (key, title, badgePrefix, tone, desc, fastItem, deepItem, fbItem) => {
+        if (!fastItem) return null
+        const fastRate = fastItem.c.rateLabel || ''
+        const deepRate = deepItem?.c?.rateLabel || ''
+        const badge = key === 'flagship' && deepRate
+          ? `${badgePrefix} · ${L('细', 'D')} ${deepRate}`
+          : (fastRate ? `${badgePrefix} · ${fastRate}` : badgePrefix)
+        return {
+          key,
+          title,
+          badge,
+          tone,
+          desc,
+          fast: fastItem.m,
+          fastClass: fastItem.c,
+          deep: deepItem?.m || null,
+          deepClass: deepItem?.c || null,
+          fallback: fbItem?.m || null,
+          fallbackClass: fbItem?.c || null,
+        }
+      }
+
+      const rankDeepPool = (fastItem, usedDeepIds) => multi
+        .filter((x) => x.m.id !== fastItem.m.id && familyKey(x) !== familyKey(fastItem))
+        .slice()
+        .sort((a, b) => {
+          if (a.c.suitBonus !== b.c.suitBonus) return a.c.suitBonus - b.c.suitBonus
+          const tierRank = (t) => (t === 'flagship' ? 0 : (t === 'balanced' ? 1 : 2))
+          if (tierRank(a.c.tier) !== tierRank(b.c.tier)) return tierRank(a.c.tier) - tierRank(b.c.tier)
+          const usedA = usedDeepIds.has(a.m.id) ? 1 : 0
+          const usedB = usedDeepIds.has(b.m.id) ? 1 : 0
+          if (usedA !== usedB) return usedA - usedB
+          return ctxVal(b) - ctxVal(a) || rateScore(a) - rateScore(b)
+        })
+
+      const rankFallbackPool = (fastItem, deepItem, usedFallbackIds) => {
+        const excludeIds = new Set([fastItem.m.id, deepItem?.m?.id].filter(Boolean))
+        const excludeFams = new Set([familyKey(fastItem), deepItem ? familyKey(deepItem) : ''].filter(Boolean))
+        return multi
+          .filter((x) => !excludeIds.has(x.m.id) && !excludeFams.has(familyKey(x)))
+          .slice()
+          .sort((a, b) => {
+            const diffFastA = a.m.provider !== fastItem.m.provider ? 0 : 1
+            const diffFastB = b.m.provider !== fastItem.m.provider ? 0 : 1
+            if (diffFastA !== diffFastB) return diffFastA - diffFastB
+            const diffDeepA = (deepItem && a.m.provider !== deepItem.m.provider) ? 0 : 1
+            const diffDeepB = (deepItem && b.m.provider !== deepItem.m.provider) ? 0 : 1
+            if (diffDeepA !== diffDeepB) return diffDeepA - diffDeepB
+            if (a.c.suitBonus !== b.c.suitBonus) return a.c.suitBonus - b.c.suitBonus
+            const usedA = usedFallbackIds.has(a.m.id) ? 1 : 0
+            const usedB = usedFallbackIds.has(b.m.id) ? 1 : 0
+            if (usedA !== usedB) return usedA - usedB
+            return rateScore(a) - rateScore(b) || ctxVal(b) - ctxVal(a)
+          })
+      }
+
+      const tripleKey = (f, d, b) => `${f?.m?.id || ''}|${d?.m?.id || ''}|${b?.m?.id || ''}`
       const out = []
       const usedPrimaryIds = new Set()
       const usedDeepIds = new Set()
@@ -5459,63 +5815,95 @@ window.__ModuleLoader__.load({
           null
       }
 
-      const pushRec = (key, title, badgePrefix, tone, desc, fastItem, deepOverride) => {
-        if (!fastItem) return
-        usedPrimaryIds.add(fastItem.m.id)
-        usedFamilies.add(familyKey(fastItem))
-        const deepItem = (deepOverride && deepOverride.m.id !== fastItem.m.id) ? deepOverride : pickDeepFor(fastItem, usedDeepIds)
-        if (deepItem) usedDeepIds.add(deepItem.m.id)
-        const fbItem = pickFallback(fastItem, deepItem, usedFallbackIds)
-        if (fbItem) usedFallbackIds.add(fbItem.m.id)
-        const rateTxt = fastItem.c.rateLabel || ''
-        out.push({
-          key,
-          title,
-          badge: rateTxt ? `${badgePrefix} · ${rateTxt}` : badgePrefix,
-          tone,
-          desc,
-          fast: fastItem.m,
-          fastClass: fastItem.c,
-          deep: deepItem?.m || null,
-          deepClass: deepItem?.c || null,
-          fallback: fbItem?.m || null,
-          fallbackClass: fbItem?.c || null,
-        })
+      const addTriple = (pool, seen, key, title, badgePrefix, tone, desc, fastItem, deepItem, fbItem) => {
+        if (pool.length >= MAX_POOL || !fastItem) return
+        const k = tripleKey(fastItem, deepItem, fbItem)
+        if (seen.has(k)) return
+        const t = makeVisionTriple(key, title, badgePrefix, tone, desc, fastItem, deepItem, fbItem)
+        if (!t) return
+        seen.add(k)
+        pool.push(t)
       }
 
+      const ecoTitle = L('极致省积分', 'Lowest cost')
+      const ecoBadge = L('最省', 'Low')
+      const ecoDesc = L('粗读极速省钱 + 均衡细读 + 跨供应商备用', 'Ultra-fast coarse + balanced deep + cross-provider fallback')
       const ecoFast = pickUnique(byEconomy, '')
-      const balDeep = byBalanced.find((x) => x.m.id !== ecoFast?.m?.id && familyKey(x) !== (ecoFast ? familyKey(ecoFast) : '')) || null
-      pushRec(
-        'economy',
-        L('极致省积分', 'Lowest cost'),
-        L('最省', 'Low'),
-        'ok',
-        L('粗读极速省钱 + 均衡细读 + 跨供应商备用', 'Ultra-fast coarse + balanced deep + cross-provider fallback'),
-        ecoFast,
-        balDeep,
-      )
+      if (ecoFast) {
+        usedPrimaryIds.add(ecoFast.m.id)
+        usedFamilies.add(familyKey(ecoFast))
+        const balDeep = byBalanced.find((x) => x.m.id !== ecoFast.m.id && familyKey(x) !== familyKey(ecoFast)) || rankDeepPool(ecoFast, usedDeepIds)[0] || null
+        if (balDeep) usedDeepIds.add(balDeep.m.id)
+        const ecoFb = rankFallbackPool(ecoFast, balDeep, usedFallbackIds)[0] || null
+        if (ecoFb) usedFallbackIds.add(ecoFb.m.id)
+        const ecoPool = []
+        const ecoSeen = new Set()
+        addTriple(ecoPool, ecoSeen, 'economy', ecoTitle, ecoBadge, 'ok', ecoDesc, ecoFast, balDeep, ecoFb)
+        for (const f of byEconomy.slice(0, 5)) {
+          if (ecoPool.length >= MAX_POOL) break
+          const dands = byBalanced.filter((x) => x.m.id !== f.m.id && familyKey(x) !== familyKey(f)).slice(0, 2)
+          const fallbackPoolD = dands.length ? dands : rankDeepPool(f, new Set()).slice(0, 2)
+          for (const d of (fallbackPoolD.length ? fallbackPoolD : [null])) {
+            const fbs = rankFallbackPool(f, d, new Set()).slice(0, 2)
+            addTriple(ecoPool, ecoSeen, 'economy', ecoTitle, ecoBadge, 'ok', ecoDesc, f, d, fbs[0] || null)
+            if (ecoPool.length >= MAX_POOL) break
+          }
+        }
+        out.push({ ...ecoPool[0], candidates: ecoPool })
+      }
+
+      const balTitle = L('均衡识图', 'Balanced')
+      const balBadge = L('均衡', 'Bal')
+      const balDesc = L('均衡粗读 + 旗舰细读 + 跨供应商秒切', 'Balanced coarse + flagship deep + instant fallback')
       const balFast = pickUnique(byBalanced, ecoFast?.m?.provider || '')
-      const flagDeep = byFlagship.find((x) => x.m.id !== balFast?.m?.id && familyKey(x) !== (balFast ? familyKey(balFast) : '')) || null
-      pushRec(
-        'balanced',
-        L('均衡识图', 'Balanced'),
-        L('均衡', 'Bal'),
-        '',
-        L('均衡粗读 + 旗舰细读 + 跨供应商秒切', 'Balanced coarse + flagship deep + instant fallback'),
-        balFast,
-        flagDeep,
-      )
+      if (balFast) {
+        usedPrimaryIds.add(balFast.m.id)
+        usedFamilies.add(familyKey(balFast))
+        const flagDeep = byFlagship.find((x) => x.m.id !== balFast.m.id && familyKey(x) !== familyKey(balFast)) || rankDeepPool(balFast, usedDeepIds)[0] || null
+        if (flagDeep) usedDeepIds.add(flagDeep.m.id)
+        const balFb = rankFallbackPool(balFast, flagDeep, usedFallbackIds)[0] || null
+        if (balFb) usedFallbackIds.add(balFb.m.id)
+        const balPool = []
+        const balSeen = new Set()
+        addTriple(balPool, balSeen, 'balanced', balTitle, balBadge, '', balDesc, balFast, flagDeep, balFb)
+        for (const f of byBalanced.slice(0, 5)) {
+          if (balPool.length >= MAX_POOL) break
+          const dands = byFlagship.filter((x) => x.m.id !== f.m.id && familyKey(x) !== familyKey(f)).slice(0, 2)
+          const fallbackPoolD = dands.length ? dands : rankDeepPool(f, new Set()).slice(0, 2)
+          for (const d of (fallbackPoolD.length ? fallbackPoolD : [null])) {
+            const fbs = rankFallbackPool(f, d, new Set()).slice(0, 2)
+            addTriple(balPool, balSeen, 'balanced', balTitle, balBadge, '', balDesc, f, d, fbs[0] || null)
+            if (balPool.length >= MAX_POOL) break
+          }
+        }
+        out.push({ ...balPool[0], candidates: balPool })
+      }
+
+      const flagTitle = L('高精旗舰', 'Flagship')
+      const flagBadge = L('高精', 'Pro')
+      const flagDesc = L('快模型粗扫 + 旗舰模型精读 + 异源兜底', 'Fast coarse + top flagship deep + diverse fallback')
       const flagMain = pickUnique(byFlagship, balFast?.m?.provider || '')
-      const fastForFlag = byEconomy.find((x) => x.m.id !== flagMain?.m?.id && x.m.provider !== flagMain?.m?.provider) || byEconomy[0] || null
-      pushRec(
-        'flagship',
-        L('高精旗舰', 'Flagship'),
-        L('高精', 'Pro'),
-        'accent',
-        L('快模型粗扫 + 旗舰模型精读 + 异源兜底', 'Fast coarse + top flagship deep + diverse fallback'),
-        fastForFlag && flagMain && fastForFlag.m.id !== flagMain.m.id ? fastForFlag : flagMain,
-        flagMain,
-      )
+      if (flagMain) {
+        usedPrimaryIds.add(flagMain.m.id)
+        usedFamilies.add(familyKey(flagMain))
+        const fastForFlag = byEconomy.find((x) => x.m.id !== flagMain.m.id && x.m.provider !== flagMain.m.provider) || byEconomy[0] || null
+        const primaryFast = (fastForFlag && fastForFlag.m.id !== flagMain.m.id) ? fastForFlag : flagMain
+        const flagFb = rankFallbackPool(primaryFast, flagMain, usedFallbackIds)[0] || null
+        const flagPool = []
+        const flagSeen = new Set()
+        addTriple(flagPool, flagSeen, 'flagship', flagTitle, flagBadge, 'accent', flagDesc, primaryFast, flagMain, flagFb)
+        for (const d of byFlagship.slice(0, 5)) {
+          if (flagPool.length >= MAX_POOL) break
+          const fastCands = byEconomy.filter((x) => x.m.id !== d.m.id && x.m.provider !== d.m.provider).slice(0, 2)
+          const altFast = fastCands.length ? fastCands : [d]
+          for (const f of altFast) {
+            const fbs = rankFallbackPool(f, d, new Set()).slice(0, 2)
+            addTriple(flagPool, flagSeen, 'flagship', flagTitle, flagBadge, 'accent', flagDesc, f, d, fbs[0] || null)
+            if (flagPool.length >= MAX_POOL) break
+          }
+        }
+        out.push({ ...flagPool[0], candidates: flagPool })
+      }
       return out
     }
 
@@ -5542,6 +5930,7 @@ window.__ModuleLoader__.load({
       const [msg, setMsg] = useState('')
       const [testOut, setTestOut] = useState(null)
       const [riskConfirm, setRiskConfirm] = useState(null)
+      const [recIndices, setRecIndices] = useState({ economy: 0, balanced: 0, flagship: 0 })
       const pickerRefs = useRef({ fast: null, deep: null, fallback: null })
 
       const syncProvidersFromPreset = (hit, curList) => {
@@ -5895,7 +6284,7 @@ window.__ModuleLoader__.load({
       const recs = useMemo(() => computeVisionRecommendations(models), [models])
       const findMeta = (id) => models.find((m) => m.id === id) || null
 
-      const applyRecommendation = (rec) => {
+      const applyRecommendation = (rec, idx, total) => {
         if (!rec?.fast) return
         const patch = {
           primaryFastModel: rec.fast.id,
@@ -5914,7 +6303,39 @@ window.__ModuleLoader__.load({
         const fastTxt = rec.fastClass?.shortName || rec.fast.id
         const deepTxt = rec.deep ? (rec.deepClass?.shortName || rec.deep.id) : '—'
         const fbTxt = rec.fallback ? (rec.fallbackClass?.shortName || rec.fallback.id) : '—'
-        setMsg(L(`已填入「${rec.title}」：粗读 ${fastTxt} · 细读 ${deepTxt} → 备用 ${fbTxt}，点击下方「保存配置」生效。`, `Applied "${rec.title}": Fast ${fastTxt} · Deep ${deepTxt} → Fallback ${fbTxt}. Click Save config.`))
+        const suffix = total > 1 ? ` (${(idx || 0) + 1}/${total})` : ''
+        setMsg(L(`已填入「${rec.title}」${suffix}：粗读 ${fastTxt} · 细读 ${deepTxt} → 备用 ${fbTxt}，点击下方「保存配置」生效。`, `Applied "${rec.title}"${suffix}: Fast ${fastTxt} · Deep ${deepTxt} → Fallback ${fbTxt}. Click Save config.`))
+      }
+
+      const isVisionRecActive = (rec) => !!(
+        rec?.fast &&
+        (draft?.primaryFastModel || draft?.primaryModel || '') === rec.fast.id &&
+        (!rec.deep || (draft?.primaryDeepModel || '') === rec.deep.id) &&
+        (!rec.fallback || (draft?.fallbackModel || '') === rec.fallback.id)
+      )
+
+      const onClickVisionRec = (bucket) => {
+        const pool = Array.isArray(bucket?.candidates) && bucket.candidates.length ? bucket.candidates : [bucket]
+        const curIdx = (recIndices[bucket.key] || 0) % pool.length
+        const curRec = pool[curIdx]
+        if (pool.length > 1 && isVisionRecActive(curRec)) {
+          const nextIdx = (curIdx + 1) % pool.length
+          setRecIndices((prev) => ({ ...prev, [bucket.key]: nextIdx }))
+          applyRecommendation(pool[nextIdx], nextIdx, pool.length)
+        } else {
+          applyRecommendation(curRec, curIdx, pool.length)
+        }
+      }
+
+      const cycleAllVisionRecs = () => {
+        setRecIndices((prev) => {
+          const next = { ...prev }
+          for (const bucket of recs) {
+            const len = Array.isArray(bucket?.candidates) ? bucket.candidates.length : 1
+            if (len > 1) next[bucket.key] = ((prev[bucket.key] || 0) + 1) % len
+          }
+          return next
+        })
       }
 
       const swapFastDeep = () => {
@@ -6218,23 +6639,42 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dmp-grow' }),
               h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void clearVisionCache() }, L('重置冷却', 'Reset cooldown'))) : null,
             recs.length ? h('div', null,
-              h('div', { className: 'dmp-sub', style: { marginBottom: 6 } }, L('一键推荐配对（点击同时填入粗读 + 细读 + 备用，点保存生效）', 'Quick recommended triples (click to fill Fast + Deep + Fallback)')),
-              h('div', { className: 'dmp-orch-rec-bar' },
-                recs.map((rec) => h('button', {
-                  key: rec.key,
+              h('div', { className: 'dmp-orch-rec-head' },
+                h('div', { className: 'dmp-sub' }, L('一键推荐配对（连点同一卡片或点「换一批」切换候选，点保存生效）', 'Quick recommended triples (click again or Shuffle to cycle)')),
+                recs.some((b) => (b.candidates?.length || 1) > 1) ? h('button', {
                   type: 'button',
-                  className: 'dmp-orch-rec',
+                  className: 'dmp-btn sm',
                   disabled: busy,
-                  onClick: () => applyRecommendation(rec),
-                },
-                  h('span', { className: 'dmp-orch-rec-top' },
-                    h('span', null, rec.title),
-                    h('span', { className: 'dmp-grow' }),
-                    h('span', { className: 'dmp-tag ' + (rec.tone || '') }, rec.badge)),
-                  h('span', { className: 'dmp-sub', style: { fontSize: 11 } }, rec.desc),
-                  h('span', { className: 'dmp-orch-rec-pair' },
-                    L(`粗：${rec.fastClass?.shortName || rec.fast.id} · 细：${rec.deepClass?.shortName || rec.deep?.id || '—'} → 备：${rec.fallbackClass?.shortName || rec.fallback?.id || '—'}`,
-                      `F: ${rec.fastClass?.shortName || rec.fast.id} · D: ${rec.deepClass?.shortName || rec.deep?.id || '—'} → B: ${rec.fallbackClass?.shortName || rec.fallback?.id || '—'}`)))))) : null,
+                  onClick: cycleAllVisionRecs,
+                }, L('换一批', 'Shuffle')) : null),
+              h('div', { className: 'dmp-orch-rec-bar' },
+                recs.map((bucket) => {
+                  const pool = Array.isArray(bucket.candidates) && bucket.candidates.length ? bucket.candidates : [bucket]
+                  const curIdx = (recIndices[bucket.key] || 0) % pool.length
+                  const rec = pool[curIdx]
+                  const pairText = L(
+                    `粗：${rec.fastClass?.shortName || rec.fast.id} · 细：${rec.deepClass?.shortName || rec.deep?.id || '—'} → 备：${rec.fallbackClass?.shortName || rec.fallback?.id || '—'}`,
+                    `F: ${rec.fastClass?.shortName || rec.fast.id} · D: ${rec.deepClass?.shortName || rec.deep?.id || '—'} → B: ${rec.fallbackClass?.shortName || rec.fallback?.id || '—'}`,
+                  )
+                  const active = isVisionRecActive(rec)
+                  return h('button', {
+                    key: bucket.key,
+                    type: 'button',
+                    className: 'dmp-orch-rec' + (active ? ' active' : ''),
+                    disabled: busy,
+                    title: pool.length > 1
+                      ? L(`${pairText}\n再次点击切换到下一个推荐 (${curIdx + 1}/${pool.length})`, `${pairText}\nClick again for next pick (${curIdx + 1}/${pool.length})`)
+                      : pairText,
+                    onClick: () => onClickVisionRec(bucket),
+                  },
+                    h('span', { className: 'dmp-orch-rec-top' },
+                      h('span', null, rec.title),
+                      pool.length > 1 ? h('span', { className: 'dmp-orch-rec-idx' }, `${curIdx + 1}/${pool.length}`) : null,
+                      h('span', { className: 'dmp-grow' }),
+                      h('span', { className: 'dmp-tag ' + (rec.tone || '') }, rec.badge)),
+                    h('span', { className: 'dmp-sub', style: { fontSize: 11 } }, rec.desc),
+                    h('span', { className: 'dmp-orch-rec-pair' }, pairText))
+                }))) : null,
             h('div', { className: 'dmp-orch-grid' },
               renderModelSlot('fast', L('主 · 粗读（快）', 'Primary · Coarse (Fast)'), L('日常发图第一眼快速概览，低倍率、响应快、短超时。', 'Fast low-rate overview for routine screenshots.')),
               renderModelSlot('deep', L('主 · 细读（慢）', 'Primary · Fine (Deep)'), L('复杂 OCR、逐字代码/行号/报错与追问工具默认使用。', 'Precise OCR & code extraction for details and follow-ups.'))),
@@ -6468,28 +6908,34 @@ window.__ModuleLoader__.load({
           return { m, r, isFast, score: penalty + rateRank + (isFast ? -0.05 : 0.2) }
         })
         .sort((a, b) => a.score - b.score || String(a.m.id).localeCompare(String(b.m.id)))
-      const primary = scored[0]?.m
-      if (!primary) return []
-      const fallback = (scored.find((x) => x.m.provider !== primary.provider) || scored[1])?.m || null
-      const fastPick = scored.find((x) => x.isFast)?.m || primary
-      const fastFb = (scored.find((x) => x.m.id !== fastPick.id && x.m.provider !== fastPick.provider) || scored.find((x) => x.m.id !== fastPick.id))?.m || null
-      const out = [{
-        key: 'cheapest',
-        title: L('最省积分组合', 'Lowest cost'),
-        badge: (primary.creditDisplay || primary.billingDisplay || L('推荐', 'Pick')),
-        tone: 'ok',
-        primary,
-        fallback,
-      }]
-      if (fastPick.id !== primary.id) {
-        out.push({
-          key: 'fast',
-          title: L('轻量高速组合', 'Fast summarizer'),
-          badge: (fastPick.creditDisplay || fastPick.billingDisplay || 'Fast'),
-          tone: 'accent',
-          primary: fastPick,
-          fallback: fastFb,
-        })
+      const MAX_POOL = 6
+      const buildPool = (key, title, tone, baseList, fallbackBadge) => {
+        const pool = []
+        const seen = new Set()
+        for (const item of baseList.slice(0, MAX_POOL)) {
+          const primary = item.m
+          const fallback = (scored.find((x) => x.m.id !== primary.id && x.m.provider !== primary.provider) || scored.find((x) => x.m.id !== primary.id))?.m || null
+          const k = `${primary.id}|${fallback?.id || ''}`
+          if (seen.has(k)) continue
+          seen.add(k)
+          pool.push({
+            key,
+            title,
+            badge: (primary.creditDisplay || primary.billingDisplay || fallbackBadge),
+            tone,
+            primary,
+            fallback,
+          })
+        }
+        return pool.length ? { ...pool[0], candidates: pool } : null
+      }
+      const out = []
+      const cheapBucket = buildPool('cheapest', L('最省积分组合', 'Lowest cost'), 'ok', scored, L('推荐', 'Pick'))
+      if (cheapBucket) out.push(cheapBucket)
+      const fastList = scored.filter((x) => x.isFast)
+      if (fastList.length && fastList[0].m.id !== cheapBucket?.primary?.id) {
+        const fastBucket = buildPool('fast', L('轻量高速组合', 'Fast summarizer'), 'accent', fastList, 'Fast')
+        if (fastBucket) out.push(fastBucket)
       }
       return out
     }
@@ -6513,6 +6959,7 @@ window.__ModuleLoader__.load({
       const [searchOut, setSearchOut] = useState(null)
       const [fetchOut, setFetchOut] = useState(null)
       const [testing, setTesting] = useState('')
+      const [recIndices, setRecIndices] = useState({ cheapest: 0, fast: 0 })
       const seqRef = useRef(0)
       const aliveRef = useRef(true)
 
@@ -6654,6 +7101,37 @@ window.__ModuleLoader__.load({
         if (cur.has(id)) cur.delete(id)
         else cur.add(id)
         patchDraft({ enabledEngines: [...cur] })
+      }
+
+      const isWebRecActive = (rec) => !!(
+        rec?.primary &&
+        (draft?.summaryPrimaryModel || '') === rec.primary.id &&
+        (draft?.summaryFallbackModel || '') === (rec.fallback ? rec.fallback.id : '')
+      )
+
+      const onClickWebRec = (bucket) => {
+        const pool = Array.isArray(bucket?.candidates) && bucket.candidates.length ? bucket.candidates : [bucket]
+        const curIdx = (recIndices[bucket.key] || 0) % pool.length
+        const nextIdx = (pool.length > 1 && isWebRecActive(pool[curIdx])) ? (curIdx + 1) % pool.length : curIdx
+        const rec = pool[nextIdx]
+        if (nextIdx !== curIdx) setRecIndices((prev) => ({ ...prev, [bucket.key]: nextIdx }))
+        patchDraft({
+          summaryPrimaryModel: rec.primary.id,
+          summaryFallbackModel: rec.fallback ? rec.fallback.id : '',
+        })
+        const suffix = pool.length > 1 ? ` (${nextIdx + 1}/${pool.length})` : ''
+        setMsg(L(`已填入「${rec.title}」${suffix}，点击下方「保存配置」生效。`, `Applied "${rec.title}"${suffix}. Click Save config.`))
+      }
+
+      const cycleAllWebRecs = () => {
+        setRecIndices((prev) => {
+          const next = { ...prev }
+          for (const bucket of recs) {
+            const len = Array.isArray(bucket?.candidates) ? bucket.candidates.length : 1
+            if (len > 1) next[bucket.key] = ((prev[bucket.key] || 0) + 1) % len
+          }
+          return next
+        })
       }
 
       const recs = useMemo(() => computeWebSummaryRecs(models), [models])
@@ -6974,23 +7452,39 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'dmp-seg-btn' + (draft.summaryMode === 'always' ? ' on' : ''), onClick: () => patchDraft({ summaryMode: 'always' }) }, L('始终压缩', 'Always')),
               h('button', { type: 'button', className: 'dmp-seg-btn' + (draft.summaryMode === 'off' ? ' on' : ''), onClick: () => patchDraft({ summaryMode: 'off' }) }, L('仅原文', 'Raw only')))),
           h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
-            recs.length ? h('div', { className: 'dmp-orch-rec-bar' },
-              recs.map((rec) => h('button', {
-                key: rec.key,
-                type: 'button',
-                className: 'dmp-orch-rec',
-                disabled: busy,
-                onClick: () => patchDraft({
-                  summaryPrimaryModel: rec.primary.id,
-                  summaryFallbackModel: rec.fallback ? rec.fallback.id : '',
-                }),
-              },
-                h('span', { className: 'dmp-orch-rec-top' },
-                  h('span', null, rec.title),
-                  h('span', { className: 'dmp-grow' }),
-                  h('span', { className: 'dmp-tag ' + (rec.tone || '') }, rec.badge)),
-                h('span', { className: 'dmp-orch-rec-pair' },
-                  `主：${stripVisionProviderPrefix(rec.primary.name || rec.primary.id, rec.primary.providerLabel)} → 备：${rec.fallback ? stripVisionProviderPrefix(rec.fallback.name || rec.fallback.id, rec.fallback.providerLabel) : '—'}`)))) : null,
+            recs.length ? h('div', null,
+              h('div', { className: 'dmp-orch-rec-head' },
+                h('div', { className: 'dmp-sub' }, L('摘要模型推荐（连点同一卡片或点「换一批」切换，点保存生效）', 'Summarizer recommendations (click again or Shuffle to cycle)')),
+                recs.some((b) => (b.candidates?.length || 1) > 1) ? h('button', {
+                  type: 'button',
+                  className: 'dmp-btn sm',
+                  disabled: busy,
+                  onClick: cycleAllWebRecs,
+                }, L('换一批', 'Shuffle')) : null),
+              h('div', { className: 'dmp-orch-rec-bar' },
+                recs.map((bucket) => {
+                  const pool = Array.isArray(bucket.candidates) && bucket.candidates.length ? bucket.candidates : [bucket]
+                  const curIdx = (recIndices[bucket.key] || 0) % pool.length
+                  const rec = pool[curIdx]
+                  const pairText = `主：${stripVisionProviderPrefix(rec.primary.name || rec.primary.id, rec.primary.providerLabel)} → 备：${rec.fallback ? stripVisionProviderPrefix(rec.fallback.name || rec.fallback.id, rec.fallback.providerLabel) : '—'}`
+                  const active = isWebRecActive(rec)
+                  return h('button', {
+                    key: bucket.key,
+                    type: 'button',
+                    className: 'dmp-orch-rec' + (active ? ' active' : ''),
+                    disabled: busy,
+                    title: pool.length > 1
+                      ? L(`${pairText}\n再次点击切换到下一个推荐 (${curIdx + 1}/${pool.length})`, `${pairText}\nClick again for next pick (${curIdx + 1}/${pool.length})`)
+                      : pairText,
+                    onClick: () => onClickWebRec(bucket),
+                  },
+                    h('span', { className: 'dmp-orch-rec-top' },
+                      h('span', null, rec.title),
+                      pool.length > 1 ? h('span', { className: 'dmp-orch-rec-idx' }, `${curIdx + 1}/${pool.length}`) : null,
+                      h('span', { className: 'dmp-grow' }),
+                      h('span', { className: 'dmp-tag ' + (rec.tone || '') }, rec.badge)),
+                    h('span', { className: 'dmp-orch-rec-pair' }, pairText))
+                }))) : null,
             h('input', {
               className: 'dmp-input',
               placeholder: L('筛选模型名或供应商（可选）…', 'Filter models or providers…'),
@@ -7053,12 +7547,117 @@ window.__ModuleLoader__.load({
       const [newMemoKey, setNewMemoKey] = useState('')
       const [newMemoVal, setNewMemoVal] = useState('')
       const [prefixText, setPrefixText] = useState('')
+      const [coreToolsText, setCoreToolsText] = useState('')
+      const [compactPreview, setCompactPreview] = useState(null)
+      const [compactSession, setCompactSession] = useState('')
+      const [compactBusy, setCompactBusy] = useState(false)
+      const [showCompactSummary, setShowCompactSummary] = useState(false)
+      const [gwModels, setGwModels] = useState([])
       const [dirty, setDirty] = useState(false)
       const [savedAt, setSavedAt] = useState(null)
       const [busy, setBusy] = useState(false)
       const [err, setErr] = useState('')
       const [msg, setMsg] = useState('')
       const [riskConfirm, setRiskConfirm] = useState(null)
+      const [tipState, setTipState] = useState(null)
+      const tipTimerRef = useRef(null)
+      const tipCardRef = useRef(null)
+      const glossary = useMemo(() => getTokenSaverGlossary(), [])
+      const occMeta = useMemo(() => ({
+        tools: { label: L('工具 Schema', 'Tools schema'), color: '#3b82f6' },
+        toolOutputs: { label: L('工具返回日志', 'Tool outputs'), color: '#f59e0b' },
+        history: { label: L('历史对话', 'Dialogue history'), color: '#10b981' },
+        system: { label: L('系统规则', 'System prompt'), color: '#8b5cf6' },
+        images: { label: L('图片输入', 'Images'), color: '#ec4899' },
+      }), [])
+
+      const cancelCloseTip = useCallback(() => {
+        if (tipTimerRef.current) { clearTimeout(tipTimerRef.current); tipTimerRef.current = null }
+      }, [])
+
+      const computeTipPos = (el) => {
+        const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024
+        const vh = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 768
+        const rect = el && typeof el.getBoundingClientRect === 'function'
+          ? el.getBoundingClientRect()
+          : { left: 24, top: 80, bottom: 100 }
+        const width = Math.min(340, vw - 24)
+        const left = Math.max(12, Math.min(rect.left, vw - width - 12))
+        if (rect.bottom + 210 < vh) return { left, top: Math.max(12, rect.bottom + 8), bottom: 'auto' }
+        return { left, top: 'auto', bottom: Math.max(12, vh - rect.top + 8) }
+      }
+
+      const openTermTip = useCallback((key, el, pinned = false) => {
+        if (!glossary[key]) return
+        cancelCloseTip()
+        const pos = computeTipPos(el)
+        setTipState((prev) => {
+          if (!pinned && prev?.pinned && prev.key !== key) return prev
+          return { key, pinned: pinned || (prev?.pinned && prev.key === key) || false, ...pos }
+        })
+      }, [glossary, cancelCloseTip])
+
+      const scheduleCloseTip = useCallback(() => {
+        cancelCloseTip()
+        tipTimerRef.current = setTimeout(() => {
+          tipTimerRef.current = null
+          setTipState((prev) => (prev && !prev.pinned ? null : prev))
+        }, 160)
+      }, [cancelCloseTip])
+
+      const togglePinTip = useCallback((key, el, e) => {
+        if (e) { e.preventDefault?.(); e.stopPropagation?.() }
+        if (!glossary[key]) return
+        cancelCloseTip()
+        const pos = computeTipPos(el)
+        setTipState((prev) => (prev && prev.pinned && prev.key === key ? null : { key, pinned: true, ...pos }))
+      }, [glossary, cancelCloseTip])
+
+      useEffect(() => () => cancelCloseTip(), [cancelCloseTip])
+
+      useEffect(() => {
+        if (!tipState) return undefined
+        const onDoc = (e) => {
+          const t = e?.target
+          if (tipCardRef.current && typeof tipCardRef.current.contains === 'function' && tipCardRef.current.contains(t)) return
+          if (t && typeof t.closest === 'function' && (t.closest('.dmp-term') || t.closest('.dmp-term-q'))) return
+          setTipState(null)
+        }
+        const onKey = (e) => { if (e?.key === 'Escape') setTipState(null) }
+        if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('mousedown', onDoc)
+        if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('keydown', onKey)
+        return () => {
+          if (typeof document !== 'undefined' && document.removeEventListener) document.removeEventListener('mousedown', onDoc)
+          if (typeof window !== 'undefined' && window.removeEventListener) window.removeEventListener('keydown', onKey)
+        }
+      }, [tipState])
+
+      const renderTerm = (key, label, extraStyle) => h('span', {
+        className: 'dmp-term',
+        role: 'button',
+        tabIndex: 0,
+        style: extraStyle,
+        title: L('悬停或点击查看通俗解释', 'Hover or click for plain explanation'),
+        onMouseEnter: (e) => openTermTip(key, e.currentTarget, false),
+        onMouseLeave: scheduleCloseTip,
+        onClick: (e) => togglePinTip(key, e.currentTarget, e),
+        onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') togglePinTip(key, e.currentTarget, e) },
+      }, label, h('span', { className: 'dmp-term-q', 'aria-hidden': 'true' }, '?'))
+
+      const renderSegBtnWithTip = (tipKey, isOn, label, onSelect) => h('button', {
+        key: tipKey || label,
+        type: 'button',
+        className: 'dmp-seg-btn' + (isOn ? ' on' : ''),
+        onMouseEnter: tipKey ? (e) => openTermTip(tipKey, e.currentTarget, false) : undefined,
+        onMouseLeave: tipKey ? scheduleCloseTip : undefined,
+        onClick: onSelect,
+      },
+      label,
+      tipKey ? h('span', {
+        className: 'dmp-term-q',
+        title: L('点击固定解释', 'Click to pin explanation'),
+        onClick: (e) => togglePinTip(tipKey, e.currentTarget?.parentElement || e.currentTarget, e),
+      }, '?') : null)
 
       const confirmRisk = (kind, onConfirm) => {
         const w = getTokenRiskWarning(kind)
@@ -7071,18 +7670,35 @@ window.__ModuleLoader__.load({
         setStatus(st)
         setDraft({ ...st.config })
         setPrefixText((st.config.disabledToolPrefixes || []).join(', '))
+        setCoreToolsText((st.config.lazyCoreTools || []).join(', '))
         setDirty(false)
       }
+
+      const loadCompactPreview = useCallback(async (sessKey = '') => {
+        try {
+          const qs = sessKey ? `?session=${encodeURIComponent(sessKey)}` : ''
+          const pv = await api('GET', '/token-saver/compact/preview' + qs)
+          setCompactPreview(pv)
+          if (pv?.sessionKey && !sessKey) setCompactSession(pv.sessionKey)
+        } catch { /* ignore */ }
+      }, [])
 
       const loadAll = useCallback(async () => {
         setErr('')
         try {
-          const [st, memoRes] = await Promise.all([
+          const [st, memoRes, pvRes, modRes] = await Promise.all([
             api('GET', '/token-saver/config'),
             api('GET', '/token-saver/memo').catch(() => ({ items: [] })),
+            api('GET', '/token-saver/compact/preview').catch(() => null),
+            api('GET', '/web-bridge/models').catch(() => ({ models: [] })),
           ])
           applyLoaded(st)
           setMemos(Array.isArray(memoRes?.items) ? memoRes.items : [])
+          if (pvRes) {
+            setCompactPreview(pvRes)
+            if (pvRes.sessionKey) setCompactSession(pvRes.sessionKey)
+          }
+          setGwModels(Array.isArray(modRes?.models) ? modRes.models.slice(0, 120) : [])
         } catch (e) {
           setErr(e?.message || L('加载 Token 节省配置失败', 'Failed to load Token Saver config'))
         }
@@ -7101,7 +7717,8 @@ window.__ModuleLoader__.load({
         setBusy(true); setErr(''); setMsg('')
         try {
           const disabledToolPrefixes = prefixText.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean)
-          const res = await api('POST', '/token-saver/config', { ...draft, disabledToolPrefixes })
+          const lazyCoreTools = coreToolsText.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean)
+          const res = await api('POST', '/token-saver/config', { ...draft, disabledToolPrefixes, lazyCoreTools })
           applyLoaded(res)
           if (typeof window.__dmpSetTokenSaverEnabled === 'function') window.__dmpSetTokenSaverEnabled(res?.config?.enabled === true)
           else notifyTokenSaverChanged(res?.config?.enabled === true)
@@ -7111,6 +7728,65 @@ window.__ModuleLoader__.load({
           setErr(e?.message || L('保存失败', 'Save failed'))
         } finally {
           setBusy(false)
+        }
+      }
+
+      const executeCompactNow = async () => {
+        setCompactBusy(true); setErr(''); setMsg('')
+        try {
+          const res = await api('POST', '/token-saver/compact/run', {
+            sessionKey: compactSession || compactPreview?.sessionKey || '',
+            summaryModel: draft?.compactSummaryModel || '',
+            keepRecentTurns: draft?.compactKeepRecentTurns || 6,
+          })
+          if (res?.preview) setCompactPreview(res.preview)
+          const st = await api('GET', '/token-saver/config').catch(() => null)
+          if (st) setStatus(st)
+          setShowCompactSummary(true)
+          const cp = res?.checkpoint
+          setMsg(cp
+            ? L(`已生成 Compact 检查点（${cp.mode === 'llm-summary' ? cp.model : '本地提取兜底'}）：~${fmtTokens(cp.beforeTokens)} → ~${fmtTokens(cp.afterTokens)}。下轮对话自动重放，可随时撤销。`,
+                `Compact checkpoint created (~${fmtTokens(cp.beforeTokens)} → ~${fmtTokens(cp.afterTokens)}). Replays next turn; undoable anytime.`)
+            : L('已生成 Compact 检查点。', 'Compact checkpoint created.'))
+        } catch (e) {
+          setErr(e?.message || L('执行 Compact 压缩失败', 'Compact failed'))
+        } finally {
+          setCompactBusy(false)
+        }
+      }
+
+      const confirmAndCompact = () => {
+        const pv = compactPreview
+        if (!pv?.canCompact) {
+          setErr(L('当前会话可压缩的早期历史不足，或尚未经过本机网关转发。', 'Not enough earlier gateway-routed history to compact yet.'))
+          return
+        }
+        const sumModel = draft?.compactSummaryModel || pv.summaryModel || L('当前会话模型', 'Current model')
+        setRiskConfirm({
+          danger: false,
+          title: L('确认执行网关 Compact 历史压缩？', 'Run gateway Compact checkpoint?'),
+          message: L(
+            `会话：${pv.sessionKey}\n将压缩早期 ${pv.earlyCount} 条消息（保留最近 ${draft?.compactKeepRecentTurns || pv.keepRecentTurns} 轮原文）\n摘要模型：${sumModel}（失败自动回退本地提取兜底）\n当前约 ~${fmtTokens(pv.beforeTokens)} → 预计压缩至 ~${fmtTokens(pv.estAfterTokens)}（预计省 ~${fmtTokens(pv.estSavedTokens)}）\n需重算 1 次前缀缓存（~${fmtTokens(pv.recomputeTokens)}），按当前折扣预计约 ${pv.paybackTurns} 轮回本。\n压缩后可随时点击「撤销压缩」恢复原文。`,
+            `Session: ${pv.sessionKey}\nCompress ${pv.earlyCount} early messages (keep last ${draft?.compactKeepRecentTurns || pv.keepRecentTurns} turns)\nSummary model: ${sumModel}\nEst: ~${fmtTokens(pv.beforeTokens)} → ~${fmtTokens(pv.estAfterTokens)} (save ~${fmtTokens(pv.estSavedTokens)})\n1x prefix recompute, est. payback ~${pv.paybackTurns} turns. Undoable anytime.`,
+          ),
+          confirmText: L('立即压缩', 'Compact now'),
+          onConfirm: () => { setRiskConfirm(null); void executeCompactNow() },
+        })
+      }
+
+      const undoCompact = async () => {
+        setCompactBusy(true); setErr(''); setMsg('')
+        try {
+          const res = await api('POST', '/token-saver/compact/clear', { sessionKey: compactSession || compactPreview?.sessionKey || '' })
+          if (res?.preview) setCompactPreview(res.preview)
+          const st = await api('GET', '/token-saver/config').catch(() => null)
+          if (st) setStatus(st)
+          setShowCompactSummary(false)
+          setMsg(L('已撤销 Compact 检查点，下轮请求将恢复完整原文。', 'Compact checkpoint removed; full history restored next turn.'))
+        } catch (e) {
+          setErr(e?.message || L('撤销失败', 'Undo failed'))
+        } finally {
+          setCompactBusy(false)
         }
       }
 
@@ -7141,6 +7817,52 @@ window.__ModuleLoader__.load({
         } catch { /* ignore */ }
       }
 
+      const clearProfileData = async () => {
+        try {
+          const res = await api('POST', '/token-saver/profile/clear', {})
+          setStatus(res)
+          setMsg(L('已清空历史占用率画像（节省统计已保留）。', 'Occupancy profile cleared (savings stats kept).'))
+        } catch { /* ignore */ }
+      }
+
+      const appendPrefixes = (toAdd) => {
+        const cur = prefixText.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean)
+        const set = new Set(cur)
+        for (const p of (toAdd || [])) if (p) set.add(String(p).trim())
+        setPrefixText([...set].join(', '))
+        patchDraft({ toolFilterEnabled: true })
+      }
+
+      const addUnusedPrefix = (prefix) => {
+        if (!prefix) return
+        confirmRisk('tool_prune_on', () => {
+          appendPrefixes([prefix])
+          setMsg(L(`已将「${prefix}」加入过滤草稿，点击底部「保存配置」生效。`, `Added "${prefix}" to filter draft. Click Save config.`))
+        })
+      }
+
+      const applyOptimizerRec = (rec) => {
+        if (!rec) return
+        if (rec.actionType === 'run_audit') {
+          void runAudit()
+          return
+        }
+        if (rec.actionType === 'hint') {
+          setMsg(L('请前往「视觉桥接」页签开启 OCR 优先与原图压缩。', 'Open the Vision Bridge tab to enable OCR-first hybrid and image compression.'))
+          return
+        }
+        const doApply = () => {
+          if (rec.actionType === 'add_prefixes' && Array.isArray(rec.prefixes)) {
+            appendPrefixes(rec.prefixes)
+          } else if (rec.patch && typeof rec.patch === 'object') {
+            patchDraft(rec.patch)
+          }
+          setMsg(L(`已将建议「${rec.title}」填入草稿，点击底部「保存配置」生效。`, `Applied "${rec.title}" to draft. Click Save config.`))
+        }
+        if (rec.riskKind) confirmRisk(rec.riskKind, doApply)
+        else doApply()
+      }
+
       const addMemo = async () => {
         if (!newMemoKey.trim() || !newMemoVal.trim()) return
         setBusy(true); setErr('')
@@ -7167,13 +7889,35 @@ window.__ModuleLoader__.load({
       const st = status?.stats || {}
       const alerts = Array.isArray(status?.alerts) ? status.alerts : []
       const groups = Array.isArray(st.lastTopToolGroups) ? st.lastTopToolGroups : []
+      const orchInfo = status?.orchestrator || {}
+      const pvSessions = Array.isArray(compactPreview?.sessions) ? compactPreview.sessions : []
+      const activeCp = compactPreview?.checkpoint || null
+      const report = status?.profileReport || null
 
       return h('div', { style: { display: 'grid', gap: 12, paddingBottom: 16 } },
         h('div', { className: 'dmp-cards' },
-          h('div', { className: 'dmp-stat' }, h('b', null, fmtTokens(st.savedTokensEst || 0)), h('span', null, L('累计估算节省 Token', 'Est. tokens saved'))),
+          h('div', {
+            className: 'dmp-stat',
+            title: L(
+              `累计估算输入 ~${fmtTokens(st.inputTokensBeforeEst || 0)} · 累计节省 ~${fmtTokens(st.savedTokensEst || 0)}（${st.savedRatioPct || 0}%）· 已持久化防重启清零`,
+              `Est. input ~${fmtTokens(st.inputTokensBeforeEst || 0)} · saved ~${fmtTokens(st.savedTokensEst || 0)} (${st.savedRatioPct || 0}%) · persisted across restarts`,
+            ),
+          },
+          h('b', null, `${fmtTokens(st.savedTokensEst || 0)} (${st.savedRatioPct || 0}%)`),
+          h('span', null, st.lastSavedRatioPct > 0
+            ? L(`累计估算节省（最近一轮 ${st.lastSavedRatioPct}%）`, `Est. saved (last turn ${st.lastSavedRatioPct}%)`)
+            : L('累计估算节省 Token / 节省率', 'Est. tokens saved / ratio'))),
           h('div', { className: 'dmp-stat' }, h('b', null, `${st.lastToolsCount || 0} / ~${fmtTokens(st.lastToolsTokensEst || 0)}`), h('span', null, L('最近工具数 / Schema 占用', 'Tools / Schema est.'))),
           h('div', { className: 'dmp-stat' }, h('b', null, String(st.prefixChanges || 0)), h('span', null, L('前缀变动次数', 'Prefix churns'))),
-          h('div', { className: 'dmp-stat' }, h('b', null, String(memos.length)), h('span', null, L('事实记忆条数', 'Saved fact memos')))),
+          h('div', { className: 'dmp-stat' }, h('b', null, String(st.compactCount || 0)), h('span', null, L('Compact 检查点次数', 'Compact runs')))),
+
+        h('div', { className: 'dmp-note', style: { margin: 0, borderLeft: '3px solid var(--dmp-accent)' } },
+          h('strong', null, L('生效范围说明：', 'Scope notice: ')),
+          L('深度 Schema 瘦身、工具按需休眠代理（dmp_tool_search / dmp_tool_call）、RTK 日志压缩、旧输出折叠与网关 Compact 检查点仅对「经本插件本机网关转发」的模型生效；绕过本网关的独立插件直连模型不会经过这些改写（静态表达模式提示词与 dmp_repo_map / dmp_fact_memo 工具为宿主级挂载，全渠道通用）。',
+            'Deep schema slimming, lazy tool proxy, RTK compression, Observation Masking, and gateway Compact checkpoints apply only to requests routed through this plugin’s local gateway. Direct third-party plugins bypass these rewrites (static style prompts and host tools apply globally).'),
+          h('div', { style: { marginTop: 4, fontSize: 11.5, color: 'var(--dmp-dim)' } },
+            L('提示：页面中带蓝色虚线或「?」的名词，鼠标悬停或点击即可弹出通俗解释。',
+              'Tip: hover or click any dashed term or "?" badge for a plain explanation.'))),
 
         alerts.length ? h('div', { className: 'dmp-alert warn', style: { display: 'grid', gap: 6 } },
           h('div', { className: 'dmp-inline', style: { justifyContent: 'space-between' } },
@@ -7181,6 +7925,62 @@ window.__ModuleLoader__.load({
             h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void dismissAlerts('all') }, L('全部忽略', 'Dismiss all'))),
           alerts.slice(0, 4).map((a) => h('div', { key: a.id, style: { fontSize: 12 } },
             `${a.message} — ${a.hint}`))) : null,
+
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' },
+            renderTerm('occupancy_profile', L('历史占用率分析 & 针对性优化', 'Occupancy Profiler & Targeted Optimizer')),
+            h('span', { className: 'dmp-tag ok' }, L('零原文 · 仅统计占比', 'Zero-content · numbers only')),
+            report?.samples > 0 ? h('span', { className: 'dmp-tag' }, L(`样本 ${report.samples} 次`, `${report.samples} samples`)) : null,
+            h('span', { className: 'dmp-grow' }),
+            h('label', { className: 'dmp-inline', style: { gap: 5, cursor: 'pointer', fontSize: 11.5 } },
+              h(Switch, { on: draft.telemetryEnabled !== false, onClick: () => patchDraft({ telemetryEnabled: draft.telemetryEnabled === false }) }),
+              h('span', null, L('记录画像', 'Profile'))),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !report?.samples, onClick: () => void clearProfileData() }, L('清空画像', 'Clear'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            report && report.samples > 0 ? h(React.Fragment, null,
+              h('div', { className: 'dmp-occ-bar', title: L('各部分历史累计估算 Token 占比（不含任何原文）', 'Historical share by token category (zero text stored)') },
+                (report.breakdown || []).filter((b) => b.pct > 0).map((b) => h('div', {
+                  key: b.key,
+                  className: 'dmp-occ-seg',
+                  style: { width: `${b.pct}%`, background: occMeta[b.key]?.color || '#64748b' },
+                  title: `${occMeta[b.key]?.label || b.key}: ${b.pct}% (均 ~${fmtTokens(b.avgPerReq)}/次)`,
+                }))),
+              h('div', { className: 'dmp-occ-legend' },
+                (report.breakdown || []).map((b) => h('span', { key: b.key },
+                  h('span', { className: 'dmp-occ-dot', style: { background: occMeta[b.key]?.color || '#64748b' } }),
+                  `${occMeta[b.key]?.label || b.key} ${b.pct}%（均 ~${fmtTokens(b.avgPerReq)}）`)),
+                h('span', { className: 'dmp-sub' }, L(`· 平均 ${report.avgTurns || 0} 轮 · 长对话占比 ${report.longSessionRatioPct || 0}%`, `· Avg ${report.avgTurns || 0} turns · Long ${report.longSessionRatioPct || 0}%`))),
+              report.unusedMcpGroups?.length ? h('div', { style: { display: 'grid', gap: 6 } },
+                h('div', { className: 'dmp-sub', style: { fontWeight: 600 } }, L('高占用 · 几乎零使用的 MCP 分组（只统计分组名与调用次数）：', 'High-cost, rarely-used MCP groups:')),
+                h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+                  h('thead', null, h('tr', null,
+                    h('th', null, L('MCP 分组', 'Group')),
+                    h('th', null, L('每轮均占', 'Avg/req')),
+                    h('th', null, L('总占比', 'Share')),
+                    h('th', null, L('历史调用/出现', 'Calls/seen')),
+                    h('th', null, L('操作', 'Action')))),
+                  h('tbody', null, report.unusedMcpGroups.map((g) => h('tr', { key: g.group },
+                    h('td', null, g.group),
+                    h('td', null, `~${fmtTokens(g.avgTokensPerReq)}`),
+                    h('td', null, `${g.sharePct}%`),
+                    h('td', null, `${g.callsCount} / ${g.seenReqs}`),
+                    h('td', null, g.alreadyFiltered
+                      ? h('span', { className: 'dmp-tag ok' }, L('已过滤', 'Filtered'))
+                      : h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => addUnusedPrefix(g.prefix) }, L('一键加入过滤', 'Filter'))))))))) : null,
+              report.recommendations?.length ? h('div', { style: { display: 'grid', gap: 6 } },
+                h('div', { className: 'dmp-sub', style: { fontWeight: 600 } }, L('针对性优化建议（按预计省流比例排序，点击只改草稿需点保存）：', 'Targeted recommendations (updates draft only):')),
+                report.recommendations.map((rec) => h('div', { key: rec.id, className: 'dmp-rec-item' },
+                  h('div', { style: { flex: 1, minWidth: 200, display: 'grid', gap: 2 } },
+                    h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+                      h('strong', { style: { fontSize: 12.5 } }, rec.title),
+                      h('span', { className: 'dmp-tag ok' }, L(`预计省 ~${rec.estSavePct}%`, `Est. -${rec.estSavePct}%`))),
+                    h('div', { className: 'dmp-sub', style: { fontSize: 11.5 } }, rec.reason)),
+                  rec.actionType !== 'hint' ? h('button', {
+                    type: 'button',
+                    className: 'dmp-btn sm primary',
+                    onClick: () => applyOptimizerRec(rec),
+                  }, rec.actionType === 'run_audit' ? L('立即扫描', 'Scan') : L('一键应用到草稿', 'Apply to draft')) : null))) : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('当前各模块配置已较均衡，暂无明显可优化大户。', 'No major unoptimized bottlenecks detected right now.')))
+              : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无历史画像样本；通过本机网关正常对话几轮后，这里会自动展示 Token 占比条与针对性优化建议（只统计数字占比，绝不保存任何聊天文字）。', 'No samples yet. After a few gateway-routed turns, occupancy shares and targeted tips will appear here (numbers only, zero text stored).')))),
 
         h('section', { className: 'dmp-section', style: { borderColor: 'rgba(245,158,11,.45)' } },
           h('div', { className: 'dmp-section-title' },
@@ -7226,10 +8026,10 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dmp-inline', style: { gap: 12, flexWrap: 'wrap', alignItems: 'center' } },
               h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
                 h(Switch, { on: draft.sessionAlertEnabled !== false, onClick: () => patchDraft({ sessionAlertEnabled: draft.sessionAlertEnabled === false }) }),
-                h('span', null, L('长对话提醒（建议新开会话或执行 /compact）', 'Long-session /compact alert'))),
+                h('span', null, L('长对话提醒（建议新开会话或执行 ', 'Long-session alert (new chat or '), renderTerm('compact', '/compact'), L('）', ')'))),
               h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
                 h(Switch, { on: draft.prefixAlertEnabled !== false, onClick: () => patchDraft({ prefixAlertEnabled: draft.prefixAlertEnabled === false }) }),
-                h('span', null, L('前缀变动提醒（保护 KV 缓存命中率）', 'Prefix-change KV cache alert')))),
+                h('span', null, L('前缀变动提醒（保护 ', 'Prefix-change alert (protect '), renderTerm('kv_cache', L('KV 缓存', 'KV cache')), L('命中率）', ' hit rate)')))),
             h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 8 } },
               h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
                 h('span', { className: 'dmp-sub' }, L('提醒冷却间隔（分钟）', 'Alert cooldown (min)')),
@@ -7251,23 +8051,84 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
               h('span', { className: 'dmp-sub' }, L('表达模式（前缀字节级稳定，含 CoD）：', 'Output style (static prefix):')),
               h('div', { className: 'dmp-seg-group' },
-                [['off', L('关闭', 'Off')], ['concise', L('精简模式', 'Concise')], ['caveman', L('Caveman 极简', 'Caveman')], ['cod', L('CoD 草稿思考', 'CoD Draft')]].map(([k, lb]) =>
-                  h('button', {
-                    key: k, type: 'button',
-                    className: 'dmp-seg-btn' + ((draft.conciseMode || 'off') === k ? ' on' : ''),
-                    onClick: () => {
-                      const cur = draft.conciseMode || 'off'
-                      if (k === cur) return
-                      if (k === 'off') patchDraft({ conciseMode: 'off' })
-                      else confirmRisk('concise_style_on', () => patchDraft({ conciseMode: k }))
-                    },
-                  }, lb)))),
+                [['off', L('关闭', 'Off'), ''], ['concise', L('精简模式', 'Concise'), 'concise'], ['caveman', L('Caveman 极简', 'Caveman'), 'caveman'], ['cod', L('CoD 草稿思考', 'CoD Draft'), 'cod']].map(([k, lb, tk]) =>
+                  renderSegBtnWithTip(tk, (draft.conciseMode || 'off') === k, lb, () => {
+                    const cur = draft.conciseMode || 'off'
+                    if (k === cur) return
+                    if (k === 'off') patchDraft({ conciseMode: 'off' })
+                    else confirmRisk('concise_style_on', () => patchDraft({ conciseMode: k }))
+                  })))),
+            h('div', { className: 'dmp-inline', style: { gap: 12, flexWrap: 'wrap', alignItems: 'center', padding: '6px 8px', border: '1px solid var(--dmp-line)', borderRadius: 7 } },
+              h(Switch, { on: draft.orchLinkEnabled !== false, onClick: () => patchDraft({ orchLinkEnabled: draft.orchLinkEnabled === false }) }),
+              renderTerm('orch_link', L('双模型编排联动（Plan↔Exec 按模型分轨追踪 KV 缓存）', 'Orchestrator link (per-model KV lanes)'), { fontSize: 12.5, fontWeight: 500 }),
+              h('span', { className: 'dmp-tag ' + (orchInfo.enabled ? 'ok' : '') },
+                orchInfo.enabled ? L(`已联动 · 忽略预期切换 ${st.orchSwitchesSuppressed || 0} 次`, `Linked · ${st.orchSwitchesSuppressed || 0} suppressed`) : L('未开启编排', 'Orch off')),
+              h('span', { className: 'dmp-sub', style: { fontSize: 11.5, width: '100%' } },
+                L('规划/执行模型各自维护独立 KV 缓存，不再把正常编排切换误报为「前缀变动」；首次进入冷轨时自动顺带执行待处理的旧输出折叠（零额外破缓存）。配合编排页「精简交接」与本页「按需休眠代理」，可让双模型冷启动均从 ~48K 降至 ~4–6K。',
+                  'Plan and Exec models maintain separate KV cache lanes, eliminating false prefix-churn warnings and piggybacking pending masking on cold-lane entry. Pairs with Orchestrator compact handoff + lazy tool proxy.'))),
             h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
               h(Switch, { on: draft.routeHintEnabled === true, onClick: () => patchDraft({ routeHintEnabled: !(draft.routeHintEnabled === true) }) }),
-              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('轻量复杂度路由建议（仿 RouteLLM · 只提示不自动切模型）', 'Complexity routing hint (advisory only)')),
+              renderTerm('route_hint', L('轻量复杂度路由建议（仿 RouteLLM · 只提示不自动切模型）', 'Complexity routing hint (advisory only)'), { fontSize: 12.5, fontWeight: 500 }),
               st.lastRouteHint ? h('span', { className: 'dmp-tag ' + (st.lastRouteHint.tier === 'simple' ? 'ok' : (st.lastRouteHint.tier === 'complex' ? 'warn' : '')) },
                 L(`最近：${st.lastRouteHint.tier === 'simple' ? '简单' : (st.lastRouteHint.tier === 'complex' ? '复杂' : '标准')} · 建议 ${st.lastRouteHint.suggestedEffort}`,
                   `Last: ${st.lastRouteHint.tier} · suggest ${st.lastRouteHint.suggestedEffort}`)) : null))),
+
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' },
+            renderTerm('compact', L('会话历史压缩（网关 Compact 检查点）', 'Session Compact Checkpoint (Gateway)')),
+            activeCp ? h('span', { className: 'dmp-tag ok' }, L(`已锚定 ~${fmtTokens(activeCp.beforeTokens)} → ~${fmtTokens(activeCp.afterTokens)}`, `Anchored ~${fmtTokens(activeCp.beforeTokens)} → ~${fmtTokens(activeCp.afterTokens)}`)) : null,
+            h('span', { className: 'dmp-grow' }),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: compactBusy, onClick: () => void loadCompactPreview(compactSession) }, L('刷新预览', 'Refresh'))),
+          h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+            h('div', { className: 'dmp-note', style: { margin: 0 } },
+              L('独立于宿主原生 /compact（即使 billion-context 等插件禁用了原生 /compact 也可用）。把早期对话浓缩为固定锚点摘要，后续每轮稳定重放，不重复摘要抖动缓存，并可随时「撤销压缩」恢复原文。',
+                'Works even when native /compact is disabled by plugins like billion-context. Anchors early history into a stable summary checkpoint replayed verbatim every turn, undoable anytime.')),
+            h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+              h('select', {
+                className: 'dmp-select',
+                style: { minWidth: 220, flex: 1 },
+                value: compactSession || compactPreview?.sessionKey || '',
+                onChange: (e) => { setCompactSession(e.target.value); void loadCompactPreview(e.target.value) },
+              },
+                pvSessions.length
+                  ? pvSessions.map((s) => h('option', { key: s.sessionKey, value: s.sessionKey },
+                      `${s.sessionKey} · ${s.model || '—'} · ${s.turns} 轮 · ~${fmtTokens(s.estTokens)}${s.hasCheckpoint ? ' [已压缩]' : ''}`))
+                  : h('option', { value: '' }, L('（暂无经本机网关转发的活跃会话）', '(No gateway-routed sessions yet)'))),
+              h('button', {
+                type: 'button',
+                className: 'dmp-btn primary sm',
+                disabled: compactBusy || !compactPreview?.canCompact,
+                onClick: confirmAndCompact,
+              }, compactBusy ? L('压缩中…', 'Compacting…') : L('预览并压缩 (Compact)', 'Preview & Compact')),
+              activeCp ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: compactBusy, onClick: () => setShowCompactSummary((v) => !v) },
+                showCompactSummary ? L('收起摘要', 'Hide summary') : L('查看摘要', 'View summary')) : null,
+              activeCp ? h('button', { type: 'button', className: 'dmp-btn sm danger', disabled: compactBusy, onClick: () => void undoCompact() }, L('撤销压缩（恢复原文）', 'Undo')) : null),
+            compactPreview?.canCompact ? h('div', { className: 'dmp-sub', style: { fontSize: 12 } },
+              L(`预计：当前 ~${fmtTokens(compactPreview.beforeTokens)} → 压缩后 ~${fmtTokens(compactPreview.estAfterTokens)}（省 ~${fmtTokens(compactPreview.estSavedTokens)} · 早期 ${compactPreview.earlyCount} 条消息 · 保留最近 ${draft.compactKeepRecentTurns || compactPreview.keepRecentTurns} 轮）· 需重算 1 次前缀缓存，预计约 ${compactPreview.paybackTurns} 轮回本。`,
+                `Est: ~${fmtTokens(compactPreview.beforeTokens)} → ~${fmtTokens(compactPreview.estAfterTokens)} (save ~${fmtTokens(compactPreview.estSavedTokens)}) · 1x prefix recompute, payback ~${compactPreview.paybackTurns} turns.`)) : null,
+            activeCp && showCompactSummary ? h('pre', { style: { margin: 0, padding: '8px 10px', border: '1px solid var(--dmp-line)', borderRadius: 7, fontSize: 11.5, whiteSpace: 'pre-wrap', maxHeight: 200, overflow: 'auto', background: 'var(--dmp-bg)' } }, activeCp.summaryText) : null,
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8, alignItems: 'end' } },
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('摘要模型（留空=沿用当前模型）', 'Summary model (blank=current)')),
+                h('select', { className: 'dmp-select', value: draft.compactSummaryModel || '', onChange: (e) => patchDraft({ compactSummaryModel: e.target.value }) },
+                  h('option', { value: '' }, L('自动沿用当前会话模型', 'Auto (current session model)')),
+                  draft.compactSummaryModel && !gwModels.some((m) => m.id === draft.compactSummaryModel) ? h('option', { value: draft.compactSummaryModel }, draft.compactSummaryModel) : null,
+                  gwModels.map((m) => h('option', { key: m.id, value: m.id }, `${m.providerLabel || m.provider} · ${m.name || m.id}`)))),
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('保留最近轮数', 'Keep recent turns')),
+                h('input', { type: 'number', min: 2, max: 20, className: 'dmp-input', value: draft.compactKeepRecentTurns ?? 6, onChange: (e) => patchDraft({ compactKeepRecentTurns: Number(e.target.value) || 6 }) })),
+              h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                h('span', { className: 'dmp-sub' }, L('自动压缩阈值（Token）', 'Auto threshold (tokens)')),
+                h('input', { type: 'number', min: 20000, max: 250000, step: 5000, className: 'dmp-input', value: draft.compactAutoThresholdTokens ?? 80000, onChange: (e) => patchDraft({ compactAutoThresholdTokens: Number(e.target.value) || 80000 }) })),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12, paddingBottom: 6 } },
+                h(Switch, {
+                  on: draft.compactAutoEnabled === true,
+                  onClick: () => {
+                    if (draft.compactAutoEnabled === true) patchDraft({ compactAutoEnabled: false })
+                    else confirmRisk('compact_auto_on', () => patchDraft({ compactAutoEnabled: true }))
+                  },
+                }),
+                h('span', null, L('超阈值自动压缩', 'Auto-compact')))))),
 
         h('section', { className: 'dmp-section' },
           h('div', { className: 'dmp-section-title' }, h('span', null, L('网关动态压缩（RTK / LLMLingua / 旧输出折叠）', 'Dynamic compression (RTK / Extractive / Masking)'))),
@@ -7280,7 +8141,7 @@ window.__ModuleLoader__.load({
                   else confirmRisk('cli_compress_on', () => patchDraft({ cliCompressMode: 'smart' }))
                 },
               }),
-              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('RTK 风格工具/终端日志预压缩', 'RTK-style CLI log compression')),
+              renderTerm('rtk_cli', L('RTK 风格工具/终端日志预压缩', 'RTK-style CLI log compression'), { fontSize: 12.5, fontWeight: 500 }),
               h('span', { className: 'dmp-tag ok' }, L('新尾部零代价', '0-break tail')),
               h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('去 ANSI、合并重复行、保留报错与测试摘要；阈值(字)：', 'Threshold:')),
               h('input', { type: 'number', min: 600, max: 40000, className: 'dmp-input', style: { width: 92 }, value: draft.cliCompressThresholdChars ?? 2500, onChange: (e) => patchDraft({ cliCompressThresholdChars: Number(e.target.value) || 2500 }) })),
@@ -7292,20 +8153,16 @@ window.__ModuleLoader__.load({
                   else confirmRisk('obs_mask_on', () => patchDraft({ obsMaskMode: 'fold-old' }))
                 },
               }),
-              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('Observation Masking（折叠旧工具输出）', 'Observation Masking')),
+              renderTerm('obs_mask', L('Observation Masking（折叠旧工具输出）', 'Observation Masking'), { fontSize: 12.5, fontWeight: 500 }),
               h('span', { className: 'dmp-tag warn' }, L('受缓存保护', 'Guarded')),
               h('div', { className: 'dmp-seg-group' },
-                [['block', L('分块锚点', 'Block')], ['sliding', L('滑窗', 'Sliding')]].map(([k, lb]) =>
-                  h('button', {
-                    key: k, type: 'button',
-                    className: 'dmp-seg-btn' + ((draft.obsMaskStrategy || 'block') === k ? ' on' : ''),
-                    onClick: () => {
-                      const cur = draft.obsMaskStrategy || 'block'
-                      if (k === cur) return
-                      if (k === 'sliding') confirmRisk('obs_sliding', () => patchDraft({ obsMaskStrategy: 'sliding' }))
-                      else patchDraft({ obsMaskStrategy: 'block' })
-                    },
-                  }, lb))),
+                [['block', L('分块锚点', 'Block'), 'obs_block'], ['sliding', L('滑窗', 'Sliding'), 'obs_sliding']].map(([k, lb, tk]) =>
+                  renderSegBtnWithTip(tk, (draft.obsMaskStrategy || 'block') === k, lb, () => {
+                    const cur = draft.obsMaskStrategy || 'block'
+                    if (k === cur) return
+                    if (k === 'sliding') confirmRisk('obs_sliding', () => patchDraft({ obsMaskStrategy: 'sliding' }))
+                    else patchDraft({ obsMaskStrategy: 'block' })
+                  }))),
               (draft.obsMaskStrategy || 'block') === 'block' ? h('label', { className: 'dmp-inline', style: { gap: 4, fontSize: 11.5 } },
                 h('span', { className: 'dmp-sub' }, L('攒满条数：', 'Block:')),
                 h('input', { type: 'number', min: 1, max: 20, className: 'dmp-input', style: { width: 58 }, value: draft.obsBlockSize ?? 4, onChange: (e) => patchDraft({ obsBlockSize: Number(e.target.value) || 4 }) })) : null,
@@ -7321,7 +8178,7 @@ window.__ModuleLoader__.load({
                   else confirmRisk('cache_guard_off', () => patchDraft({ cacheGuardEnabled: false }))
                 },
               }),
-              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('前缀缓存盈亏保护（防改写反噬 · Don’t Break the Cache）', 'Prefix cache break-even guard')),
+              renderTerm('cache_guard', L('前缀缓存盈亏保护（防改写反噬 · Don’t Break the Cache）', 'Prefix cache break-even guard'), { fontSize: 12.5, fontWeight: 500 }),
               h('span', { className: 'dmp-tag ok' }, L('强烈建议常开', 'Recommended')),
               h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('命中折扣价比：', 'Read ratio:')),
               h('input', { type: 'number', step: '0.05', min: 0.05, max: 1, className: 'dmp-input', style: { width: 68 }, value: draft.cacheHitDiscountRatio ?? 0.1, onChange: (e) => patchDraft({ cacheHitDiscountRatio: Number(e.target.value) || 0.1 }) }),
@@ -7335,42 +8192,76 @@ window.__ModuleLoader__.load({
                   else confirmRisk('extractive_on', () => patchDraft({ extractiveCompressEnabled: true }))
                 },
               }),
-              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('LLMLingua 式零 LLM 提取压缩（仅作用于动态工具返回）', 'Extractive compression (tool outputs only)')),
+              renderTerm('llmlingua', L('LLMLingua 式零 LLM 提取压缩（仅作用于动态工具返回）', 'Extractive compression (tool outputs only)'), { fontSize: 12.5, fontWeight: 500 }),
               h('span', { className: 'dmp-tag warn' }, L('可能漏细节', 'May omit lines')),
               h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('上限(字)：', 'Max chars:')),
               h('input', { type: 'number', min: 800, max: 20000, className: 'dmp-input', style: { width: 88 }, value: draft.extractiveMaxChars ?? 3200, onChange: (e) => patchDraft({ extractiveMaxChars: Number(e.target.value) || 3200 }) })),
             h('div', { className: 'dmp-note', style: { margin: 0 } },
-              L(`已累计：RTK 压缩 ${st.cliCompressed || 0} 次 · 折叠旧输出 ${st.obsFolded || 0} 次（分块 ${st.blocksFolded || 0} 批）· 提取压缩 ${st.extractiveCompressed || 0} 次 · 缓存保护拦截 ${st.cacheGuardBlocked || 0} 次（避免浪费 ~${fmtTokens(st.cacheSavedEstTokens || 0)} Token）· 过滤工具 ${st.toolsRemoved || 0} 个。新工具输出首次到达零缓存代价压缩并重放；旧历史仅在盈亏划算或前缀已重置时折叠。`,
-                `Stats: RTK ${st.cliCompressed || 0} · Mask ${st.obsFolded || 0} (blocks ${st.blocksFolded || 0}) · Guard blocked ${st.cacheGuardBlocked || 0} (~${fmtTokens(st.cacheSavedEstTokens || 0)} saved) · Tools removed ${st.toolsRemoved || 0}.`)),
+              L(`已累计：RTK 压缩 ${st.cliCompressed || 0} 次 · 折叠旧输出 ${st.obsFolded || 0} 次（分块 ${st.blocksFolded || 0} 批）· 提取压缩 ${st.extractiveCompressed || 0} 次 · Schema 瘦身省 ~${fmtTokens(Math.ceil((st.schemaSlimSavedChars || 0) * 0.28))} · 休眠代理 ${st.lazyProxyActiveCount || 0} 次（查 Schema ${st.lazyToolSearches || 0} / 还原调用 ${st.lazyProxyCalls || 0}）· 缓存保护拦截 ${st.cacheGuardBlocked || 0} 次（避免浪费 ~${fmtTokens(st.cacheSavedEstTokens || 0)} Token）· 过滤工具 ${st.toolsRemoved || 0} 个 · 累计节省率 ${st.savedRatioPct || 0}%${st.lastSavedRatioPct > 0 ? `（最近一轮 ${st.lastSavedRatioPct}%）` : ''}。`,
+                `Stats: RTK ${st.cliCompressed || 0} · Mask ${st.obsFolded || 0} (blocks ${st.blocksFolded || 0}) · Slim ~${fmtTokens(Math.ceil((st.schemaSlimSavedChars || 0) * 0.28))} · Lazy ${st.lazyProxyActiveCount || 0} (search ${st.lazyToolSearches || 0}/call ${st.lazyProxyCalls || 0}) · Guard ${st.cacheGuardBlocked || 0} · Saved ${st.savedRatioPct || 0}%.`)),
             st.lastCacheDecision ? h('div', { className: 'dmp-inline', style: { gap: 6, fontSize: 11.5 } },
               h('span', { className: 'dmp-tag ' + (st.lastCacheDecision.action === 'block' ? 'warn' : 'ok') },
                 st.lastCacheDecision.action === 'block' ? L('最近决策：保护拦截', 'Last: guard blocked') : (st.lastCacheDecision.action === 'wait' ? L('最近决策：攒块等待中', 'Last: waiting block') : L('最近决策：已放行', 'Last: allowed'))),
               h('span', { className: 'dmp-sub' }, `${st.lastCacheDecision.reason || ''}${st.lastCacheDecision.paybackTurns ? ` · 回本约 ${st.lastCacheDecision.paybackTurns} 轮` : ''}`)) : null)),
 
         h('section', { className: 'dmp-section' },
-          h('div', { className: 'dmp-section-title' }, h('span', null, L('MCP 工具表精简 & 可选宿主工具（Repo Map / 事实记忆）', 'MCP pruning, Repo Map & Fact Memo'))),
+          h('div', { className: 'dmp-section-title' }, renderTerm('mcp_tools', L('MCP 工具表精简 & 可选宿主工具（Repo Map / 事实记忆）', 'MCP pruning, Repo Map & Fact Memo'))),
           h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
-            h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
-              h('span', { className: 'dmp-sub' }, L('工具精简策略：', 'Tool pruning:')),
-              h('span', { className: 'dmp-tag warn' }, L('改最前前缀', 'Front prefix')),
-              h('div', { className: 'dmp-seg-group' },
-                [['off', L('关闭', 'Off')], ['safe-strip', L('压缩冗长描述', 'Trim desc')], ['filter-prefix', L('按前缀过滤 MCP', 'Filter prefixes')]].map(([k, lb]) =>
-                  h('button', {
-                    key: k, type: 'button',
-                    className: 'dmp-seg-btn' + ((draft.toolPruneMode || 'off') === k ? ' on' : ''),
-                    onClick: () => {
-                      const cur = draft.toolPruneMode || 'off'
+            h('div', { style: { display: 'grid', gap: 8 } },
+              h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+                h(Switch, {
+                  on: draft.toolFilterEnabled === true,
+                  onClick: () => {
+                    if (draft.toolFilterEnabled === true) patchDraft({ toolFilterEnabled: false })
+                    else confirmRisk('tool_prune_on', () => patchDraft({ toolFilterEnabled: true }))
+                  },
+                }),
+                renderTerm('tool_filter_prefix', L('按前缀过滤 MCP', 'Filter prefixes'), { fontSize: 12.5, fontWeight: 500 }),
+                h('span', { className: 'dmp-tag warn' }, L('彻底隐藏', 'Exclude')),
+                h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('优先级高于休眠白名单，先整组剔除', 'Runs first; strips matching prefixes'))),
+              draft.toolFilterEnabled === true ? h('input', {
+                className: 'dmp-input',
+                placeholder: L('停用的工具名前缀，逗号分隔（如 mcp__unused__, mcp__figma__）', 'Disabled prefixes, comma-separated (e.g. mcp__unused__)'),
+                value: prefixText,
+                onChange: (e) => { setPrefixText(e.target.value); setDirty(true) },
+              }) : null,
+              h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+                h(Switch, {
+                  on: draft.toolLazyEnabled === true,
+                  onClick: () => {
+                    if (draft.toolLazyEnabled === true) patchDraft({ toolLazyEnabled: false })
+                    else confirmRisk('tool_lazy_on', () => patchDraft({ toolLazyEnabled: true }))
+                  },
+                }),
+                renderTerm('tool_lazy_proxy', L('按需休眠代理', 'Lazy proxy'), { fontSize: 12.5, fontWeight: 500 }),
+                h('span', { className: 'dmp-tag ok' }, L('省 85%+', '-85%+')),
+                h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('工具多时自动收纳为目录，可与过滤/瘦身叠加', 'Hibernates extra tools; stacks with filter & slim'))),
+              draft.toolLazyEnabled === true ? h('div', { style: { display: 'grid', gap: 8, padding: '8px 10px', border: '1px solid var(--dmp-line)', borderRadius: 7 } },
+                h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                  h('span', { className: 'dmp-tag ok' }, L(`当前休眠 ${st.lazyDeferredCount || 0} 个工具`, `${st.lazyDeferredCount || 0} hibernated`)),
+                  h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('仅在工具总数 ≥ 阈值时启用：', 'Enable when tools ≥')),
+                  h('input', { type: 'number', min: 5, max: 200, className: 'dmp-input', style: { width: 72 }, value: draft.lazyThreshold ?? 25, onChange: (e) => patchDraft({ lazyThreshold: Number(e.target.value) || 25 }) })),
+                h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
+                  h('span', { className: 'dmp-sub' }, L('常驻核心工具白名单（逗号分隔，支持 xxx* 前缀；dmp_* 始终保留）：', 'Core tools always kept in full schema (comma-separated, * prefix allowed):')),
+                  h('textarea', { className: 'dmp-input', rows: 2, value: coreToolsText, onChange: (e) => { setCoreToolsText(e.target.value); setDirty(true) } })),
+                h('div', { className: 'dmp-sub', style: { fontSize: 11.5 } },
+                  L('原理：其余工具收敛为静态极简清单，模型需要时经 dmp_tool_search 查 Schema、经 dmp_tool_call 调用并由本机网关透明还原成原生 tool_calls，tools[] 前缀全程不变，不打穿 KV 缓存（仅经本机网关转发的模型生效）。',
+                    'Deferred tools live in a static catalog; dmp_tool_search loads schemas on demand and dmp_tool_call is transparently unwrapped by the local gateway back to native tool_calls.'))) : null,
+              h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                h('span', { className: 'dmp-sub' }, L('Schema 说明书瘦身（互斥三选一，可与上方叠加）：', 'Schema slimming (pick one; stacks above):')),
+                h('span', { className: 'dmp-tag warn' }, L('改最前前缀', 'Front prefix')),
+                h('div', { className: 'dmp-seg-group' },
+                  [
+                    ['off', L('关闭', 'Off'), ''],
+                    ['safe-strip', L('压缩顶层描述', 'Trim desc'), 'tool_safe_strip'],
+                    ['deep-strip', L('深度无损瘦身', 'Deep slim'), 'tool_deep_strip'],
+                  ].map(([k, lb, tk]) =>
+                    renderSegBtnWithTip(tk, (draft.toolSlimMode || 'off') === k, lb, () => {
+                      const cur = draft.toolSlimMode || 'off'
                       if (k === cur) return
-                      if (k === 'off') patchDraft({ toolPruneMode: 'off' })
-                      else confirmRisk('tool_prune_on', () => patchDraft({ toolPruneMode: k }))
-                    },
-                  }, lb)))),
-            draft.toolPruneMode === 'filter-prefix' ? h('input', {
-              className: 'dmp-input',
-              placeholder: L('停用的工具名前缀，逗号分隔（如 mcp__unused__, mcp__figma__）', 'Disabled prefixes, comma-separated (e.g. mcp__unused__)'),
-              value: prefixText,
-              onChange: (e) => { setPrefixText(e.target.value); setDirty(true) },
-            }) : null,
+                      if (k === 'off') patchDraft({ toolSlimMode: 'off' })
+                      else confirmRisk('tool_prune_on', () => patchDraft({ toolSlimMode: k }))
+                    }))))),
             groups.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
               h('thead', null, h('tr', null, h('th', null, L('工具分组', 'Group')), h('th', null, L('数量', 'Count')), h('th', null, L('每轮估算 Token', 'Est. tokens/turn')))),
               h('tbody', null, groups.map((g) => h('tr', { key: g.group },
@@ -7378,14 +8269,14 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dmp-inline', style: { gap: 14, flexWrap: 'wrap' } },
               h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
                 h(Switch, { on: draft.enableRepoMapTool === true, onClick: () => confirmRisk('mount_tool_on', () => patchDraft({ enableRepoMapTool: !(draft.enableRepoMapTool === true) })) }),
-                h('span', null, L('挂载 dmp_repo_map（代码结构地图，避免盲读整库）', 'Mount dmp_repo_map (lightweight symbol map)'))),
+                h('span', null, L('挂载 ', 'Mount '), renderTerm('repo_map', 'dmp_repo_map'), L('（代码结构地图，避免盲读整库）', ' (lightweight symbol map)'))),
               h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
                 h(Switch, { on: draft.enableFactMemoTool === true, onClick: () => confirmRisk('mount_tool_on', () => patchDraft({ enableFactMemoTool: !(draft.enableFactMemoTool === true) })) }),
-                h('span', null, L('挂载 dmp_fact_memo（事实型外部记忆，替代背长历史）', 'Mount dmp_fact_memo (external fact memory)')))))),
+                h('span', null, L('挂载 ', 'Mount '), renderTerm('fact_memo', 'dmp_fact_memo'), L('（事实型外部记忆，替代背长历史）', ' (external fact memory)')))))),
 
         h('section', { className: 'dmp-section' },
           h('div', { className: 'dmp-section-title' },
-            h('span', null, L('MEMORY.md / 全局规则文件体积审计（只读检查）', 'Context & rules bloat audit')),
+            renderTerm('memory_audit', L('MEMORY.md / 全局规则文件体积审计（只读检查）', 'Context & rules bloat audit')),
             h('span', { className: 'dmp-grow' }),
             h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void runAudit() }, L('立即扫描', 'Scan now'))),
           h('div', { className: 'dmp-section-body' },
@@ -7423,6 +8314,25 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dmp-sub' }, dirty
             ? L('修改尚未保存，点击「保存配置」生效', 'Unsaved changes — click Save config to apply')
             : L('当前配置已保存生效', 'All changes saved'))),
+        tipState && glossary[tipState.key] ? h('div', {
+          ref: tipCardRef,
+          className: 'dmp-tip-card',
+          role: 'tooltip',
+          style: {
+            left: tipState.left,
+            ...(tipState.top !== 'auto' ? { top: tipState.top } : { bottom: tipState.bottom }),
+          },
+          onMouseEnter: cancelCloseTip,
+          onMouseLeave: scheduleCloseTip,
+        },
+          h('div', { className: 'dmp-tip-head' },
+            h('span', null, glossary[tipState.key].title),
+            glossary[tipState.key].tag ? h('span', { className: 'dmp-tag ' + (glossary[tipState.key].tagTone || '') }, glossary[tipState.key].tag) : null,
+            h('span', { className: 'dmp-grow' }),
+            h('button', { type: 'button', className: 'dmp-tip-close', title: L('关闭', 'Close'), onClick: () => setTipState(null) }, '×')),
+          h('div', null, glossary[tipState.key].summary),
+          glossary[tipState.key].detail ? h('div', { className: 'dmp-sub', style: { fontSize: 11.5, lineHeight: 1.5 } }, glossary[tipState.key].detail) : null,
+          glossary[tipState.key].advice ? h('div', { className: 'dmp-tip-advice' }, h('strong', null, L('建议：', 'Tip: ')), glossary[tipState.key].advice) : null) : null,
         riskConfirm ? h(ConfirmModal, {
           title: riskConfirm.title,
           message: riskConfirm.message,
@@ -8441,6 +9351,9 @@ window.__ModuleLoader__.load({
       ensureCss()
       const [status, setStatus] = useState(null)
       const [open, setOpen] = useState(false)
+      const [cpPv, setCpPv] = useState(null)
+      const [cpBusy, setCpBusy] = useState(false)
+      const [cpMsg, setCpMsg] = useState('')
       const wrapRef = useRef(null)
       const load = useCallback(() => {
         return api('GET', '/token-saver/config').then((res) => setStatus(res)).catch(() => {})
@@ -8465,8 +9378,9 @@ window.__ModuleLoader__.load({
         return () => clearInterval(timer)
       }, [cfg && cfg.enabled === true, showChip, slotMatch, load])
       useEffect(() => {
-        if (!open) return undefined
+        if (!open) { setCpMsg(''); return undefined }
         void load()
+        api('GET', '/token-saver/compact/preview').then(setCpPv).catch(() => {})
         const onDoc = (e) => { if (wrapRef.current && typeof wrapRef.current.contains === 'function' && !wrapRef.current.contains(e.target)) setOpen(false) }
         const onEsc = (e) => { if (e.key === 'Escape') setOpen(false) }
         document.addEventListener('mousedown', onDoc)
@@ -8478,6 +9392,32 @@ window.__ModuleLoader__.load({
       const st = status?.stats || {}
       const chipCls = 'dmp-chip dmp-chip-sub dmp-chip-btn' + (alerts.length ? ' dmp-chip-orch-warn' : ' dmp-chip-orch-plan')
       const popCls = 'dmp-pop dmp-creditcard' + ((slot === 'left' || (!slot && wantPos === 'left')) ? ' dmp-pop-left' : '')
+      const runQuickCompact = async () => {
+        setCpBusy(true); setCpMsg('')
+        try {
+          const res = await api('POST', '/token-saver/compact/run', { sessionKey: cpPv?.sessionKey || '' })
+          if (res?.preview) setCpPv(res.preview)
+          void load()
+          setCpMsg(res?.checkpoint ? L(`已压缩 ~${fmtTokens(res.checkpoint.beforeTokens)}→~${fmtTokens(res.checkpoint.afterTokens)}`, `Compacted ~${fmtTokens(res.checkpoint.beforeTokens)}→~${fmtTokens(res.checkpoint.afterTokens)}`) : L('已完成', 'Done'))
+        } catch (e) {
+          setCpMsg(e?.message || L('压缩失败', 'Failed'))
+        } finally {
+          setCpBusy(false)
+        }
+      }
+      const undoQuickCompact = async () => {
+        setCpBusy(true); setCpMsg('')
+        try {
+          const res = await api('POST', '/token-saver/compact/clear', { sessionKey: cpPv?.sessionKey || '' })
+          if (res?.preview) setCpPv(res.preview)
+          void load()
+          setCpMsg(L('已撤销压缩', 'Undone'))
+        } catch (e) {
+          setCpMsg(e?.message || L('撤销失败', 'Failed'))
+        } finally {
+          setCpBusy(false)
+        }
+      }
       const dismissAll = async () => {
         try {
           const res = await api('POST', '/token-saver/alert/dismiss', { id: 'all' })
@@ -8490,15 +9430,18 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dmp-tag ' + (alerts.length ? 'warn' : 'ok') }, alerts.length ? L(`提醒 ${alerts.length}`, `${alerts.length} alert`) : L('正常', 'OK')),
           h('span', { className: 'dmp-grow' })),
         h('div', { className: 'dmp-credit-sub', style: { marginLeft: 0 } },
-          L(`已省 ~${fmtTokens(st.savedTokensEst || 0)} · 缓存拦截 ${st.cacheGuardBlocked || 0} · 工具 ${st.lastToolsCount || 0} (~${fmtTokens(st.lastToolsTokensEst || 0)}) · 前缀变动 ${st.prefixChanges || 0}`,
-            `Saved ~${fmtTokens(st.savedTokensEst || 0)} · Guard ${st.cacheGuardBlocked || 0} · Tools ${st.lastToolsCount || 0} · Churn ${st.prefixChanges || 0}`)),
+          L(`已省 ~${fmtTokens(st.savedTokensEst || 0)} (${st.savedRatioPct || 0}%) · 缓存拦截 ${st.cacheGuardBlocked || 0} · 工具 ${st.lastToolsCount || 0} (~${fmtTokens(st.lastToolsTokensEst || 0)}) · 前缀变动 ${st.prefixChanges || 0}${st.orchSwitchesSuppressed ? ` · 编排忽略 ${st.orchSwitchesSuppressed}` : ''}`,
+            `Saved ~${fmtTokens(st.savedTokensEst || 0)} (${st.savedRatioPct || 0}%) · Guard ${st.cacheGuardBlocked || 0} · Tools ${st.lastToolsCount || 0} · Churn ${st.prefixChanges || 0}`)),
         st.lastRouteHint ? h('div', { className: 'dmp-credit-sub', style: { marginLeft: 0 } },
           L(`最近提问复杂度：${st.lastRouteHint.tier === 'simple' ? '简单' : (st.lastRouteHint.tier === 'complex' ? '复杂' : '标准')} · 建议 ${st.lastRouteHint.suggestedEffort} 档`,
             `Last complexity: ${st.lastRouteHint.tier} · suggest ${st.lastRouteHint.suggestedEffort}`)) : null,
+        cpMsg ? h('div', { className: 'dmp-credit-sub', style: { marginLeft: 0, color: '#15803d' } }, cpMsg) : null,
         alerts.length ? h('div', { style: { display: 'grid', gap: 4, marginTop: 6 } },
           alerts.slice(0, 2).map((a) => h('div', { key: a.id, className: 'dmp-credit-warn', style: { marginLeft: 0, color: '#b45309' } }, `${a.message} · ${a.hint}`))) : null,
         h('div', { className: 'dmp-credit-foot', style: { flexWrap: 'wrap' } },
           h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { setOpen(false); requestOpenTab('tokensaver') } }, L('配置 Token 节省', 'Configure')),
+          cpPv?.canCompact ? h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: cpBusy, onClick: () => void runQuickCompact() }, cpBusy ? L('压缩中…', '…') : L('压缩历史', 'Compact')) : null,
+          cpPv?.checkpoint ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: cpBusy, onClick: () => void undoQuickCompact() }, L('撤销压缩', 'Undo')) : null,
           alerts.length ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void dismissAll() }, L('知道了', 'Dismiss')) : null)) : null
       const saveIcon = h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
         h('path', { d: 'M13 2 3 14h9l-1 8 10-12h-9l1-8z' }))
@@ -8506,7 +9449,7 @@ window.__ModuleLoader__.load({
         h('button', {
           type: 'button',
           className: chipCls,
-          title: alerts.length ? alerts[0].message : L(`Token 节省（已省 ~${fmtTokens(st.savedTokensEst || 0)}）`, `Token Saver (~${fmtTokens(st.savedTokensEst || 0)} saved)`),
+          title: alerts.length ? alerts[0].message : L(`Token 节省（已省 ~${fmtTokens(st.savedTokensEst || 0)} · ${st.savedRatioPct || 0}%）`, `Token Saver (~${fmtTokens(st.savedTokensEst || 0)} / ${st.savedRatioPct || 0}% saved)`),
           onClick: () => setOpen((v) => !v),
         }, saveIcon, h('span', { className: 'dmp-chip-dot' }), h('span', null, L('省流', 'Save'))),
         pop)
@@ -8621,8 +9564,8 @@ window.__ModuleLoader__.load({
         }
         const onFocus = () => { if (!isPageHidden()) void load(false) }
         // 模型切换已由 dmp:active-model-changed / 点击 / storage 事件即时驱动，降低兜底轮询与 DOM 扫描频率
-        const t = setInterval(() => { if (!isPageHidden()) { tick(); void load(false) } }, 15000)
-        const t2 = setInterval(tick, 4000)
+        const t = setInterval(() => { if (!isPageHidden()) { if (!liveProviderProp) tick(); void load(false) } }, 15000)
+        const t2 = !liveProviderProp ? setInterval(tick, 4000) : null
         window.addEventListener('dmp:active-model-changed', onActiveModel)
         window.addEventListener('storage', onStorage)
         window.addEventListener('focus', onFocus)
@@ -8632,7 +9575,7 @@ window.__ModuleLoader__.load({
         }
         return () => {
           clearInterval(t)
-          clearInterval(t2)
+          if (t2) clearInterval(t2)
           for (const id of pendingTimers) clearTimeout(id)
           pendingTimers.clear()
           window.removeEventListener('dmp:active-model-changed', onActiveModel)

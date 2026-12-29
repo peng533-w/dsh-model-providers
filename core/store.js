@@ -185,10 +185,12 @@ export async function writeFileAtomic(filePath, content, options = {}) {
   const tmpPath = filePath + suffix
   await mkdir(dirname(filePath), { recursive: true }).catch(() => {})
   let prevText = null
-  try {
-    prevText = await readFile(filePath, 'utf8')
-  } catch {
-    prevText = null
+  if (keepBak) {
+    try {
+      prevText = await readFile(filePath, 'utf8')
+    } catch {
+      prevText = null
+    }
   }
   try {
     const fh = await open(tmpPath, 'wx', 0o600)
@@ -205,7 +207,7 @@ export async function writeFileAtomic(filePath, content, options = {}) {
     invalidateJsonCache(filePath)
     // 收紧最终文件权限：凭据、OAuth 会话、签到缓存等一律仅属主可读写
     await chmod(filePath, 0o600).catch(() => {})
-    await chmod(filePath + '.bak', 0o600).catch(() => {})
+    if (keepBak && prevText !== null) await chmod(filePath + '.bak', 0o600).catch(() => {})
   } catch (err) {
     await unlink(tmpPath).catch(() => {})
     throw err
@@ -256,7 +258,7 @@ export async function writeBatchAtomic(home, entries, options = {}) {
       await rename(item.tmpPath, item.filePath)
       invalidateJsonCache(item.filePath)
       await chmod(item.filePath, 0o600).catch(() => {})
-      await chmod(item.filePath + '.bak', 0o600).catch(() => {})
+      if (options.keepBak !== false && item.existed) await chmod(item.filePath + '.bak', 0o600).catch(() => {})
       item.replaced = true
     }
   } catch (err) {

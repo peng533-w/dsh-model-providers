@@ -660,14 +660,27 @@ t('OrchestratorTab 渲染双栏模型分配、推荐配对、位置开关与思�
   tabTexts.some((s) => s.includes('性价比推荐')),
   JSON.stringify(tabTexts.slice(0, 40)))
 
-// 验证点击一键推荐配对会更新草稿并显示「● 未保存」
+// 验证点击一键推荐配对：若当前草稿已等于第 1 组推荐则立即切换到第 2 组并提示「● 未保存」，再点继续轮换
 const recBtns = tabUi.findAll(tabTree, (n) => tabUi.hasClass(n, 'dmp-orch-rec'))
+const firstPairLabel = tabUi.texts(recBtns[0]).join(' ')
 recBtns[0]?.props?.onClick?.()
 const afterRecTree = tabUi.render(tabUi.ui.OrchestratorTab)
-t('点击一键推荐配对更新草稿并提示未保存修改',
+const afterRecBtns = tabUi.findAll(afterRecTree, (n) => tabUi.hasClass(n, 'dmp-orch-rec'))
+const secondPairLabel = tabUi.texts(afterRecBtns[0]).join(' ')
+t('点击一键推荐配对更新草稿、自动切换下一组候选并提示未保存修改',
   tabUi.texts(afterRecTree).some((s) => s.includes('● 未保存')) &&
-  tabUi.texts(afterRecTree).some((s) => s.includes('GLM-5.4 Pro')) &&
-  tabUi.texts(afterRecTree).some((s) => s.includes('DeepSeek Flash')))
+  afterRecBtns.length >= 1 &&
+  secondPairLabel !== firstPairLabel &&
+  tabUi.texts(afterRecTree).some((s) => s.includes('2/')))
+
+// 验证「换一批」按钮可切换推荐候选
+const shuffleBtn = tabUi.findAll(afterRecTree, (n) => n.type === 'button' && tabUi.texts(n).includes('换一批'))[0]
+t('推荐区域包含「换一批」按钮并可切换候选', Boolean(shuffleBtn))
+shuffleBtn?.props?.onClick?.()
+const afterShuffleTree = tabUi.render(tabUi.ui.OrchestratorTab)
+const afterShuffleBtns = tabUi.findAll(afterShuffleTree, (n) => tabUi.hasClass(n, 'dmp-orch-rec'))
+t('点击「换一批」后推荐卡片文案发生变化',
+  tabUi.texts(afterShuffleBtns[0]).join(' ') !== secondPairLabel)
 
 // 验证打开可搜索模型下拉框并按关键词过滤
 const comboBtns = tabUi.findAll(afterRecTree, (n) => tabUi.hasClass(n, 'dmp-combo-btn'))

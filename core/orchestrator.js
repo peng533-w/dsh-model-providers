@@ -1627,6 +1627,44 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
     return structuredClone(out)
   }
 
+  function getRoutingContext(sessionId = '') {
+    const sid = String(sessionId || '').trim()
+    if (!config.enabled || !sid) return { enabled: config.enabled === true, active: false, sessionId: sid }
+    const st = getSessionState(sid)
+    if (!st.active) return { enabled: true, active: false, sessionId: sid }
+    const preset = getPresetById(st.presetId)
+    return {
+      enabled: true,
+      active: true,
+      sessionId: sid,
+      phase: st.phase || 'plan',
+      presetId: preset?.id || st.presetId,
+      presetName: preset?.name || '',
+      planner: preset?.planner || { provider: '', model: '' },
+      executor: preset?.executor || { provider: '', model: '' },
+      compactHandoff: preset?.compactHandoff !== false,
+    }
+  }
+
+  function getAllActiveRoutes() {
+    const presets = config.enabled
+      ? config.presets.filter((p) => isPresetConfigured(p)).map((p) => ({
+          id: p.id,
+          name: p.name,
+          planner: { provider: p.planner?.provider || '', model: p.planner?.model || '' },
+          executor: { provider: p.executor?.provider || '', model: p.executor?.model || '' },
+          compactHandoff: p.compactHandoff !== false,
+        }))
+      : []
+    let activeSessions = 0
+    for (const st of sessions.values()) if (st?.active) activeSessions += 1
+    return {
+      enabled: config.enabled === true,
+      activeSessions,
+      presets,
+    }
+  }
+
   function dispose() {
     disposed = true
     unmountRuntime()
@@ -1642,6 +1680,8 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
     upsertPreset,
     deletePreset,
     getStatus,
+    getRoutingContext,
+    getAllActiveRoutes,
     setSessionState,
     listAvailableModels,
     invalidateModelsCache,
