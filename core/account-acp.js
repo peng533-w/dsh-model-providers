@@ -402,7 +402,7 @@ export function createAccountAcp ({ modelHome = '', env = process.env, launch = 
       const init = await rpc('initialize', {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: 'dsh-model-providers', version: '1.21.29' },
+        clientInfo: { name: 'dsh-model-providers', version: '1.24.0' },
       })
       if (init?.protocolVersion !== 1) throw new AccountError('该 CLI 不支持 ACP v1')
       supportsClose = !!init.agentCapabilities?.sessionCapabilities?.close

@@ -13,7 +13,7 @@ import { existsSync, readFileSync, readdirSync, statSync, appendFileSync, mkdirS
 import { readFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
-import { Readable } from 'node:stream'
+import { Readable, Writable } from 'node:stream'
 import { createRequire } from 'node:module'
 import { parseYaml } from './yaml-lite.js'
 import { writeJsonAtomic, readJsonSyncCached, onStoreWrite } from './store.js'
@@ -25,6 +25,20 @@ import { LAZY_SEARCH_TOOL, translateLazyToolCallsJson, createLazyToolStreamTrans
 import { createUsageTap, createGatewayUsageRecorder } from './gateway-usage.js'
 import { loadProviderSnapshot } from './providers/refresh.js'
 import { MEOO_AI_BASE, MEOO_COMPAT_PATH, MEOO_PROJECT_MODELS, discoverMeooProjectEnv, isIsolatedModelHome } from './providers/meoo.js'
+import { PROVIDER_CATALOG } from './catalog-data.js'
+import { createRequestTracer } from './request-trace.js'
+import { createSmartRouter, normalizeSmartRouterConfig, deriveSessionStickyKey, buildCreditUrgencyMap } from './smart-router.js'
+import {
+  injectAnthropicCacheBreakpoints,
+  injectOpenAICacheBreakpoints,
+  anthropicToOpenAIChat,
+  openAIChatToAnthropicJson,
+  createOpenAIToAnthropicSseTranslator,
+} from './anthropic-messages.js'
+import { providerHealth, classifyUpstreamStatus, parseRetryAfterSec } from './providers/resilience.js'
+
+const CATALOG_BASE_MAP = new Map(PROVIDER_CATALOG.map((m) => [m.id, m.base || '']))
+const SHARED_SMART_ROUTER = createSmartRouter()
 
 const requireNode = createRequire(import.meta.url)
 const MAX_BODY_BYTES = 16 * 1024 * 1024
@@ -623,9 +637,10 @@ export function loadChannelEntries (modelHome, dshHome, accounts = createAccount
   const accountNames = new Set(accountEntries.map((e) => e.name))
 
   // 5) 渠道直连转发（千问办公 / Qoder / Trae，含双区）——若某渠道已启用官方 ACP/账号路由，则优先走账号路由
-  // trae/* 直连默认收起（保留 config.exposeTraeDirect 开关手动开启），默认只露出 trae-cdp 通道
+  // trae/* 直连默认收起（保留 config.exposeTraeDirect 开关手动开启），默认只露出 trae-cdp 通道；企业版由 traeEnableEnterprise 控制
   const exposeTraeDirect = cfg.exposeTraeDirect === true
-  const isHiddenTraeDirect = (name) => !exposeTraeDirect && (name === 'trae' || name === 'trae-global')
+  const enableTraeEnterprise = cfg.traeEnableEnterprise === true
+  const isHiddenTraeDirect = (name) => (!exposeTraeDirect && (name === 'trae' || name === 'trae-global')) || (!enableTraeEnterprise && name === 'trae-enterprise')
   for (const p of loadProviderSnapshot(modelHome)) {
     if (disabled.has(p.name) || accountNames.has(p.name) || isHiddenTraeDirect(p.name)) continue
     const models = cleanModelList(p.name, p.models, p.displayPrefix || p.label || p.name, modelOpts)
@@ -738,8 +753,9 @@ export function loadGatewaySnapshot (modelHome, dshHome = '', accounts, opts) {
   for (const [sid, info] of Object.entries(akMap)) {
     if (seenNames.has(sid) || disabled.has(sid) || isAccountProvider(sid)) continue
     const key = String(info?.key || '').trim()
-    const baseUrl = String(info?.base || '').trim().replace(/\/+$/, '')
-    if (!key || !baseUrl || !/^https?:\/\//i.test(baseUrl)) continue
+    const allowEmpty = info?.allowEmptyKey === true
+    const baseUrl = String(info?.base || CATALOG_BASE_MAP.get(sid) || '').trim().replace(/\/+$/, '')
+    if ((!key && !allowEmpty) || !baseUrl || !/^https?:\/\//i.test(baseUrl)) continue
     const models = cleanModelList(sid, cfg?.dshModels?.[sid], sid, { metaDoc, dshModelContext, healthMaxTokens })
     entries.push({ name: sid, label: sid, baseUrl, key, models })
     seenNames.add(sid)
@@ -753,6 +769,16 @@ export function loadGatewaySnapshot (modelHome, dshHome = '', accounts, opts) {
     if (seenNames.has(ch.name)) continue
     entries.push(ch)
     seenNames.add(ch.name)
+  }
+  const smartCfg = normalizeSmartRouterConfig(cfg.smartRouter)
+  const snapWaste = readJsonSync(join(modelHome, 'credit-waste-snapshot.json'), null)
+  const creditUrgencyMap = buildCreditUrgencyMap(snapWaste?.entries || null)
+  if (smartCfg.enabled && !seenNames.has('smart')) {
+    const smartEntry = SHARED_SMART_ROUTER.buildGatewayEntry(entries, smartCfg)
+    if (smartEntry) {
+      entries.push(smartEntry)
+      seenNames.add('smart')
+    }
   }
   const modelsData = []
   const seenModels = new Set()
@@ -768,6 +794,8 @@ export function loadGatewaySnapshot (modelHome, dshHome = '', accounts, opts) {
     entries,
     accessKeys,
     gatewayKey: String(secrets.gatewayKey || '').trim(),
+    smartRouterConfig: smartCfg,
+    creditUrgencyMap,
     codexAliasToDefault: cfg.codexAliasToDefault === true,
     codexDefaultModel: String(cfg.codexDefaultModel || '').trim(),
     codexModelMap: (cfg.codexModelMap && typeof cfg.codexModelMap === 'object' && !Array.isArray(cfg.codexModelMap)) ? cfg.codexModelMap : {},
@@ -795,7 +823,15 @@ export function loadGatewaySnapshot (modelHome, dshHome = '', accounts, opts) {
 }
 
 export function channelExtraProviders (modelHome, dshHome, accounts) {
-  return loadChannelEntries(modelHome, dshHome, accounts).map((ch) => ({
+  const base = loadChannelEntries(modelHome, dshHome, accounts)
+  const cfg = readJsonSync(join(modelHome, 'config.json'), {}) || {}
+  const smartCfg = normalizeSmartRouterConfig(cfg.smartRouter)
+  const list = [...base]
+  if (smartCfg.enabled) {
+    const smartEntry = SHARED_SMART_ROUTER.buildGatewayEntry(base, smartCfg)
+    if (smartEntry) list.push(smartEntry)
+  }
+  return list.map((ch) => ({
     id: ch.name,
     label: ch.label || ch.name,
     models: ch.models.map((m) => ({
@@ -1176,6 +1212,8 @@ export function createLocalGateway ({
   const semaphores = new Map()
   const snapshotOpts = codeartsBaseUrl ? { codeartsBaseUrl } : undefined
   const usageRecorder = modelHome ? createGatewayUsageRecorder({ modelHome }) : null
+  const requestTracer = createRequestTracer({ capacity: 30 })
+  const smartRouter = createSmartRouter({ health: providerHealth })
 
   function resolveCallVia (req, baseVia) {
     const h = req?.headers
@@ -1369,7 +1407,7 @@ export function createLocalGateway ({
   function checkAuth (req, snap) {
     const auth = String(req.headers.authorization || '').trim()
     const m = /^bearer\s+(.+)$/i.exec(auth)
-    const tok = m ? m[1].trim() : ''
+    const tok = m ? m[1].trim() : String(req.headers['x-api-key'] || '').trim()
     if (!tok) return false
     const diskKeys = Array.isArray(snap?.accessKeys) ? snap.accessKeys : (Array.isArray(snap) ? snap : [])
     const diskGwKey = snap && !Array.isArray(snap) ? String(snap.gatewayKey || '').trim() : ''
@@ -1378,386 +1416,481 @@ export function createLocalGateway ({
     return valid.some((k) => safeEq(tok, k))
   }
 
-  async function handleProxy (req, res, suffix, snap) {
-    let rawBuf
-    try {
-      rawBuf = await readReqBody(req)
-    } catch {
-      return writeJson(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } })
-    }
-    let payload
-    try {
-      payload = JSON.parse(rawBuf.toString('utf8'))
-    } catch {
-      return writeJson(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } })
-    }
-    const target = resolveUpstreamModel(snap.entries, payload?.model)
-    if (!target) {
-      return writeJson(res, 404, { error: { message: `Model not found: ${String(payload?.model || '')}`, type: 'not_found_error' } })
-    }
-    if (visionBridge?.isEnabled?.()) {
-      try {
-        const vbRes = await visionBridge.rewriteChatPayload(payload, { target, headers: req.headers })
-        if (vbRes?.bridged > 0) {
-          payload = vbRes.payload
-          res.setHeader('X-Dmp-Vision-Bridged', String(vbRes.bridged))
-          res.setHeader('X-Dmp-Vision-Cache-Hits', String(vbRes.cacheHits || 0))
+  function makeBufferedFailureInterceptor (realRes, canRetryMore) {
+    let buffered = false
+    let committed = false
+    let status = 200
+    let headers = {}
+    const chunks = []
+    let finishResolve = null
+    const donePromise = new Promise((r) => { finishResolve = r })
+    const proxy = {
+      get headersSent () { return committed ? realRes.headersSent : buffered },
+      get writableEnded () { return committed ? realRes.writableEnded : false },
+      get writableFinished () { return committed ? realRes.writableFinished : false },
+      get destroyed () { return realRes.destroyed },
+      setHeader (k, v) { if (!committed) headers[k] = v; else if (!realRes.headersSent) realRes.setHeader(k, v) },
+      removeHeader (k) { if (!committed) delete headers[k]; else if (!realRes.headersSent) realRes.removeHeader(k) },
+      on (ev, fn) { return realRes.on(ev, fn) },
+      once (ev, fn) { return realRes.once(ev, fn) },
+      off (ev, fn) { return realRes.off(ev, fn) },
+      writeHead (st, hd) {
+        status = Number(st) || 200
+        if (hd && typeof hd === 'object') headers = { ...headers, ...hd }
+        if (status >= 400 && canRetryMore) {
+          buffered = true
+          return proxy
         }
-      } catch { /* bridge failure should not crash gateway */ }
+        committed = true
+        if (!realRes.headersSent) realRes.writeHead(status, headers)
+        return proxy
+      },
+      write (chunk) {
+        if (buffered) { chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ''))); return true }
+        if (!committed) { committed = true; if (!realRes.headersSent) realRes.writeHead(status, headers) }
+        return realRes.write(chunk)
+      },
+      end (tail) {
+        if (buffered) {
+          if (tail) chunks.push(Buffer.isBuffer(tail) ? tail : Buffer.from(String(tail || '')))
+          finishResolve({ retry: true, status, text: Buffer.concat(chunks).toString('utf8') })
+          return proxy
+        }
+        if (!committed) { committed = true; if (!realRes.headersSent) realRes.writeHead(status, headers) }
+        realRes.end(tail)
+        finishResolve({ retry: false, status })
+        return proxy
+      },
     }
+    return {
+      proxy,
+      getStatus: () => status,
+      wasCommitted: () => committed,
+      wasBufferedFailure: () => buffered,
+      getBufferedError: () => Buffer.concat(chunks).toString('utf8'),
+      getHeaders: () => headers,
+      done: () => donePromise,
+    }
+  }
+
+  async function handleProxy (req, res, suffix, snap, opts = {}) {
+    let rawBuf
+    let payload
+    if (opts.preParsedPayload) {
+      payload = opts.preParsedPayload
+    } else {
+      try {
+        rawBuf = await readReqBody(req)
+      } catch {
+        return writeJson(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } })
+      }
+      try {
+        payload = JSON.parse(rawBuf.toString('utf8'))
+      } catch {
+        return writeJson(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } })
+      }
+    }
+    const requestedModel = String(payload?.model || '')
+    const initialTarget = resolveUpstreamModel(snap.entries, requestedModel)
+    if (!initialTarget) {
+      return writeJson(res, 404, { error: { message: `Model not found: ${requestedModel}`, type: 'not_found_error' } })
+    }
+    let smartGroupId = ''
+    let smartStickyKey = ''
+    let candidateList = null
+    if (initialTarget.entry?.isSmartRouter) {
+      smartStickyKey = deriveSessionStickyKey(payload, req.headers)
+      const resolved = smartRouter.resolveCandidates({
+        requestedModel,
+        entries: snap.entries,
+        cfg: snap.smartRouterConfig,
+        creditUrgencyMap: snap.creditUrgencyMap,
+        sessionKey: smartStickyKey,
+        resolveFn: resolveUpstreamModel,
+      })
+      smartGroupId = resolved.groupId
+      candidateList = resolved.candidates.slice(0, 4)
+      if (!candidateList.length) {
+        return writeJson(res, 503, { error: { message: `No healthy upstream model available for ${requestedModel}`, type: 'upstream_error' } })
+      }
+    } else {
+      candidateList = [{ target: initialTarget, alias: initialTarget.model?.alias || requestedModel, provider: initialTarget.entry.name, stickyHit: false, creditUrgencyRouted: false }]
+    }
+
+    const wantStream = payload?.stream === true
+    const startedAt = Date.now()
     const isInternalCall = String(req.headers['x-dmp-vision-internal'] || '').trim() === '1'
       || String(req.headers['x-dmp-web-internal'] || '').trim() === '1'
       || String(req.headers['x-dmp-token-saver-internal'] || '').trim() === '1'
-    let lazyMap = null
-    let tsSessKey = ''
-    if (tokenSaver && !isInternalCall) {
-      try {
-        tsSessKey = String(req.headers['x-session-id'] || req.headers['x-dsh-session-id'] || payload?.session_id || target?.entry?.name || 'default')
-        const tsRes = tokenSaver.analyzeAndRewriteChatPayload(payload, { sessionKey: tsSessKey })
-        if (tsRes?.modified && tsRes.payload) payload = tsRes.payload
-        if (tsRes?.savedChars > 0) res.setHeader('X-Dmp-Token-Saved-Chars', String(tsRes.savedChars))
-        if (tsRes?.lazyActive) {
-          const dm = tokenSaver.getDeferredTools?.(tsSessKey)
-          if (dm instanceof Map && dm.size > 0) {
-            lazyMap = dm
-            res.setHeader('X-Dmp-Lazy-Tools', String(dm.size))
-          }
-        }
-      } catch { /* token-saver failure should never break gateway */ }
-    }
-    const wantStream = payload?.stream === true
-    const startedAt = Date.now()
-    const modelAlias = target.model?.alias || String(payload?.model || target.upstreamModel || '')
-    if (target.entry.account) {
-      return serveAccountChat({
-        req, res, body: payload, responses: false, target, routes: accounts, writeJson,
-        onUsage: (u, failed) => recordCall({ entry: target.entry, modelAlias, usage: u, startedAt, failed, via: resolveCallVia(req, 'gateway-account') }),
-      })
-    }
-    const upstreamStream = target.entry.forceStream ? true : wantStream
+    const skipTrace = opts.skipTrace === true
 
-    const buildSearchFollowUpMessages = (baseMsgs, assistantContent, searchCalls) => {
-      const assistantTcs = searchCalls.map((sc) => ({
-        id: sc.id,
-        type: 'function',
-        function: { name: LAZY_SEARCH_TOOL, arguments: JSON.stringify(sc.args || {}) },
-      }))
-      const toolMsgs = searchCalls.map((sc) => {
-        const resObj = tokenSaver.searchDeferredTools(tsSessKey, sc.args?.query || '', sc.args?.limit || 6)
-        return { role: 'tool', tool_call_id: sc.id, content: JSON.stringify(resObj) }
-      })
-      return [
-        ...(Array.isArray(baseMsgs) ? baseMsgs : []),
-        { role: 'assistant', content: assistantContent || null, tool_calls: assistantTcs },
-        ...toolMsgs,
-      ]
-    }
+    const failoverFrom = []
+    let savedCharsTotal = 0
+    let lazyToolsCount = 0
+    let visionBridgedCount = 0
+    let anthropicCacheCount = Number(opts.anthropicCacheCount) || 0
 
-    const runLazySseSink = (rawRes, map) => {
-      const tr = createLazyToolStreamTranslator(map)
-      let buf = ''
-      let assistantText = ''
-      const flushLine = (line) => {
-        const t = line.trim()
-        if (!t.startsWith('data:')) return
-        const data = t.slice(5).trim()
-        if (!data || data === '[DONE]') return
+    const runSingleCandidate = async (cand, candRes, isLastCandidate) => {
+      const target = cand.target
+      let curReqPayload = payload
+      if (visionBridge?.isEnabled?.()) {
         try {
-          const chunk = JSON.parse(data)
-          const dc = chunk?.choices?.[0]?.delta?.content
-          if (typeof dc === 'string') assistantText += dc
-          for (const frame of tr.pushChunk(chunk)) {
-            if (!rawRes.writableEnded && !rawRes.destroyed) rawRes.write(frame)
+          const vbRes = await visionBridge.rewriteChatPayload(curReqPayload, { target, headers: req.headers })
+          if (vbRes?.bridged > 0) {
+            curReqPayload = vbRes.payload
+            visionBridgedCount += vbRes.bridged
+            if (!candRes.headersSent) candRes.setHeader?.('X-Dmp-Vision-Bridged', String(vbRes.bridged))
+            if (!candRes.headersSent) candRes.setHeader?.('X-Dmp-Vision-Cache-Hits', String(vbRes.cacheHits || 0))
           }
-        } catch { /* skip partial chunk */ }
+        } catch { /* bridge failure should not crash gateway */ }
       }
-      return {
-        get headersSent () { return rawRes.headersSent },
-        get writableEnded () { return rawRes.writableEnded },
-        get writableFinished () { return rawRes.writableFinished },
-        get destroyed () { return rawRes.destroyed },
-        setHeader (k, v) { if (!rawRes.headersSent) rawRes.setHeader(k, v) },
-        removeHeader (k) { if (!rawRes.headersSent) rawRes.removeHeader(k) },
-        once (ev, fn) { return rawRes.once(ev, fn) },
-        off (ev, fn) { return rawRes.off(ev, fn) },
-        writeHead (status, headers) { if (!rawRes.headersSent) rawRes.writeHead(status, headers) },
-        write (chunk) {
-          buf += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '')
-          const lines = buf.split(/\r?\n/)
-          buf = lines.pop() || ''
-          for (const line of lines) flushLine(line)
-          return true
-        },
-        end (tail) {
-          if (tail) this.write(tail)
-          if (buf.trim()) { flushLine(buf); buf = '' }
-          for (const frame of tr.finish()) {
-            if (!rawRes.writableEnded && !rawRes.destroyed) rawRes.write(frame)
-          }
-          return tr.getSearchCalls()
-        },
-        finishStream () {
-          if (!rawRes.writableEnded && !rawRes.destroyed) {
-            rawRes.write('data: [DONE]\n\n')
-            rawRes.end()
-          }
-        },
-        getSearchCalls: () => tr.getSearchCalls(),
-        getTranslatedCount: () => tr.getTranslatedCount(),
-        getAssistantText: () => assistantText,
-      }
-    }
-
-    const executeAttempt = async (curPayload, hop) => {
-      if (target.entry.adapterName) {
-        const serve = await loadAdapterServe(target.entry.adapterName)
-        if (typeof serve !== 'function') {
-          return writeJson(res, 503, { error: { message: `渠道转发适配器不可用：${target.entry.adapterName}`, type: 'adapter_unavailable' } })
-        }
-        const guard = createStreamGuard(res, idleTimeoutMs, maxDurationMs)
-        const tap = createUsageTap({ isStream: wantStream || upstreamStream })
-        let reqFailed = false
-        let deferredFollowUp = null
-        const tapWriteJson = (r, status, bodyObj) => {
-          if (status >= 200 && status < 300) tap.observeObject(bodyObj)
-          else if (status >= 400) reqFailed = true
-          if (lazyMap && status === 200 && !wantStream && bodyObj) {
-            const tr = translateLazyToolCallsJson(bodyObj, lazyMap)
-            tokenSaver.recordLazyActivity({ searches: tr.searchCalls.length, translated: tr.translated })
-            if (tr.searchCalls.length > 0 && hop < 2) {
-              deferredFollowUp = {
-                searchCalls: tr.searchCalls,
-                assistantContent: bodyObj?.choices?.[0]?.message?.content || '',
-              }
-              return undefined
-            }
-            return writeJson(res, status, tr.body)
-          }
-          return writeJson(r, status, bodyObj)
-        }
-        const lazySink = (lazyMap && wantStream) ? runLazySseSink(res, lazyMap) : null
-        const outTarget = lazySink
-          ? {
-              get headersSent () { return lazySink.headersSent },
-              get writableEnded () { return lazySink.writableEnded },
-              get writableFinished () { return lazySink.writableFinished },
-              get destroyed () { return lazySink.destroyed },
-              setHeader: (k, v) => lazySink.setHeader(k, v),
-              removeHeader: (k) => lazySink.removeHeader(k),
-              once: (ev, fn) => lazySink.once(ev, fn),
-              off: (ev, fn) => lazySink.off(ev, fn),
-              writeHead: (st, hd) => lazySink.writeHead(st, hd),
-              write: (chunk) => { guard.touch(); if (!reqFailed) tap.push(chunk); return lazySink.write(chunk) },
-              end: (tail) => {
-                const calls = lazySink.end(tail)
-                tokenSaver.recordLazyActivity({ searches: calls.length, translated: lazySink.getTranslatedCount() })
-                if (calls.length > 0 && hop < 2) {
-                  deferredFollowUp = { searchCalls: calls, assistantContent: lazySink.getAssistantText() }
-                  return
-                }
-                lazySink.finishStream()
-              },
-            }
-          : createTapResProxy(res, tap, (st) => { if (st >= 400) reqFailed = true })
+      let lazyMap = null
+      let tsSessKey = ''
+      if (tokenSaver && !isInternalCall) {
         try {
-          // 快照里的凭据序列化在 entry.credentials，适配器统一从 entry.adapter.credentials 取
-          const adapterEntry = {
-            ...target.entry,
-            adapter: { ...(target.entry.adapter || {}), credentials: target.entry.adapter?.credentials || target.entry.credentials || {} },
+          tsSessKey = String(req.headers['x-session-id'] || req.headers['x-dsh-session-id'] || curReqPayload?.session_id || target?.entry?.name || 'default')
+          const tsRes = tokenSaver.analyzeAndRewriteChatPayload(curReqPayload, { sessionKey: tsSessKey })
+          if (tsRes?.modified && tsRes.payload) curReqPayload = tsRes.payload
+          if (tsRes?.savedChars > 0) {
+            savedCharsTotal += tsRes.savedChars
+            if (!candRes.headersSent) candRes.setHeader?.('X-Dmp-Token-Saved-Chars', String(tsRes.savedChars))
           }
-          await serve({
-            payload: { ...curPayload, model: target.upstreamModel },
-            entry: adapterEntry,
-            model: target.model,
-            res: outTarget,
-            writeJson: tapWriteJson,
-            log: createBridgeLogger(target),
-            signal: guard.signal,
-            touch: guard.touch,
-          })
-        } catch (e) {
-          reqFailed = true
-          throw e
-        } finally {
-          recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway-adapter') })
-          guard.dispose()
-        }
-        if (deferredFollowUp) {
-          const nextMsgs = buildSearchFollowUpMessages(curPayload.messages, deferredFollowUp.assistantContent, deferredFollowUp.searchCalls)
-          return executeAttempt({ ...curPayload, messages: nextMsgs }, hop + 1)
-        }
-        return undefined
+          if (tsRes?.lazyActive) {
+            const dm = tokenSaver.getDeferredTools?.(tsSessKey)
+            if (dm instanceof Map && dm.size > 0) {
+              lazyMap = dm
+              lazyToolsCount = dm.size
+              if (!candRes.headersSent) candRes.setHeader?.('X-Dmp-Lazy-Tools', String(dm.size))
+            }
+          }
+        } catch { /* token-saver failure should never break gateway */ }
       }
-      const reKey = `${target.entry.baseUrl}|${target.upstreamModel}`
-      const cleanPayload = normalizeChatPayload(curPayload, target.entry, target.upstreamModel, target.model)
-      if (noReasoningEffortChatKeys.has(reKey)) {
-        delete cleanPayload.reasoning_effort
-        delete cleanPayload.reasoning
+      if (snap.smartRouterConfig?.anthropicCacheBreakpoints && !isInternalCall) {
+        const bpRes = injectOpenAICacheBreakpoints(curReqPayload, target.entry.name)
+        if (bpRes.injectedCount > 0) {
+          curReqPayload = bpRes.payload
+          anthropicCacheCount += bpRes.injectedCount
+        }
       }
-      const upstreamUrl = `${target.entry.baseUrl}${suffix}`
-      const guard = createStreamGuard(res, idleTimeoutMs, maxDurationMs)
-      const tap = createUsageTap({ isStream: wantStream || upstreamStream })
-      const maxConc = target.entry.signKind === 'huawei' ? codeartsMaxConcurrent : (Number(target.entry.maxConcurrent) || 0)
-      let releaseSlot = () => {}
-      let activeStream = null
-      let activeReader = null
-      let readerDone = false
-      let reqFailed = false
-      let deferredFollowUp = null
-      try {
-        releaseSlot = await acquireProviderSlot(target.entry.name, maxConc, guard.signal)
-        let result = await fetchWithHuaweiRetry({
-          entry: target.entry,
-          url: upstreamUrl,
-          body: JSON.stringify(cleanPayload),
-          upstreamStream,
-          signal: guard.signal,
-          touch: guard.touch,
-          peekSse: wantStream,
+      const modelAlias = target.model?.alias || String(curReqPayload?.model || target.upstreamModel || '')
+      let ttftMs = null
+      let finalStatus = 200
+      let finalError = ''
+      let lastUsage = null
+      const markFirstByte = () => { if (ttftMs === null) ttftMs = Math.max(0, Date.now() - startedAt) }
+
+      const canRetryMore = !isLastCandidate
+      const interceptor = candidateList.length > 1 ? makeBufferedFailureInterceptor(candRes, canRetryMore) : null
+      const sinkRes = interceptor ? interceptor.proxy : candRes
+
+      const smartHeaders = () => {
+        if (smartGroupId && !sinkRes.headersSent) {
+          sinkRes.setHeader?.('X-Dmp-Smart-Target', cand.alias)
+          if (failoverFrom.length) sinkRes.setHeader?.('X-Dmp-Smart-Failover', failoverFrom.join(','))
+          if (cand.stickyHit) sinkRes.setHeader?.('X-Dmp-Smart-Sticky', '1')
+          if (cand.creditUrgencyRouted) sinkRes.setHeader?.('X-Dmp-Smart-Credit-Urgency', '1')
+        }
+      }
+
+      const traceWriteJson = (r, st, bodyObj) => {
+        finalStatus = Number(st) || 200
+        if (finalStatus >= 400) {
+          finalError = String(bodyObj?.error?.message || bodyObj?.message || `HTTP ${finalStatus}`)
+        } else {
+          markFirstByte()
+          smartHeaders()
+        }
+        return writeJson(r, st, bodyObj)
+      }
+
+      if (target.entry.account) {
+        await serveAccountChat({
+          req, res: sinkRes, body: curReqPayload, responses: false, target, routes: accounts, writeJson: traceWriteJson,
+          onUsage: (u, failed) => {
+            lastUsage = u
+            recordCall({ entry: target.entry, modelAlias, usage: u, startedAt, failed, via: resolveCallVia(req, 'gateway-account') })
+          },
         })
-        const firstErrStatus = result.sseError?.status || result.up?.status || 0
-        if (firstErrStatus === 400 && (cleanPayload.reasoning_effort !== undefined || cleanPayload.reasoning !== undefined)) {
-          if (!result.sseError && result.errText === null && result.up && !result.up.ok) {
-            const readErr = await result.up.text().catch(() => '')
-            result = { ...result, errText: readErr }
+        if (interceptor?.wasBufferedFailure()) {
+          return { retry: true, status: interceptor.getStatus(), error: interceptor.getBufferedError() }
+        }
+        if (!skipTrace) {
+          const u = lastUsage || {}
+          requestTracer.record({
+            route: '/v1/chat/completions', requestedModel, provider: target.entry.name, model: modelAlias,
+            failoverFrom, stickyHit: cand.stickyHit, creditUrgencyRouted: cand.creditUrgencyRouted,
+            status: finalStatus, ttftMs, totalMs: Date.now() - startedAt, stream: wantStream,
+            promptTokens: u.prompt || u.prompt_tokens || 0, cachedTokens: u.cached || 0, outputTokens: u.output || u.completion_tokens || 0,
+            savedChars: savedCharsTotal, lazyTools: lazyToolsCount, visionBridged: visionBridgedCount, anthropicCache: anthropicCacheCount, error: finalError,
+          })
+        }
+        return { retry: false, status: finalStatus }
+      }
+
+      const upstreamStream = target.entry.forceStream ? true : wantStream
+
+      const buildSearchFollowUpMessages = (baseMsgs, assistantContent, searchCalls) => {
+        const assistantTcs = searchCalls.map((sc) => ({
+          id: sc.id,
+          type: 'function',
+          function: { name: LAZY_SEARCH_TOOL, arguments: JSON.stringify(sc.args || {}) },
+        }))
+        const toolMsgs = searchCalls.map((sc) => {
+          const resObj = tokenSaver.searchDeferredTools(tsSessKey, sc.args?.query || '', sc.args?.limit || 6)
+          return { role: 'tool', tool_call_id: sc.id, content: JSON.stringify(resObj) }
+        })
+        return [
+          ...(Array.isArray(baseMsgs) ? baseMsgs : []),
+          { role: 'assistant', content: assistantContent || null, tool_calls: assistantTcs },
+          ...toolMsgs,
+        ]
+      }
+
+      const runLazySseSink = (rawRes, map) => {
+        const tr = createLazyToolStreamTranslator(map)
+        let buf = ''
+        let assistantText = ''
+        const flushLine = (line) => {
+          const t = line.trim()
+          if (!t.startsWith('data:')) return
+          const data = t.slice(5).trim()
+          if (!data || data === '[DONE]') return
+          try {
+            const chunk = JSON.parse(data)
+            const dc = chunk?.choices?.[0]?.delta?.content
+            if (typeof dc === 'string') assistantText += dc
+            for (const frame of tr.pushChunk(chunk)) {
+              if (!rawRes.writableEnded && !rawRes.destroyed) rawRes.write(frame)
+            }
+          } catch { /* skip partial chunk */ }
+        }
+        return {
+          get headersSent () { return rawRes.headersSent },
+          get writableEnded () { return rawRes.writableEnded },
+          get writableFinished () { return rawRes.writableFinished },
+          get destroyed () { return rawRes.destroyed },
+          setHeader (k, v) { if (!rawRes.headersSent) rawRes.setHeader(k, v) },
+          removeHeader (k) { if (!rawRes.headersSent) rawRes.removeHeader(k) },
+          once (ev, fn) { return rawRes.once(ev, fn) },
+          off (ev, fn) { return rawRes.off(ev, fn) },
+          writeHead (status, headers) { if (!rawRes.headersSent) rawRes.writeHead(status, headers) },
+          write (chunk) {
+            buf += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '')
+            const lines = buf.split(/\r?\n/)
+            buf = lines.pop() || ''
+            for (const line of lines) flushLine(line)
+            return true
+          },
+          end (tail) {
+            if (tail) this.write(tail)
+            if (buf.trim()) { flushLine(buf); buf = '' }
+            for (const frame of tr.finish()) {
+              if (!rawRes.writableEnded && !rawRes.destroyed) rawRes.write(frame)
+            }
+            return tr.getSearchCalls()
+          },
+          finishStream () {
+            if (!rawRes.writableEnded && !rawRes.destroyed) {
+              rawRes.write('data: [DONE]\n\n')
+              rawRes.end()
+            }
+          },
+          getSearchCalls: () => tr.getSearchCalls(),
+          getTranslatedCount: () => tr.getTranslatedCount(),
+          getAssistantText: () => assistantText,
+        }
+      }
+
+      const executeAttempt = async (curPayload, hop) => {
+        if (target.entry.adapterName) {
+          const serve = await loadAdapterServe(target.entry.adapterName)
+          if (typeof serve !== 'function') {
+            finalStatus = 503
+            finalError = `adapter unavailable: ${target.entry.adapterName}`
+            return traceWriteJson(sinkRes, 503, { error: { message: `渠道转发适配器不可用：${target.entry.adapterName}`, type: 'adapter_unavailable' } })
           }
-          const firstErrMsg = String(result.sseError?.message || result.errText || '')
-          if (/reasoning|effort|unknown|unsupported|unrecognized|extra.?field|invalid.?param|param is invalid|InvalidParameter/i.test(firstErrMsg)) {
-            noReasoningEffortChatKeys.add(reKey)
-            delete cleanPayload.reasoning_effort
-            delete cleanPayload.reasoning
-            result = await fetchWithHuaweiRetry({
-              entry: target.entry,
-              url: upstreamUrl,
-              body: JSON.stringify(cleanPayload),
-              upstreamStream,
+          const guard = createStreamGuard(candRes, idleTimeoutMs, maxDurationMs)
+          const tap = createUsageTap({ isStream: wantStream || upstreamStream })
+          let reqFailed = false
+          let deferredFollowUp = null
+          const tapWriteJson = (r, status, bodyObj) => {
+            finalStatus = Number(status) || 200
+            if (finalStatus >= 200 && finalStatus < 300) { tap.observeObject(bodyObj); markFirstByte(); smartHeaders() }
+            else if (finalStatus >= 400) { reqFailed = true; finalError = String(bodyObj?.error?.message || `HTTP ${finalStatus}`) }
+            if (lazyMap && status === 200 && !wantStream && bodyObj) {
+              const tr = translateLazyToolCallsJson(bodyObj, lazyMap)
+              tokenSaver.recordLazyActivity({ searches: tr.searchCalls.length, translated: tr.translated })
+              if (tr.searchCalls.length > 0 && hop < 2) {
+                deferredFollowUp = {
+                  searchCalls: tr.searchCalls,
+                  assistantContent: bodyObj?.choices?.[0]?.message?.content || '',
+                }
+                return undefined
+              }
+              return writeJson(sinkRes, status, tr.body)
+            }
+            return writeJson(r, status, bodyObj)
+          }
+          const lazySink = (lazyMap && wantStream) ? runLazySseSink(sinkRes, lazyMap) : null
+          const outTarget = lazySink
+            ? {
+                get headersSent () { return lazySink.headersSent },
+                get writableEnded () { return lazySink.writableEnded },
+                get writableFinished () { return lazySink.writableFinished },
+                get destroyed () { return lazySink.destroyed },
+                setHeader: (k, v) => lazySink.setHeader(k, v),
+                removeHeader: (k) => lazySink.removeHeader(k),
+                once: (ev, fn) => lazySink.once(ev, fn),
+                off: (ev, fn) => lazySink.off(ev, fn),
+                writeHead: (st, hd) => { finalStatus = Number(st) || 200; if (finalStatus >= 400) reqFailed = true; else { markFirstByte(); smartHeaders() } lazySink.writeHead(st, hd) },
+                write: (chunk) => { guard.touch(); markFirstByte(); if (!reqFailed) tap.push(chunk); return lazySink.write(chunk) },
+                end: (tail) => {
+                  const calls = lazySink.end(tail)
+                  tokenSaver.recordLazyActivity({ searches: calls.length, translated: lazySink.getTranslatedCount() })
+                  if (calls.length > 0 && hop < 2) {
+                    deferredFollowUp = { searchCalls: calls, assistantContent: lazySink.getAssistantText() }
+                    return
+                  }
+                  lazySink.finishStream()
+                },
+              }
+            : createTapResProxy(sinkRes, tap, (st) => { finalStatus = Number(st) || 200; if (st >= 400) reqFailed = true; else { markFirstByte(); smartHeaders() } })
+          try {
+            const adapterEntry = {
+              ...target.entry,
+              adapter: { ...(target.entry.adapter || {}), credentials: target.entry.adapter?.credentials || target.entry.credentials || {} },
+            }
+            await serve({
+              payload: { ...curPayload, model: target.upstreamModel },
+              entry: adapterEntry,
+              model: target.model,
+              res: outTarget,
+              writeJson: tapWriteJson,
+              log: createBridgeLogger(target),
               signal: guard.signal,
               touch: guard.touch,
-              peekSse: wantStream,
             })
+          } catch (e) {
+            reqFailed = true
+            finalStatus = 502
+            finalError = String(e?.message || e)
+            throw e
+          } finally {
+            const u = tap.finish()
+            lastUsage = u
+            recordCall({ entry: target.entry, modelAlias, usage: u, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway-adapter') })
+            guard.dispose()
           }
+          if (deferredFollowUp) {
+            const nextMsgs = buildSearchFollowUpMessages(curPayload.messages, deferredFollowUp.assistantContent, deferredFollowUp.searchCalls)
+            return executeAttempt({ ...curPayload, messages: nextMsgs }, hop + 1)
+          }
+          return undefined
         }
-        const { up, exhaustedConcurrency, sseError, errText, ctype } = result
-        if (exhaustedConcurrency) {
-          reqFailed = true
-          return writeJson(res, 429, formatHuaweiConcurrency429(errText))
+        const reKey = `${target.entry.baseUrl}|${target.upstreamModel}`
+        const cleanPayload = normalizeChatPayload(curPayload, target.entry, target.upstreamModel, target.model)
+        if (noReasoningEffortChatKeys.has(reKey)) {
+          delete cleanPayload.reasoning_effort
+          delete cleanPayload.reasoning
         }
-        if (sseError) {
-          reqFailed = true
-          return writeJson(res, sseError.status, { error: { code: sseError.code, message: sseError.message, type: 'upstream_error' } })
-        }
-        if (errText !== null) {
-          reqFailed = up.status >= 400
-          if (!res.headersSent) res.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
-          res.end(errText)
-          return
-        }
-        if (result.reader) {
-          reqFailed = up.status >= 400
-          activeReader = result.reader
-          readerDone = !!result.readerDone
-          guard.onAbort(() => { try { result.reader.cancel().catch(() => {}) } catch { /* ignore */ } })
-          if (!res.headersSent) {
-            res.writeHead(up.status, {
-              'Content-Type': ctype,
-              'Cache-Control': 'no-cache, no-transform',
-              Connection: 'keep-alive',
-              'X-Accel-Buffering': 'no',
+        const upstreamUrl = `${target.entry.baseUrl}${suffix}`
+        const guard = createStreamGuard(candRes, idleTimeoutMs, maxDurationMs)
+        const tap = createUsageTap({ isStream: wantStream || upstreamStream })
+        const maxConc = target.entry.signKind === 'huawei' ? codeartsMaxConcurrent : (Number(target.entry.maxConcurrent) || 0)
+        let releaseSlot = () => {}
+        let activeStream = null
+        let activeReader = null
+        let readerDone = false
+        let reqFailed = false
+        let deferredFollowUp = null
+        try {
+          releaseSlot = await acquireProviderSlot(target.entry.name, maxConc, guard.signal)
+          let result = await fetchWithHuaweiRetry({
+            entry: target.entry,
+            url: upstreamUrl,
+            body: JSON.stringify(cleanPayload),
+            upstreamStream,
+            signal: guard.signal,
+            touch: guard.touch,
+            peekSse: wantStream,
+          })
+          const firstErrStatus = result.sseError?.status || result.up?.status || 0
+          if (firstErrStatus === 400 && (cleanPayload.reasoning_effort !== undefined || cleanPayload.reasoning !== undefined)) {
+            if (!result.sseError && result.errText === null && result.up && !result.up.ok) {
+              const readErr = await result.up.text().catch(() => '')
+              result = { ...result, errText: readErr }
+            }
+            const firstErrMsg = String(result.sseError?.message || result.errText || '')
+            if (/reasoning|effort|unknown|unsupported|unrecognized|extra.?field|invalid.?param|param is invalid|InvalidParameter/i.test(firstErrMsg)) {
+              noReasoningEffortChatKeys.add(reKey)
+              delete cleanPayload.reasoning_effort
+              delete cleanPayload.reasoning
+              result = await fetchWithHuaweiRetry({
+                entry: target.entry,
+                url: upstreamUrl,
+                body: JSON.stringify(cleanPayload),
+                upstreamStream,
+                signal: guard.signal,
+                touch: guard.touch,
+                peekSse: wantStream,
+              })
+            }
+          }
+          const { up, exhaustedConcurrency, sseError, errText, ctype } = result
+          if (exhaustedConcurrency) {
+            reqFailed = true; finalStatus = 429; finalError = String(errText || 'TM.00001041')
+            return traceWriteJson(sinkRes, 429, formatHuaweiConcurrency429(errText))
+          }
+          if (sseError) {
+            reqFailed = true; finalStatus = sseError.status; finalError = String(sseError.message || '')
+            return traceWriteJson(sinkRes, sseError.status, { error: { code: sseError.code, message: sseError.message, type: 'upstream_error' } })
+          }
+          if (errText !== null) {
+            reqFailed = up.status >= 400; finalStatus = up.status
+            if (reqFailed) finalError = String(errText || `HTTP ${up.status}`).slice(0, 160)
+            else { markFirstByte(); smartHeaders() }
+            if (!sinkRes.headersSent) sinkRes.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
+            sinkRes.end(errText)
+            return
+          }
+          if (result.reader) {
+            reqFailed = up.status >= 400; finalStatus = up.status
+            activeReader = result.reader
+            readerDone = !!result.readerDone
+            guard.onAbort(() => { try { result.reader.cancel().catch(() => {}) } catch { /* ignore */ } })
+            if (!reqFailed) { markFirstByte(); smartHeaders() }
+            if (!sinkRes.headersSent) {
+              sinkRes.writeHead(up.status, {
+                'Content-Type': ctype,
+                'Cache-Control': 'no-cache, no-transform',
+                Connection: 'keep-alive',
+                'X-Accel-Buffering': 'no',
+              })
+            }
+            const sink = (lazyMap && wantStream && !reqFailed) ? runLazySseSink(sinkRes, lazyMap) : null
+            const writeChunk = (u8) => new Promise((resolve) => {
+              if (sinkRes.writableEnded || sinkRes.destroyed || guard.signal.aborted) { resolve(); return }
+              if (sink) { sink.write(Buffer.from(u8)); resolve(); return }
+              const ok = sinkRes.write(Buffer.from(u8))
+              if (ok) { resolve(); return }
+              const done = () => { sinkRes.off?.('drain', done); sinkRes.off?.('close', done); resolve() }
+              sinkRes.once?.('drain', done)
+              sinkRes.once?.('close', done)
             })
-          }
-          const sink = (lazyMap && wantStream && !reqFailed) ? runLazySseSink(res, lazyMap) : null
-          const writeChunk = (u8) => new Promise((resolve) => {
-            if (res.writableEnded || res.destroyed || guard.signal.aborted) { resolve(); return }
-            if (sink) { sink.write(Buffer.from(u8)); resolve(); return }
-            const ok = res.write(Buffer.from(u8))
-            if (ok) { resolve(); return }
-            const done = () => { res.off('drain', done); res.off('close', done); resolve() }
-            res.once('drain', done)
-            res.once('close', done)
-          })
-          if (result.firstChunk && !guard.signal.aborted && !res.writableEnded) {
-            tap.push(result.firstChunk)
-            await writeChunk(result.firstChunk)
-          }
-          while (!readerDone && !guard.signal.aborted && !res.writableEnded) {
-            const { value, done } = await result.reader.read()
-            if (done) { readerDone = true; break }
-            guard.touch()
-            if (value) {
-              tap.push(value)
-              await writeChunk(value)
+            if (result.firstChunk && !guard.signal.aborted && !sinkRes.writableEnded) {
+              tap.push(result.firstChunk)
+              await writeChunk(result.firstChunk)
             }
-          }
-          if (sink) {
-            const calls = sink.end()
-            tokenSaver.recordLazyActivity({ searches: calls.length, translated: sink.getTranslatedCount() })
-            if (calls.length > 0 && hop < 2) {
-              deferredFollowUp = { searchCalls: calls, assistantContent: sink.getAssistantText() }
-            } else {
-              sink.finishStream()
+            while (!readerDone && !guard.signal.aborted && !sinkRes.writableEnded) {
+              const { value, done } = await result.reader.read()
+              if (done) { readerDone = true; break }
+              guard.touch()
+              if (value) {
+                tap.push(value)
+                await writeChunk(value)
+              }
             }
-          } else if (!res.writableEnded) res.end()
-          return
-        }
-        // 若上游返回 SSE 流但调用方要求非流式 JSON（含未标 forceStream 却强行流式的渠道如 LobsterAI），自动聚合 SSE 返回
-        if (up.ok && !wantStream && /text\/event-stream/i.test(ctype)) {
-          const sseText = await up.text()
-          const agg = aggregateSseToJson(sseText, target.upstreamModel)
-          tap.observeObject(agg)
-          if (lazyMap) {
-            const tr = translateLazyToolCallsJson(agg, lazyMap)
-            tokenSaver.recordLazyActivity({ searches: tr.searchCalls.length, translated: tr.translated })
-            if (tr.searchCalls.length > 0 && hop < 2) {
-              deferredFollowUp = { searchCalls: tr.searchCalls, assistantContent: agg?.choices?.[0]?.message?.content || '' }
-              return
-            }
-            return writeJson(res, 200, tr.body)
-          }
-          return writeJson(res, 200, agg)
-        }
-        if (lazyMap && up.ok && !wantStream) {
-          const rawJson = await up.text().catch(() => '')
-          let parsed = null
-          try { parsed = JSON.parse(rawJson) } catch { parsed = null }
-          if (parsed) {
-            tap.observeObject(parsed)
-            const tr = translateLazyToolCallsJson(parsed, lazyMap)
-            tokenSaver.recordLazyActivity({ searches: tr.searchCalls.length, translated: tr.translated })
-            if (tr.searchCalls.length > 0 && hop < 2) {
-              deferredFollowUp = { searchCalls: tr.searchCalls, assistantContent: parsed?.choices?.[0]?.message?.content || '' }
-              return
-            }
-            return writeJson(res, up.status, tr.body)
-          }
-          res.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
-          res.end(rawJson)
-          return
-        }
-        if (!up.body) {
-          const text = await up.text().catch(() => '')
-          reqFailed = up.status >= 400
-          if (!reqFailed) tap.push(text)
-          if (!res.headersSent) res.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
-          res.end(text)
-          return
-        }
-        reqFailed = up.status >= 400
-        if (!res.headersSent) {
-          res.writeHead(up.status, {
-            'Content-Type': ctype,
-            'Cache-Control': 'no-cache, no-transform',
-            ...(wantStream ? { Connection: 'keep-alive', 'X-Accel-Buffering': 'no' } : {}),
-          })
-        }
-        const nodeStream = Readable.fromWeb(up.body)
-        activeStream = nodeStream
-        guard.onAbort(() => { try { nodeStream.destroy() } catch { /* ignore */ } })
-        if (lazyMap && wantStream && !reqFailed) {
-          const sink = runLazySseSink(res, lazyMap)
-          nodeStream.on('data', (chunk) => { guard.touch(); tap.push(chunk); sink.write(chunk) })
-          nodeStream.on('error', () => { reqFailed = true; sink.finishStream() })
-          await new Promise((resolve) => {
-            nodeStream.once('end', () => {
+            if (sink) {
               const calls = sink.end()
               tokenSaver.recordLazyActivity({ searches: calls.length, translated: sink.getTranslatedCount() })
               if (calls.length > 0 && hop < 2) {
@@ -1765,45 +1898,282 @@ export function createLocalGateway ({
               } else {
                 sink.finishStream()
               }
-              resolve()
+            } else if (!sinkRes.writableEnded) sinkRes.end()
+            return
+          }
+          if (up.ok && !wantStream && /text\/event-stream/i.test(ctype)) {
+            const sseText = await up.text()
+            const agg = aggregateSseToJson(sseText, target.upstreamModel)
+            tap.observeObject(agg); markFirstByte(); smartHeaders()
+            if (lazyMap) {
+              const tr = translateLazyToolCallsJson(agg, lazyMap)
+              tokenSaver.recordLazyActivity({ searches: tr.searchCalls.length, translated: tr.translated })
+              if (tr.searchCalls.length > 0 && hop < 2) {
+                deferredFollowUp = { searchCalls: tr.searchCalls, assistantContent: agg?.choices?.[0]?.message?.content || '' }
+                return
+              }
+              return traceWriteJson(sinkRes, 200, tr.body)
+            }
+            return traceWriteJson(sinkRes, 200, agg)
+          }
+          if (lazyMap && up.ok && !wantStream) {
+            const rawJson = await up.text().catch(() => '')
+            let parsed = null
+            try { parsed = JSON.parse(rawJson) } catch { parsed = null }
+            if (parsed) {
+              tap.observeObject(parsed); markFirstByte(); smartHeaders()
+              const tr = translateLazyToolCallsJson(parsed, lazyMap)
+              tokenSaver.recordLazyActivity({ searches: tr.searchCalls.length, translated: tr.translated })
+              if (tr.searchCalls.length > 0 && hop < 2) {
+                deferredFollowUp = { searchCalls: tr.searchCalls, assistantContent: parsed?.choices?.[0]?.message?.content || '' }
+                return
+              }
+              return traceWriteJson(sinkRes, up.status, tr.body)
+            }
+            markFirstByte(); smartHeaders()
+            sinkRes.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
+            sinkRes.end(rawJson)
+            return
+          }
+          if (!up.body) {
+            const text = await up.text().catch(() => '')
+            reqFailed = up.status >= 400; finalStatus = up.status
+            if (!reqFailed) { tap.push(text); markFirstByte(); smartHeaders() }
+            else finalError = String(text || `HTTP ${up.status}`).slice(0, 160)
+            if (!sinkRes.headersSent) sinkRes.writeHead(up.status, { 'Content-Type': ctype, 'Cache-Control': 'no-store' })
+            sinkRes.end(text)
+            return
+          }
+          reqFailed = up.status >= 400; finalStatus = up.status
+          if (reqFailed) finalError = `HTTP ${up.status}`
+          else { markFirstByte(); smartHeaders() }
+          if (!sinkRes.headersSent) {
+            sinkRes.writeHead(up.status, {
+              'Content-Type': ctype,
+              'Cache-Control': 'no-cache, no-transform',
+              ...(wantStream ? { Connection: 'keep-alive', 'X-Accel-Buffering': 'no' } : {}),
             })
-            res.once('close', resolve)
+          }
+          const nodeStream = Readable.fromWeb(up.body)
+          activeStream = nodeStream
+          guard.onAbort(() => { try { nodeStream.destroy() } catch { /* ignore */ } })
+          if (lazyMap && wantStream && !reqFailed) {
+            const sink = runLazySseSink(sinkRes, lazyMap)
+            nodeStream.on('data', (chunk) => { guard.touch(); tap.push(chunk); sink.write(chunk) })
+            nodeStream.on('error', () => { reqFailed = true; sink.finishStream() })
+            await new Promise((resolve) => {
+              nodeStream.once('end', () => {
+                const calls = sink.end()
+                tokenSaver.recordLazyActivity({ searches: calls.length, translated: sink.getTranslatedCount() })
+                if (calls.length > 0 && hop < 2) {
+                  deferredFollowUp = { searchCalls: calls, assistantContent: sink.getAssistantText() }
+                } else {
+                  sink.finishStream()
+                }
+                resolve()
+              })
+              candRes.once?.('close', resolve)
+            })
+            return
+          }
+          nodeStream.on('data', (chunk) => { guard.touch(); markFirstByte(); if (!reqFailed) tap.push(chunk) })
+          nodeStream.on('error', () => { reqFailed = true; try { sinkRes.end() } catch { /* ignore */ } })
+          if (interceptor) {
+            nodeStream.on('end', () => { try { sinkRes.end() } catch { /* ignore */ } })
+            nodeStream.on('data', (chunk) => { sinkRes.write(chunk) })
+          } else {
+            nodeStream.pipe(sinkRes)
+          }
+          await new Promise((resolve) => {
+            if (interceptor) interceptor.done().then(resolve)
+            else {
+              candRes.once('finish', resolve)
+              candRes.once('close', resolve)
+            }
           })
-          return
-        }
-        nodeStream.on('data', (chunk) => { guard.touch(); if (!reqFailed) tap.push(chunk) })
-        nodeStream.on('error', () => { reqFailed = true; try { res.end() } catch { /* ignore */ } })
-        nodeStream.pipe(res)
-        await new Promise((resolve) => {
-          res.once('finish', resolve)
-          res.once('close', resolve)
-        })
-      } catch (e) {
-        reqFailed = true
-        if (!res.headersSent) {
-          const msg = e?.name === 'AbortError' ? 'Upstream request aborted or timed out' : String(e?.message || e)
-          writeJson(res, 502, { error: { message: msg, type: 'upstream_error' } })
-        } else {
-          try { res.end() } catch { /* ignore */ }
-        }
-      } finally {
-        if (activeReader && !readerDone) {
-          try { activeReader.cancel().catch(() => {}) } catch { /* ignore */ }
-        }
-        if (activeStream && !activeStream.destroyed) {
-          try { activeStream.destroy() } catch { /* ignore */ }
-        }
-        recordCall({ entry: target.entry, modelAlias, tap, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway') })
-        releaseSlot()
-        guard.dispose()
-        if (deferredFollowUp && !res.destroyed && !res.writableEnded) {
-          const nextMsgs = buildSearchFollowUpMessages(curPayload.messages, deferredFollowUp.assistantContent, deferredFollowUp.searchCalls)
-          await executeAttempt({ ...curPayload, messages: nextMsgs }, hop + 1)
+        } catch (e) {
+          reqFailed = true; finalStatus = 502; finalError = String(e?.message || e)
+          if (!sinkRes.headersSent) {
+            const msg = e?.name === 'AbortError' ? 'Upstream request aborted or timed out' : String(e?.message || e)
+            traceWriteJson(sinkRes, 502, { error: { message: msg, type: 'upstream_error' } })
+          } else {
+            try { sinkRes.end() } catch { /* ignore */ }
+          }
+        } finally {
+          if (activeReader && !readerDone) {
+            try { activeReader.cancel().catch(() => {}) } catch { /* ignore */ }
+          }
+          if (activeStream && !activeStream.destroyed) {
+            try { activeStream.destroy() } catch { /* ignore */ }
+          }
+          const u = tap.finish()
+          lastUsage = u
+          recordCall({ entry: target.entry, modelAlias, usage: u, startedAt, failed: reqFailed, via: resolveCallVia(req, 'gateway') })
+          releaseSlot()
+          guard.dispose()
+          if (deferredFollowUp && !candRes.destroyed && !candRes.writableEnded) {
+            const nextMsgs = buildSearchFollowUpMessages(curPayload.messages, deferredFollowUp.assistantContent, deferredFollowUp.searchCalls)
+            await executeAttempt({ ...curPayload, messages: nextMsgs }, hop + 1)
+          }
         }
       }
+
+      await executeAttempt(curReqPayload, 0)
+      if (interceptor?.wasBufferedFailure()) {
+        return { retry: true, status: interceptor.getStatus(), error: interceptor.getBufferedError() }
+      }
+      if (finalStatus >= 200 && finalStatus < 300) {
+        providerHealth.markSuccess(target.entry.name, Date.now() - startedAt)
+      } else if (finalStatus >= 400) {
+        const cls = classifyUpstreamStatus(finalStatus, finalError)
+        providerHealth.markFailure(target.entry.name, { status: finalStatus, kind: cls.kind, retryAfterSec: parseRetryAfterSec(null, 30), message: finalError })
+      }
+      if (!skipTrace) {
+        const u = lastUsage || {}
+        requestTracer.record({
+          route: '/v1/chat/completions', requestedModel, provider: target.entry.name, model: modelAlias,
+          failoverFrom, stickyHit: cand.stickyHit, creditUrgencyRouted: cand.creditUrgencyRouted,
+          status: finalStatus, ttftMs, totalMs: Date.now() - startedAt, stream: wantStream,
+          promptTokens: u.prompt || u.prompt_tokens || 0, cachedTokens: u.cached || 0, outputTokens: u.output || u.completion_tokens || 0,
+          savedChars: savedCharsTotal, lazyTools: lazyToolsCount, visionBridged: visionBridgedCount, anthropicCache: anthropicCacheCount, error: finalError,
+        })
+      }
+      return { retry: false, status: finalStatus }
     }
 
-    return executeAttempt(payload, 0)
+    for (let i = 0; i < candidateList.length; i += 1) {
+      const cand = candidateList[i]
+      const isLast = i === candidateList.length - 1
+      const outcome = await runSingleCandidate(cand, res, isLast)
+      if (outcome.retry && !isLast) {
+        const cls = classifyUpstreamStatus(outcome.status, outcome.error)
+        providerHealth.markFailure(cand.provider, { status: outcome.status, kind: cls.kind, retryAfterSec: 30, message: outcome.error })
+        failoverFrom.push(`${cand.provider}:${outcome.status}`)
+        continue
+      }
+      if (smartGroupId && outcome.status >= 200 && outcome.status < 300) {
+        smartRouter.commitSticky(smartGroupId, smartStickyKey, cand.alias)
+      }
+      return outcome
+    }
+    return undefined
+  }
+
+  async function handleAnthropicMessages (req, res, snap) {
+    let rawBuf
+    try {
+      rawBuf = await readReqBody(req)
+    } catch {
+      return writeJson(res, 413, { type: 'error', error: { type: 'invalid_request_error', message: 'Request body too large' } })
+    }
+    let anthBody
+    try {
+      anthBody = JSON.parse(rawBuf.toString('utf8'))
+    } catch {
+      return writeJson(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: 'Invalid JSON body' } })
+    }
+    const requestedModel = String(anthBody?.model || '')
+    const injected = injectAnthropicCacheBreakpoints(anthBody)
+    const chatPayload = anthropicToOpenAIChat(injected.payload)
+    const wantStream = anthBody?.stream === true
+    const startedAt = Date.now()
+    let ttftMs = null
+    let status = 200
+    let headers = {}
+    let sseBuf = ''
+    let rawJsonChunks = []
+    let finalErr = ''
+    const translator = wantStream ? createOpenAIToAnthropicSseTranslator(requestedModel) : null
+    const flushSseLine = (line) => {
+      const t = line.trim()
+      if (!t.startsWith('data:')) return
+      const data = t.slice(5).trim()
+      if (!data || data === '[DONE]') return
+      try {
+        const chunk = JSON.parse(data)
+        for (const frame of translator.pushChunk(chunk)) {
+          if (ttftMs === null) ttftMs = Math.max(0, Date.now() - startedAt)
+          if (!res.writableEnded && !res.destroyed) res.write(frame)
+        }
+      } catch { /* ignore */ }
+    }
+    const mockRes = new Writable({
+      write (chunk, _enc, cb) {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ''))
+        if (wantStream && status >= 200 && status < 300) {
+          sseBuf += buf.toString('utf8')
+          const lines = sseBuf.split(/\r?\n/)
+          sseBuf = lines.pop() || ''
+          for (const line of lines) flushSseLine(line)
+        } else {
+          rawJsonChunks.push(buf)
+        }
+        cb()
+      },
+      final (cb) {
+        if (wantStream && status >= 200 && status < 300) {
+          if (sseBuf.trim()) { flushSseLine(sseBuf); sseBuf = '' }
+          for (const frame of translator.finish()) {
+            if (!res.writableEnded && !res.destroyed) res.write(frame)
+          }
+          if (!res.writableEnded) res.end()
+        } else {
+          const text = Buffer.concat(rawJsonChunks).toString('utf8')
+          let parsed = null
+          try { parsed = JSON.parse(text) } catch { parsed = null }
+          if (status >= 200 && status < 300 && parsed) {
+            if (ttftMs === null) ttftMs = Math.max(0, Date.now() - startedAt)
+            const out = openAIChatToAnthropicJson(parsed, requestedModel)
+            if (injected.injectedCount > 0 && !res.headersSent) res.setHeader('X-Dmp-Cache-Breakpoints', String(injected.injectedCount))
+            writeJson(res, 200, out)
+          } else {
+            finalErr = String(parsed?.error?.message || text || `HTTP ${status}`).slice(0, 160)
+            writeJson(res, status >= 400 ? status : 502, {
+              type: 'error',
+              error: { type: parsed?.error?.type || 'api_error', message: finalErr },
+            })
+          }
+        }
+        cb()
+      },
+    })
+    mockRes.headersSent = false
+    mockRes.statusCode = 200
+    mockRes.setHeader = (k, v) => { headers[k] = v }
+    mockRes.removeHeader = (k) => { delete headers[k] }
+    mockRes.writeHead = (st, hd) => {
+      status = Number(st) || 200
+      mockRes.statusCode = status
+      if (hd && typeof hd === 'object') headers = { ...headers, ...hd }
+      mockRes.headersSent = true
+      if (wantStream && status >= 200 && status < 300 && !res.headersSent) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+          ...(injected.injectedCount > 0 ? { 'X-Dmp-Cache-Breakpoints': String(injected.injectedCount) } : {}),
+        })
+      }
+      return mockRes
+    }
+    await handleProxy(req, mockRes, '/chat/completions', snap, {
+      preParsedPayload: chatPayload,
+      skipTrace: true,
+      anthropicCacheCount: injected.injectedCount,
+    })
+    requestTracer.record({
+      route: '/v1/messages',
+      requestedModel,
+      provider: requestedModel.includes('/') ? requestedModel.split('/')[0] : '',
+      model: requestedModel,
+      status,
+      ttftMs,
+      totalMs: Date.now() - startedAt,
+      stream: wantStream,
+      anthropicCache: injected.injectedCount,
+      error: finalErr,
+    })
   }
 
   async function handleResponses (req, res, snap) {
@@ -2209,6 +2579,9 @@ export function createLocalGateway ({
     if (req.method === 'POST' && pathname === '/v1/chat/completions') {
       return handleProxy(req, res, '/chat/completions', snap)
     }
+    if (req.method === 'POST' && pathname === '/v1/messages') {
+      return handleAnthropicMessages(req, res, snap)
+    }
     if (req.method === 'POST' && pathname === '/v1/responses') {
       return handleResponses(req, res, snap)
     }
@@ -2307,5 +2680,8 @@ export function createLocalGateway ({
     setTokenSaver: (ts) => { tokenSaver = ts || null },
     getPendingUsageRecs: () => (usageRecorder ? usageRecorder.getPendingRecs() : []),
     flushUsage: () => (usageRecorder ? usageRecorder.flush() : Promise.resolve()),
+    getTraces: (opts) => requestTracer.list(opts),
+    clearTraces: () => requestTracer.clear(),
+    smartRouter,
   }
 }

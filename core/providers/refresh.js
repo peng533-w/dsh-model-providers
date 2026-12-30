@@ -31,12 +31,14 @@ export function loadProviderSnapshot (modelHome) {
 }
 
 /** 组装 index.js 需要的上下文（模型选择逻辑与网关保持一致）。 */
-export function buildProviderContext (modelHome, dshHome, { profileDir, pickChannelModels, disabled, onWarn } = {}) {
+export function buildProviderContext (modelHome, dshHome, { profileDir, pickChannelModels, disabled, onWarn, enableEnterprise, backfillCacheUsage } = {}) {
   return {
     modelHome,
     dshHome,
     ...(profileDir ? { profileDir } : {}),
     disabled: disabled instanceof Set ? disabled : new Set(Array.isArray(disabled) ? disabled : []),
+    enableEnterprise: enableEnterprise === true,
+    backfillCacheUsage: backfillCacheUsage === true,
     pickChannelModels,
     onWarn,
   }
@@ -96,6 +98,7 @@ export async function refreshProviderSnapshot (modelHome, dshHome, opts = {}) {
     authHeader: e.authHeader || '',
     extraHeaders: e.extraHeaders && typeof e.extraHeaders === 'object' ? e.extraHeaders : {},
     forceStream: !!e.forceStream,
+    ...(e.backfillCacheUsage ? { backfillCacheUsage: true } : {}),
     isChannel: true,
     adapterName: e.adapterName || '',
     credentials: e.adapter && e.adapter.credentials ? e.adapter.credentials : undefined,

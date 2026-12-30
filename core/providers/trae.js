@@ -9,19 +9,24 @@
 //   · 上游恒为流式 SSE，事件体为 OpenAI 形状 {choices:[{delta,finish_reason}]}，另有 token_usage 事件带用量。
 //
 // 本模块只读凭据、只做协议转换；不记录 token，不修改任何现有文件。
-import { randomUUID, createHash, createDecipheriv } from 'node:crypto'
+import { randomUUID, randomBytes, createHash, createCipheriv, createDecipheriv } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { existsSync } from 'node:fs'
+import { parseRetryAfterSec, providerHealth, sanitizeErrorText } from './resilience.js'
 
 // 对话网关：国内站 trae-api-cn.mchost.guru（api.trae.cn 对 chat 路径返回 TLB 404）
 export const TRAE_BASE_URL = 'https://trae-api-cn.mchost.guru'
 export const TRAE_REGION_GATEWAYS = {
   cn: 'https://trae-api-cn.mchost.guru',
   ai: 'https://coresg-normal.trae.ai',
+  enterprise: 'https://console.enterprise.trae.cn',
 }
 export const TRAE_CHAT_PATH = '/api/agent/v3/llm_utils_chat'
+export const TRAE_AGENT_V3_TASK_GATEWAY = 'https://api5-normal.mchost.guru'
+export const TRAE_AGENT_V3_TASK_PATH = '/api/agent/v3/create_agent_task'
+export const TRAE_SESSION_USAGE_PATH = '/api/v1/commercial/get_session_usage'
 export const TRAE_MODELS_PATH = '/api/ide/v1/get_detail_param'
 export const TRAE_SOLO_FUNCTION = 'solo_work_lite'
 export const TRAE_TIMEOUT_MS = 120000
@@ -177,7 +182,10 @@ export function buildTraeBody (payload, entry, opts = {}) {
 // 都没有返回 null。
 // ---------------------------------------------------------------------------
 function normalizeRegion (r) {
-  return r === 'ai' ? 'ai' : 'cn'
+  const s = String(r || '').trim().toLowerCase()
+  if (s === 'ai' || s === 'global' || s === 'intl') return 'ai'
+  if (s === 'enterprise') return 'enterprise'
+  return 'cn'
 }
 
 function tokenFromSlot (slot) {
@@ -495,20 +503,315 @@ export async function refreshTraeModels (creds, opts = {}) {
   }
 }
 
+/* ───────── 精准错误分类（统一识别 1001 / 4011 / 4017 / 4008 / 402 / 429） ───────── */
+
+export function classifyTraeError (status, body = '') {
+  const st = Number(status) || 0
+  const text = String(body || '')
+  let code = null
+  try {
+    const parsed = JSON.parse(text)
+    if (parsed && parsed.code !== undefined && parsed.code !== null) code = parsed.code
+  } catch { /* ignore */ }
+  const codeStr = code != null ? String(code) : ''
+  if (codeStr === '1001') return { status: 401, kind: 'authentication', code: 1001 }
+  if (st === 403 && (codeStr === '4011' || /access_rejected/i.test(text))) {
+    return { status: 429, kind: 'soft_rate', code: 4011 }
+  }
+  if (st === 403 && codeStr === '4017') {
+    return { status: 429, kind: 'soft_rate', code: 4017 }
+  }
+  if (st === 402 || codeStr === '4008') {
+    return { status: 402, kind: 'hard_credit', code: codeStr === '4008' ? 4008 : 402 }
+  }
+  if (st === 401) return { status: 401, kind: 'authentication', code: code }
+  if (st === 429) return { status: 429, kind: 'soft_rate', code: code }
+  if (st === 404) return { status: 404, kind: 'not_found', code: code }
+  if (st >= 500) return { status: st, kind: 'server', code: code }
+  return { status: st || 502, kind: 'client', code: code }
+}
+
+/* ───────── 工具调用还原增强（分片合并 + client_ 去前缀 + run_mcp 解包） ───────── */
+
+export function mergeTraeToolArguments (fragments) {
+  const list = Array.isArray(fragments) ? fragments : []
+  const acc = new Map()
+  const order = []
+  for (const frag of list) {
+    let obj = frag
+    if (typeof frag === 'string') {
+      try { obj = JSON.parse(frag) } catch { continue }
+    }
+    if (!isObject(obj)) continue
+    for (const [key, val] of Object.entries(obj)) {
+      if (!acc.has(key)) {
+        acc.set(key, { str: '', raw: null, isStr: false })
+        order.push(key)
+      }
+      const slot = acc.get(key)
+      if (typeof val === 'string') {
+        if (val === '') continue
+        slot.isStr = true
+        if (slot.str && val.startsWith(slot.str)) slot.str = val
+        else slot.str += val
+      } else {
+        slot.raw = val
+      }
+    }
+  }
+  if (!order.length) {
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      try {
+        const parsed = typeof list[i] === 'string' ? JSON.parse(list[i]) : list[i]
+        if (isObject(parsed)) return parsed
+      } catch { /* continue */ }
+    }
+    return {}
+  }
+  const out = {}
+  for (const key of order) {
+    const slot = acc.get(key)
+    out[key] = slot.isStr ? slot.str : slot.raw
+  }
+  return out
+}
+
+export function unwrapTraeToolCall (toolName, args = {}, allowedNames = null) {
+  const allowed = allowedNames instanceof Set ? allowedNames : (Array.isArray(allowedNames) ? new Set(allowedNames) : null)
+  const checkAllowed = (n) => (allowed ? allowed.has(n) : Boolean(n))
+  let name = String(toolName || '').trim()
+  if (!name || name.startsWith('__trae_client_tool_slot_')) return { name: '', args: isObject(args) ? args : {} }
+  if (!checkAllowed(name) && name.startsWith('client_')) {
+    const stripped = name.slice(7)
+    if (checkAllowed(stripped)) name = stripped
+  }
+  const safeArgs = isObject(args) ? args : {}
+  if (name === 'run_mcp') {
+    const innerRaw = safeArgs.tool_name ?? safeArgs.name
+    if (typeof innerRaw === 'string' && innerRaw.trim()) {
+      let innerName = innerRaw.trim()
+      if (!checkAllowed(innerName) && innerName.startsWith('client_')) {
+        const stripped = innerName.slice(7)
+        if (checkAllowed(stripped)) innerName = stripped
+      }
+      let innerArgs = safeArgs.args ?? safeArgs.arguments
+      if (typeof innerArgs === 'string') {
+        try { innerArgs = JSON.parse(innerArgs) } catch { innerArgs = { arguments: innerArgs } }
+      }
+      const innerRec = isObject(innerArgs) ? innerArgs : {}
+      return checkAllowed(innerName) ? { name: innerName, args: innerRec } : { name: '', args: innerRec }
+    }
+  }
+  return checkAllowed(name) ? { name, args: safeArgs } : { name: '', args: safeArgs }
+}
+
+/* ───────── 缓存用量回填（仅 CN 消费池、默认关闭、严格校验 input/output） ───────── */
+
+export async function fetchTraeSessionCacheUsage ({
+  baseUrl = TRAE_BASE_URL,
+  headers = {},
+  sessionId = '',
+  expectedPrompt = 0,
+  expectedCompletion = 0,
+  fetchImpl = globalThis.fetch,
+  budgetMs = 1500,
+} = {}) {
+  if (!sessionId || typeof fetchImpl !== 'function') return null
+  const deadline = Date.now() + Math.max(200, Number(budgetMs) || 1500)
+  const url = `${String(baseUrl).replace(/\/+$/, '')}${TRAE_SESSION_USAGE_PATH}`
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const remain = deadline - Date.now()
+    if (remain <= 50) return null
+    try {
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ session_id: sessionId }),
+        signal: AbortSignal.timeout(remain),
+      })
+      if (!res?.ok) continue
+      const doc = await res.json().catch(() => null)
+      const data = doc?.data || doc?.Result || doc
+      const info = data?.extra_info || data || {}
+      const cached = Number(info.cache_read_token ?? info.cache_read_input_tokens ?? info.cached_tokens)
+      const inTok = Number(info.input_tokens ?? info.prompt_tokens ?? data?.input_tokens)
+      const outTok = Number(info.output_tokens ?? info.completion_tokens ?? data?.output_tokens)
+      if (!Number.isFinite(cached) || cached <= 0) continue
+      // 严格校验 input/output 与 SSE 一致，防止错配旧轮次账单
+      if (Number.isFinite(inTok) && expectedPrompt > 0 && inTok !== expectedPrompt) return null
+      if (Number.isFinite(outTok) && expectedCompletion > 0 && outTok !== expectedCompletion) return null
+      return cached
+    } catch { /* retry once within budget */ }
+  }
+  return null
+}
+
+/* ───────── 可插拔 create_agent_task AES-256-GCM 加密协议骨架（不内置任何第三方密钥） ───────── */
+
+export function resolveAgentV3Key (opts = {}, env = process.env) {
+  const raw = String(opts.agentV3Key || env.TRAE_AGENT_V3_KEY || '').trim()
+  if (!raw) return null
+  if (/^[0-9a-f]{64}$/i.test(raw)) return Buffer.from(raw, 'hex')
+  try {
+    const buf = Buffer.from(raw, 'base64')
+    if (buf.length === 32) return buf
+  } catch { /* invalid */ }
+  return null
+}
+
+export function buildAgentV3TaskBody (payload = {}, entry = {}, opts = {}) {
+  const p = isObject(payload) ? payload : {}
+  const fallback = firstModelRaw(entry)
+  const model = (typeof p.model === 'string' && p.model.trim()) ? p.model.trim() : fallback
+  const messages = Array.isArray(p.messages) ? p.messages : []
+  const userInput = []
+  let rawRules = ''
+  for (const m of messages) {
+    if (!isObject(m)) continue
+    if (m.role === 'system' || m.role === 'developer') {
+      const txt = typeof m.content === 'string'
+        ? m.content
+        : Array.isArray(m.content) ? m.content.filter((x) => x?.type === 'text').map((x) => x.text).join('\n') : ''
+      if (txt) rawRules = rawRules ? `${rawRules}\n${txt}` : txt
+      continue
+    }
+    userInput.push(m)
+  }
+  const mcpToolList = []
+  for (const t of (Array.isArray(p.tools) ? p.tools : [])) {
+    const fn = isObject(t?.function) ? t.function : null
+    if (!fn?.name) continue
+    mcpToolList.push({
+      name: String(fn.name),
+      description: String(fn.description || ''),
+      input_schema: isObject(fn.parameters) ? fn.parameters : { type: 'object', properties: {} },
+    })
+  }
+  const body = {
+    session_id: (typeof opts.sessionId === 'string' && opts.sessionId) ? opts.sessionId : randomUUID(),
+    model,
+    config_name: model,
+    user_input: userInput,
+    mcp_tool_list: mcpToolList,
+    raw_rules: rawRules,
+    stream: true,
+  }
+  if (typeof p.reasoning_effort === 'string' && p.reasoning_effort.trim()) {
+    body.reasoning_effort_level = p.reasoning_effort.trim()
+  }
+  return body
+}
+
+export function encryptAgentV3TaskBody (plaintext, keyBytes, opts = {}) {
+  if (!Buffer.isBuffer(keyBytes) || keyBytes.length !== 32) {
+    throw new Error('agentV3Key 必须是 32 字节（64 位 hex 或 32B base64）')
+  }
+  const salt = opts.salt && Buffer.isBuffer(opts.salt) && opts.salt.length === 8 ? opts.salt : randomBytes(8)
+  const nonce = opts.nonce && Buffer.isBuffer(opts.nonce) && opts.nonce.length === 12 ? opts.nonce : randomBytes(12)
+  const nowMs = opts.nowMs ?? Date.now()
+  const requestedAt = String(Math.floor(nowMs / 1000))
+  const derived = Buffer.from(keyBytes)
+  for (let i = 0; i < 8; i += 1) derived[i] = derived[i] ^ salt[i]
+  const cipher = createCipheriv('aes-256-gcm', derived, nonce)
+  cipher.setAAD(Buffer.from(requestedAt, 'utf8'))
+  const ct = Buffer.concat([cipher.update(String(plaintext), 'utf8'), cipher.final()])
+  const tag = cipher.getAuthTag()
+  return {
+    body: Buffer.concat([nonce, ct, tag]).toString('base64'),
+    pin: salt.toString('hex'),
+    requestedAt,
+    requestedAtMs: String(nowMs),
+  }
+}
+
+export function decryptAgentV3TaskBody (payloadB64, keyBytes, pinHex, requestedAt) {
+  if (!Buffer.isBuffer(keyBytes) || keyBytes.length !== 32) throw new Error('invalid keyBytes')
+  const salt = Buffer.from(String(pinHex || ''), 'hex')
+  if (salt.length !== 8) throw new Error('invalid pin')
+  const raw = Buffer.from(String(payloadB64 || ''), 'base64')
+  if (raw.length < 28) throw new Error('ciphertext too short')
+  const nonce = raw.subarray(0, 12)
+  const tag = raw.subarray(raw.length - 16)
+  const ct = raw.subarray(12, raw.length - 16)
+  const derived = Buffer.from(keyBytes)
+  for (let i = 0; i < 8; i += 1) derived[i] = derived[i] ^ salt[i]
+  const decipher = createDecipheriv('aes-256-gcm', derived, nonce)
+  decipher.setAAD(Buffer.from(String(requestedAt), 'utf8'))
+  decipher.setAuthTag(tag)
+  return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8')
+}
+
+export function buildAgentV3TaskHeaders (cred = {}, { pin, requestedAt, requestedAtMs } = {}) {
+  const base = buildTraeHeaders({
+    token: cred.token || cred.accessToken || '',
+    userId: cred.userId || '',
+    region: 'cn',
+  })
+  return {
+    ...base,
+    'X-Harness': '1',
+    'X-Bridge-Transport': 'aha',
+    'X-Agent-Host-Type': '0',
+    'X-Lgw-Req-Sdk-Type': '3',
+    ...(pin ? { 'X-Request-Pin': String(pin) } : {}),
+    ...(requestedAt ? { 'X-Requested-At': String(requestedAt) } : {}),
+    ...(requestedAtMs ? { 'X-Requested-At-Ms': String(requestedAtMs) } : {}),
+  }
+}
+
+export function translateAgentV3Event (event, obj, ctx, allowedToolNames = null) {
+  if (!isObject(obj)) return null
+  const ev = String(event || obj.type || '').toLowerCase()
+  if (ev === 'thought' || ev === 'reasoning') {
+    const text = String(obj.text ?? obj.thought ?? obj.reasoning_content ?? '')
+    return text ? makeChunk(ctx, { reasoning_content: text }, null) : null
+  }
+  if (ev === 'text' || ev === 'output' || ev === 'content') {
+    const text = String(obj.text ?? obj.content ?? obj.response ?? '')
+    return text ? makeChunk(ctx, { content: text }, null) : null
+  }
+  if (ev === 'tool_call') {
+    const rawName = obj.name ?? obj.tool_name ?? obj.function?.name ?? ''
+    const rawArgs = obj.args ?? obj.arguments ?? obj.function?.arguments ?? {}
+    const parsedArgs = Array.isArray(rawArgs) ? mergeTraeToolArguments(rawArgs) : (typeof rawArgs === 'string' ? mergeTraeToolArguments([rawArgs]) : rawArgs)
+    const unwrapped = unwrapTraeToolCall(rawName, parsedArgs, allowedToolNames)
+    if (!unwrapped.name) return null
+    return makeChunk(ctx, {
+      tool_calls: [{
+        index: Number.isInteger(obj.index) ? obj.index : 0,
+        id: String(obj.id || obj.tool_call_id || `call_${randomUUID().replace(/-/g, '').slice(0, 16)}`),
+        type: 'function',
+        function: { name: unwrapped.name, arguments: JSON.stringify(unwrapped.args || {}) },
+      }],
+    }, null)
+  }
+  if (ev === 'token_usage' || isTokenUsage(obj)) {
+    return makeChunk(ctx, {}, null, normalizeUsage(obj))
+  }
+  if (ev === 'turn_completion' || ev === 'done') {
+    const reason = String(obj.finish_reason || (obj.has_tool_calls ? 'tool_calls' : 'stop'))
+    return makeChunk(ctx, {}, reason)
+  }
+  return null
+}
+
 // ---------------------------------------------------------------------------
 // 入口：构建回环网关条目
 // ---------------------------------------------------------------------------
 async function buildSingleTraeEntry (ctx = {}, region = 'cn') {
-  const entryName = region === 'ai' ? 'trae-global' : 'trae'
-  const label = region === 'ai' ? 'Trae 国际站' : 'Trae CN'
-  const displayPrefix = region === 'ai' ? 'Trae 国际' : 'Trae 国内'
+  const isEnt = region === 'enterprise'
+  const entryName = region === 'ai' ? 'trae-global' : (isEnt ? 'trae-enterprise' : 'trae')
+  const label = region === 'ai' ? 'Trae 国际站' : (isEnt ? 'Trae 企业版' : 'Trae CN')
+  const displayPrefix = region === 'ai' ? 'Trae 国际' : (isEnt ? 'Trae 企业' : 'Trae 国内')
   const disabled = ctx?.disabled instanceof Set
     ? ctx.disabled
     : new Set(Array.isArray(ctx?.disabled) ? ctx.disabled : [])
+  if (isEnt && ctx?.enableEnterprise !== true) return null
   if (disabled.has(entryName)) return null
   if (region === 'cn' && disabled.has('trae')) return null
 
-  const creds = await readTraeCredentials(ctx, region)
+  const credRegion = isEnt ? 'cn' : region
+  const creds = await readTraeCredentials(ctx, credRegion)
   if (!creds || !creds.token) return null
 
   const gatewayBase = String(ctx.baseUrl || TRAE_REGION_GATEWAYS[region] || TRAE_BASE_URL).replace(/\/+$/, '')
@@ -550,6 +853,7 @@ async function buildSingleTraeEntry (ctx = {}, region = 'cn') {
     extraHeaders: {},
     forceStream: true,
     isChannel: true,
+    ...(region === 'cn' && ctx?.backfillCacheUsage === true ? { backfillCacheUsage: true } : {}),
     models,
     adapterName: 'trae',
     adapter: {
@@ -570,10 +874,10 @@ async function buildSingleTraeEntry (ctx = {}, region = 'cn') {
   }
 }
 
-/** 构建双区 Trae 回环网关条目（国内站 trae + 国际站 trae-global）。 */
+/** 构建 Trae 回环网关条目（国内站 trae + 国际站 trae-global + 可选企业版 trae-enterprise）。 */
 export async function buildTraeEntries (ctx = {}) {
   const out = []
-  for (const region of ['cn', 'ai']) {
+  for (const region of ['cn', 'ai', 'enterprise']) {
     const entry = await buildSingleTraeEntry(ctx, region)
     if (entry) out.push(entry)
   }
@@ -772,7 +1076,7 @@ function accumulateEvent (obj, event, acc) {
   }
 }
 
-async function aggregateUpstream (upstream, ctx) {
+async function aggregateUpstream (upstream, ctx, translateFn = null) {
   const reader = upstream.body.getReader()
   const decoder = new TextDecoder()
   const acc = { content: '', reasoning: '', toolCalls: new Map(), finishReason: 'stop', usage: undefined }
@@ -782,7 +1086,12 @@ async function aggregateUpstream (upstream, ctx) {
     if (!data || data === '[DONE]') return
     let obj
     try { obj = JSON.parse(data) } catch { return }
-    accumulateEvent(obj, event, acc)
+    if (typeof translateFn === 'function') {
+      const chunk = translateFn(obj, event, ctx)
+      if (chunk) accumulateEvent(chunk, '', acc)
+    } else {
+      accumulateEvent(obj, event, acc)
+    }
   }
   try {
     while (true) {
@@ -817,7 +1126,8 @@ async function aggregateUpstream (upstream, ctx) {
   }
 }
 
-async function streamUpstreamToClient (upstream, res, ctx) {
+async function streamUpstreamToClient (upstream, res, ctx, opts = {}) {
+  const translateFn = typeof opts.translate === 'function' ? opts.translate : normalizeStreamEvent
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
     'Cache-Control': 'no-cache, no-transform',
@@ -839,7 +1149,7 @@ async function streamUpstreamToClient (upstream, res, ctx) {
     }
     let obj
     try { obj = JSON.parse(data) } catch { return }
-    const chunk = normalizeStreamEvent(obj, event, ctx)
+    const chunk = translateFn(obj, event, ctx)
     if (chunk) writeRaw(`data: ${JSON.stringify(chunk)}\n\n`)
   }
   try {
@@ -902,13 +1212,22 @@ export async function serveTraeChat ({ payload, entry, res, writeJson, signal, l
 
   const region = normalizeRegion(cred.region || entry?.region || 'cn')
   const baseUrl = String(entry?.baseUrl || TRAE_REGION_GATEWAYS[region] || TRAE_BASE_URL).replace(/\/+$/, '')
-  const url = `${baseUrl}${TRAE_CHAT_PATH}`
+  const agentV3Key = region === 'cn' ? resolveAgentV3Key({ agentV3Key: cred.agentV3Key || entry?.agentV3Key }) : null
+  const useAgentV3Task = Boolean(agentV3Key)
+  const allowedToolNames = new Set(
+    (Array.isArray(payload?.tools) ? payload.tools : [])
+      .map((t) => String(t?.function?.name || '').trim())
+      .filter(Boolean),
+  )
+  const url = useAgentV3Task
+    ? `${String(entry?.agentV3BaseUrl || TRAE_AGENT_V3_TASK_GATEWAY).replace(/\/+$/, '')}${TRAE_AGENT_V3_TASK_PATH}`
+    : `${baseUrl}${TRAE_CHAT_PATH}`
   const fetchImpl = entry?.fetchImpl || globalThis.fetch
   const combined = combineSignals(signal, TRAE_TIMEOUT_MS)
 
   let activeToken = token
   if (cred.refreshToken && Number(cred.expiredAt) > 0 && Number(cred.expiredAt) - Date.now() < 5 * 60 * 1000) {
-    const refreshed = await refreshTraeToken({ ...cred, region }, fetchImpl, combined.signal)
+    const refreshed = await refreshTraeToken({ ...cred, region: region === 'enterprise' ? 'cn' : region }, fetchImpl, combined.signal)
     if (refreshed?.token) {
       activeToken = refreshed.token
       cred.token = refreshed.token
@@ -918,24 +1237,41 @@ export async function serveTraeChat ({ payload, entry, res, writeJson, signal, l
     }
   }
 
-  const doPost = (tok) => fetchImpl(url, {
-    method: 'POST',
-    headers: buildTraeHeaders({
-      token: tok,
-      userId: cred.userId || jwtUserId(tok),
-      region,
-      extraHeaders: entry?.extraHeaders || {},
-    }),
-    body: JSON.stringify(body),
-    signal: combined.signal,
-  })
+  const doPost = (tok) => {
+    if (useAgentV3Task) {
+      const taskBody = buildAgentV3TaskBody(payload, entry, { sessionId: body.session_id })
+      const enc = encryptAgentV3TaskBody(JSON.stringify(taskBody), agentV3Key)
+      return fetchImpl(url, {
+        method: 'POST',
+        headers: buildAgentV3TaskHeaders(
+          { token: tok, userId: cred.userId || jwtUserId(tok) },
+          enc,
+        ),
+        body: enc.body,
+        signal: combined.signal,
+      })
+    }
+    return fetchImpl(url, {
+      method: 'POST',
+      headers: buildTraeHeaders({
+        token: tok,
+        userId: cred.userId || jwtUserId(tok),
+        region,
+        extraHeaders: entry?.extraHeaders || {},
+      }),
+      body: JSON.stringify(body),
+      signal: combined.signal,
+    })
+  }
 
+  const t0 = Date.now()
+  const healthId = String(entry?.name || (region === 'ai' ? 'trae-global' : (region === 'enterprise' ? 'trae-enterprise' : 'trae')))
   let upstream
   try {
     upstream = await doPost(activeToken)
     if (upstream && upstream.status === 401 && cred.refreshToken) {
       try { await upstream.body?.cancel?.() } catch { /* ignore */ }
-      const refreshed = await refreshTraeToken({ ...cred, region }, fetchImpl, combined.signal)
+      const refreshed = await refreshTraeToken({ ...cred, region: region === 'enterprise' ? 'cn' : region }, fetchImpl, combined.signal)
       if (refreshed?.token) {
         activeToken = refreshed.token
         cred.token = refreshed.token
@@ -947,9 +1283,11 @@ export async function serveTraeChat ({ payload, entry, res, writeJson, signal, l
     }
   } catch (e) {
     combined.cleanup()
-    logFn('trae 上游请求失败：' + safeErr(e))
+    const msg = sanitizeErrorText(e)
+    providerHealth.markFailure(healthId, { status: 502, kind: 'server', message: msg })
+    logFn('trae 上游请求失败：' + msg)
     if (res?.headersSent) { try { res.end() } catch { /* ignore */ } return }
-    return write(res, 502, { error: { message: 'Trae 上游请求失败：' + safeErr(e), type: 'upstream_error' } })
+    return write(res, 502, { error: { message: 'Trae 上游请求失败：' + msg, type: 'upstream_error' } })
   }
 
   if (!upstream || !upstream.ok) {
@@ -958,23 +1296,45 @@ export async function serveTraeChat ({ payload, entry, res, writeJson, signal, l
     try { text = await upstream.text() } catch { text = '' }
     combined.cleanup()
     logFn(`trae 上游返回 HTTP ${status}`)
-    // 4011 或 HTTP 429 = Trae 限流/排队；转成标准 HTTP 429 + Retry-After 让宿主退避重试
-    const is4011 = status === 403 && /"code"\s*:\s*4011/.test(text)
-    if (status === 429 || is4011) {
+    const cls = classifyTraeError(status, text)
+    const retryAfterSec = parseRetryAfterSec(upstream?.headers, 30)
+    providerHealth.markFailure(healthId, { status: cls.status, kind: cls.kind, retryAfterSec, message: text || `HTTP ${status}` })
+    if (cls.kind === 'soft_rate') {
       const ra = upstream?.headers?.get?.('retry-after') || '30'
       if (typeof res?.setHeader === 'function' && !res.headersSent) {
         res.setHeader('Retry-After', String(ra))
       }
       const isAccessRejected = /access_rejected/i.test(text)
+      const bracketCode = /access_rejected\s*(\[[A-Za-z0-9_-]+\])/i.exec(text)?.[1] || ''
       return write(res, 429, {
         error: {
-          message: is4011
+          message: cls.code === 4011
             ? (isAccessRejected
-              ? 'Trae 上游拒绝访问（4011 / access_rejected [U002]）：Trae 服务端拦截了第三方通道调用或临时限制了该账号（本插件不伪造/绕过官方客户端校验）。请稍后重试或改用 Trae 官方客户端。'
-              : 'Trae 已拒绝本次调用：该账号的 SOLO 通道被限流（上游 4011）。请稍后重试，或在 Trae 客户端确认套餐/额度可用。')
-            : ('Trae 上游限流（HTTP 429）：' + String(text).slice(0, 300)),
+              ? `Trae 上游拒绝访问（4011 / access_rejected${bracketCode ? ` ${bracketCode}` : ''}）：服务端拦截了非官方通道或临时限制了该账号。请稍后重试或改用 Trae 官方客户端。`
+              : 'Trae 已拒绝本次调用：该账号通道被限流（上游 4011）。请稍后重试或确认套餐/额度可用。')
+            : cls.code === 4017
+              ? 'Trae 上游风控临时限制账号（4017），请稍后重试或切换账号。'
+              : ('Trae 上游限流（HTTP 429）：' + String(text).slice(0, 300)),
           type: 'rate_limit_error',
-          ...(is4011 ? { upstream_code: 4011 } : {}),
+          ...(cls.code ? { upstream_code: cls.code } : {}),
+        },
+      })
+    }
+    if (cls.kind === 'hard_credit') {
+      return write(res, 402, {
+        error: {
+          message: `Trae 账号额度已耗尽（${cls.code || 402}），请切换账号或等待刷新。`,
+          type: 'insufficient_quota',
+          ...(cls.code ? { upstream_code: cls.code } : {}),
+        },
+      })
+    }
+    if (cls.kind === 'authentication') {
+      return write(res, 401, {
+        error: {
+          message: `Trae 鉴权失败（${cls.code || 401}），请重新登录。`,
+          type: 'authentication_error',
+          ...(cls.code ? { upstream_code: cls.code } : {}),
         },
       })
     }
@@ -983,13 +1343,32 @@ export async function serveTraeChat ({ payload, entry, res, writeJson, signal, l
     })
   }
 
+  providerHealth.markSuccess(healthId, Date.now() - t0)
   const ctx = { id: chunkId(), created: nowSec(), model: body.model }
   const wantStream = payload?.stream === true
+  const translateStream = useAgentV3Task
+    ? (obj, event, c) => translateAgentV3Event(event, obj, c, allowedToolNames.size ? allowedToolNames : null)
+    : normalizeStreamEvent
   try {
     if (wantStream) {
-      await streamUpstreamToClient(upstream, res, ctx)
+      await streamUpstreamToClient(upstream, res, ctx, { translate: translateStream })
     } else {
-      const json = await aggregateUpstream(upstream, ctx)
+      const json = await aggregateUpstream(upstream, ctx, useAgentV3Task ? translateStream : null)
+      // 可选缓存用量回填（仅 CN 消费池、默认关闭）
+      const cachedNow = json?.usage?.prompt_tokens_details?.cached_tokens ?? 0
+      if (region === 'cn' && !cachedNow && (entry?.backfillCacheUsage === true || cred.backfillCacheUsage === true)) {
+        const backfilled = await fetchTraeSessionCacheUsage({
+          baseUrl,
+          headers: buildTraeHeaders({ token: activeToken, userId: cred.userId || jwtUserId(activeToken), region: 'cn' }),
+          sessionId: body.session_id,
+          expectedPrompt: json?.usage?.prompt_tokens || 0,
+          expectedCompletion: json?.usage?.completion_tokens || 0,
+          fetchImpl,
+        })
+        if (backfilled && backfilled > 0) {
+          json.usage.prompt_tokens_details = { ...(json.usage.prompt_tokens_details || {}), cached_tokens: backfilled }
+        }
+      }
       write(res, 200, json)
     }
   } catch (e) {

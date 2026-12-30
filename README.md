@@ -2,8 +2,8 @@
 
 **DSH 模型提供中心** — 零依赖、一站式管理可接入 DSH 的全部模型提供商：开关来源、账号登录、API Key 管理、模型与上下文挑选、倍率与实时积分展示、双模型编排、视觉桥接（3 层 13 引擎）、联网搜索（4 层 77 引擎）、全链路 Token 节省（含前缀缓存盈亏保护与 CoD 档位）、Codex 单 API 聚合导入、用量统计与每日签到。
 
-- **当前版本**：`v1.23.1`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.23.1)）
-- **依赖**：零 npm 运行依赖（Node.js `>= 20`，仅用内置模块与纯 JS 实现）
+- **当前版本**：`v1.24.0`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.24.0)）
+- **依赖**：零 npm 运行依赖（Node.js `>= 20`，DSH `>= 0.2.3`，仅用内置模块与纯 JS 实现）
 - **覆盖规模**：53 家模型提供商、10 大本地/网页渠道、7 家引擎直连 OAuth 登录、**3 层 13 视觉/OCR 引擎**、**4 层 77 联网搜索引擎**
 - **质量验证**：10 套核心回归测试全部通过（`token-saver` 25/0、`web-bridge` 12/0、`vision-bridge` 28/0、`vision-engines` 11/0、`orchestrator` 54/0、`providers-qoder` 17/0、`gateway-route` 10/0、`usage-realtime` 20/0、`security` 22/0、`smoke` 70/0）+ 基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查 **382 大类 / 2,368 小类 / 1,212,601 项通过（0 失败）**
 
@@ -75,10 +75,10 @@
 
 ### 方式一：从 GitHub Release 安装（推荐）
 
-前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.23.1) 下载 `dsh-model-providers-1.23.1.tgz`，在你的 DSH profile 中执行安装：
+前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.24.0) 下载 `dsh-model-providers-1.24.0.tgz`，在你的 DSH profile 中执行安装：
 
 ```bash
-npm install ./dsh-model-providers-1.23.1.tgz
+npm install ./dsh-model-providers-1.24.0.tgz
 ```
 
 然后在 profile 的 `package.json` → `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`，完全退出并重启 DSH。
@@ -138,6 +138,14 @@ npm install ./dsh-model-providers-1.23.1.tgz
 ---
 
 ## 版本更新记录
+
+### 1.24.0
+- **智能兜底模型组（`smart/*`）**：内置 `smart/coding`、`smart/daily`、`smart/free` 虚拟路由组，支持首包前 429/401/402/5xx 无感故障转移、会话粘性保 KV 缓存（仅存 SHA-256 指纹），以及临期积分优先 / `0x` 免费兜底与编排/视觉一键联动（`POST /smart-router/apply-synergy`）。
+- **原生 Anthropic `/v1/messages` 协议桥与缓存断点**：支持 `x-api-key` 鉴权、非流式 JSON 与 SSE 流式无损转换；自动注入 `cache_control: { type: 'ephemeral' }` 断点（Anthropic 最多 4 个、兼容 OpenAI 服务商最多 2 个）。
+- **网关实时诊断流水与加密备份**：新增最近 30 次请求纯内存环形诊断队列（零正文留存、错误脱敏）；新增配置导出 / `scrypt + AES-256-GCM` 全量加密备份与原子恢复（保留目标机原有 `gatewayKey`，防御原型链污染）。前端「诊断」页同步挂载对应管理卡片。
+- **插件市场合规（DSH `>= 0.2.3`）**：`package.json` 声明 `engines.dsh: ">=0.2.3"` 并保持零运行依赖；`index.js` 新增 `evaluateHostAdmission`，同时兼容新版 `connection.admit(req)` 与旧版 `connection.requestRejection(req)`。
+- **渠道扩充与韧性优化**：新增商汤小浣熊、Comate、GitHub Copilot（Device Code OAuth）、Kiro 干净室适配器与 32 项目录条目；Trae 错误分类/工具解包/企业与缓存回填增强；网易有道龙虾每日签到与 WorkBuddy 成长自动点亮；实时积分/用量刷新修复；`POST /channels/load-batch`（30s 缓存 + 5m SWR）；`core/routes/` 路由拆分与 `client-src/` 模块化安全瘦身构建（`client.js` **693,815 B → 586,663 B，-15.4%**）。
+- **验证**：`all-four-optimizations`（13/0）、`provider-optimizations`（11/0）、`new-providers`（9/0）、`trae-enhancements`（28/0）、`security`（22/0）、`core-perf`（15/0）、`comprehensive-audit`（2,214/0）、`smoke`（70/0）、`lobsterai-checkin`（8/0）、`xiaohuanxiong`（16/0）全部通过。
 
 ### 1.23.1
 - **纯问答前置直连执行模型（`qaDirectToExecutor`，默认关闭）**：在 `双模型编排 → 策略与安全护栏` 新增保守规则分流开关，请求进入规划模型前将明确纯问答/问候/概念解释直接路由到低倍率执行模型并注入专用精简直答提示词（保留 `dmp_enter_plan_mode` 交回能力，`turn/end` 自动重置，编排胶囊显示 `直答`/`QA`）；开启前弹窗及栏内常驻说明明确列出 4 项代价（误判重跑、KV 缓存冷启动、跳过规划期只读硬拦截、直答提示词前缀差异）。

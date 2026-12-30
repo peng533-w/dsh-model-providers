@@ -153,10 +153,14 @@ const ALLOW = [
     '^/checkin/manual$',
     '^/automation$',
     '^/login/[A-Za-z0-9._-]{1,120}$',
-    `^/sources/${SRC}/models$`,
+    `^/sources/${SRC}/models(?:\\?refresh=1)?$`,
     `^/sources/${SRC}/auth-methods$`,
     `^/sources/${SRC}/connectivity$`,
     `^/channels/${CH}/auth-methods$`,
+    '^/channels/xiaohuanxiong/loopback-login/status$',
+    '^/channels/github-copilot/device-login/status$',
+    '^/gateway/traces(?:\\?limit=[0-9]{1,3})?$',
+    '^/smart-router/status$',
   ]),
   ...routes('POST', [
     '^/checkin$',
@@ -224,6 +228,14 @@ const ALLOW = [
     `^/channels/${CH}/web-login/auto/start$`,
     `^/channels/${CH}/web-login/auto/[A-Za-z0-9._-]{1,120}/capture$`,
     `^/channels/${CH}/web-login/auto/[A-Za-z0-9._-]{1,120}/close$`,
+    '^/channels/xiaohuanxiong/loopback-login/(start|cancel)$',
+    '^/channels/github-copilot/device-login/(start|poll|cancel)$',
+    '^/gateway/traces/clear$',
+    '^/smart-router/config$',
+    '^/smart-router/apply-synergy$',
+    '^/backup/export$',
+    '^/backup/import$',
+    '^/channels/load-batch$',
   ]),
   ...routes('DELETE', [
     '^/login/[A-Za-z0-9._-]{1,120}$',
@@ -420,12 +432,59 @@ async function readMeoo(slot) {
   }
 }
 
+/* ───────── 宿主准入栅栏（兼容 DSH >=0.2.3 admit 与旧版 requestRejection） ───────── */
+
+export function evaluateHostAdmission(req, connection) {
+  if (!connection) return { rejected: false }
+  if (typeof connection.admit === 'function') {
+    try {
+      const admission = connection.admit(req)
+      if (admission && typeof admission === 'object' && 'rejection' in admission && admission.rejection) {
+        return { rejected: true, status: Number(admission.rejection) || 403, message: 'rejected by host admission' }
+      }
+      if (admission && typeof admission === 'object' && 'peer' in admission) {
+        return { rejected: false }
+      }
+      return { rejected: true, status: 503, message: 'host admission unavailable' }
+    } catch {
+      return { rejected: true, status: 503, message: 'host admission unavailable' }
+    }
+  }
+  if (typeof connection.requestRejection === 'function') {
+    try {
+      const code = connection.requestRejection(req)
+      if (code) return { rejected: true, status: Number(code) || 403, message: 'rejected by host fence' }
+      return { rejected: false }
+    } catch {
+      return { rejected: true, status: 503, message: 'host fence unavailable' }
+    }
+  }
+  return { rejected: false }
+}
+
 /* ───────── 插件入口 ───────── */
 
 export const name = 'dsh-model-providers'
 export const inject = []
 
 export function apply(ctx) {
+  let gateCtx = null
+  try {
+    ctx?.inject?.(['connection', 'connection.authentication'], (c) => {
+      gateCtx = c
+      try {
+        c.effect?.(() => () => { if (gateCtx === c) gateCtx = null })
+      } catch { /* ignore */ }
+    })
+  } catch { /* 旧宿主无 connection.authentication 时回退 */ }
+  const readHostConnection = () => {
+    try {
+      const scope = gateCtx || ctx
+      return scope?.get?.('connection') || scope?.connection || null
+    } catch {
+      return null
+    }
+  }
   const token = randomBytes(24).toString('hex')
   const mh = modelHome()
   const dh = dshHome()
@@ -517,6 +576,7 @@ export function apply(ctx) {
           : await channels.action(cid, actionName, b)
         if (path === '/channel/load' && cid && core.cacheChannelCredit) core.cacheChannelCredit(cid, data)
         if (path === '/channel/action' && !/^(load|status|models|list|query)$/i.test(actionName)) {
+          core.invalidateChannelBatch?.(cid)
           await core.syncDshIfEnabled?.({ forceRefresh: true }).catch(() => {})
         }
         return reply(res, 200, { ok: true, data })
@@ -571,6 +631,7 @@ export function apply(ctx) {
         const actionName = String(b.action || '')
         const data = await channels.action(String(b.id || ''), actionName, b)
         if (!/^(load|status|models|list|query)$/i.test(actionName)) {
+          core.invalidateChannelBatch?.(String(b.id || ''))
           await core.syncDshIfEnabled?.({ forceRefresh: true }).catch(() => {})
         }
         return data
@@ -611,6 +672,8 @@ export function apply(ctx) {
         kind: 'exact',
         path: route.path,
         handler: async (req, res) => {
+          const hostDenied = evaluateHostAdmission(req, readHostConnection())
+          if (hostDenied.rejected) return reply(res, hostDenied.status, { error: { code: 'host_refused', message: hostDenied.message } })
           const denied = refusal(req, token, route.needToken)
           if (denied) return reply(res, denied.status, { error: { code: 'refused', message: denied.message } })
           try {

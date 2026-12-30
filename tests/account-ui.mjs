@@ -35,12 +35,17 @@ function host (id) {
         accountChat: Object.fromEntries(ids.map(k => [k, { models: [], configured: false }])),
       })
     }
+    if (call.path === '/channels/load-batch') {
+      const wantIds = Array.isArray(call.body?.ids) ? call.body.ids : ids
+      const results = Object.fromEntries(wantIds.map(k => [k, { status: 'signed-in', accounts: [{ id: 'a1', accountName: 'demo' }], models: [{ id: 'm1', name: 'M1' }], credits: { remain: 100 } }]))
+      return Response.json({ results, fromCache: false, stale: false, cachedAt: new Date().toISOString() })
+    }
     if (call.path === '/channel/load') {
       return Response.json({ status: 'signed-in', accounts: [{ id: 'a1', accountName: 'demo' }], models: [{ id: 'm1', name: 'M1' }], credits: { remain: 100 } })
     }
     return Response.json({ ok: true })
   }
-  runInNewContext(source, { window, document: { documentElement: { lang: 'zh' } }, fetch, console, URL })
+  runInNewContext(source, { window, document: { documentElement: { lang: 'zh' } }, fetch, console, URL, setTimeout: (fn) => { fn(); return 0 }, clearTimeout: () => {} })
   function render (component = 'Detail') {
     cursor = 0
     tree = ui[component]({ id, onBack: () => {}, onOpen: () => {}, reloadKey: 0 })
@@ -75,7 +80,10 @@ await test('ProvidersTab loads all four via /channel/load without legacy chat-se
   assert.equal(h.all().filter(n => n?.props?.text === '对话待配置').length, 0)
   assert.equal(h.all().filter(n => n === '积分未核验').length, 0)
   for (const id of ids) {
-    assert.ok(h.calls.some(c => c.path === '/channel/load' && c.body?.id === id), 'missing /channel/load for ' + id)
+    assert.ok(
+      h.calls.some(c => (c.path === '/channel/load' && c.body?.id === id) || (c.path === '/channels/load-batch' && (!c.body?.ids || c.body.ids.includes(id)))),
+      'missing /channels/load-batch or /channel/load for ' + id
+    )
   }
 })
 
@@ -123,7 +131,7 @@ await test('ProvidersTab hides 10 beta providers behind 已隐藏 switch and sho
     __ModuleLoader__: { load ({ factory }) { ui = factory(() => react) } },
   }
   async function fetch () { return Response.json({ rows, accountChat: {} }) }
-  runInNewContext(source, { window, document: { documentElement: { lang: 'zh' } }, fetch, console, URL })
+  runInNewContext(source, { window, document: { documentElement: { lang: 'zh' } }, fetch, console, URL, setTimeout: (fn) => { fn(); return 0 }, clearTimeout: () => {} })
   function render () {
     cursor = 0
     tree = ui.ProvidersTab({ onOpen: () => {}, reloadKey: 0 })

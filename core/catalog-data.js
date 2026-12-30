@@ -158,6 +158,9 @@ export const PROVIDER_CATALOG = [
     "label": "Gemini（Google AI Studio）",
     "kind": "apikey",
     "login": "key",
+    "network": "proxy",
+    "authKind": "official_api",
+    "highlight": "免费日配额·长上下文",
     "subscribeUrl": "https://aistudio.google.com/apikey",
     "pricing": {
       "tier": "limited",
@@ -171,6 +174,9 @@ export const PROVIDER_CATALOG = [
     "label": "Groq",
     "kind": "apikey",
     "login": "key",
+    "network": "proxy",
+    "authKind": "official_api",
+    "highlight": "极速免费档",
     "subscribeUrl": "https://console.groq.com/keys",
     "pricing": {
       "tier": "limited",
@@ -184,6 +190,9 @@ export const PROVIDER_CATALOG = [
     "label": "OpenRouter",
     "kind": "apikey",
     "login": "key",
+    "network": "proxy",
+    "authKind": "gateway",
+    "highlight": ":free 免费模型池",
     "subscribeUrl": "https://openrouter.ai/keys",
     "pricing": {
       "tier": "limited",
@@ -197,6 +206,9 @@ export const PROVIDER_CATALOG = [
     "label": "硅基流动 SiliconFlow",
     "kind": "apikey",
     "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "实名送小模型免费",
     "subscribeUrl": "https://cloud.siliconflow.cn/account/ak",
     "pricing": {
       "tier": "limited",
@@ -211,6 +223,9 @@ export const PROVIDER_CATALOG = [
     "label": "智谱 GLM",
     "kind": "apikey",
     "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "Flash 免费模型",
     "subscribeUrl": "https://open.bigmodel.cn/usercenter/apikeys",
     "pricing": {
       "tier": "limited",
@@ -269,6 +284,9 @@ export const PROVIDER_CATALOG = [
     "label": "火山方舟（豆包大模型）",
     "kind": "apikey",
     "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "新户限时免费额",
     "subscribeUrl": "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
     "pricing": {
       "tier": "paid",
@@ -323,6 +341,9 @@ export const PROVIDER_CATALOG = [
     "label": "魔搭 ModelScope",
     "kind": "apikey",
     "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "约2000次/天免费",
     "subscribeUrl": "https://modelscope.cn/my/myaccesstoken",
     "pricing": {
       "tier": "limited",
@@ -353,6 +374,9 @@ export const PROVIDER_CATALOG = [
     "label": "阿里云百炼",
     "kind": "apikey",
     "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "新户每模型100万免费",
     "subscribeUrl": "https://bailian.console.aliyun.com/?tab=model#/api-key",
     "pricing": {
       "tier": "paid",
@@ -410,6 +434,9 @@ export const PROVIDER_CATALOG = [
     "label": "NVIDIA（build.nvidia.com）",
     "kind": "apikey",
     "login": "key",
+    "network": "proxy",
+    "authKind": "official_api",
+    "highlight": "免卡试用开源池",
     "subscribeUrl": "https://build.nvidia.com/settings/api-keys",
     "pricing": {
       "tier": "limited",
@@ -423,6 +450,9 @@ export const PROVIDER_CATALOG = [
     "label": "DeepSeek 官方",
     "kind": "apikey",
     "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "官方低价·稳定",
     "subscribeUrl": "https://platform.deepseek.com/api_keys",
     "pricing": {
       "tier": "paid",
@@ -630,10 +660,579 @@ export const PROVIDER_CATALOG = [
     ]
   },
   {
+    "id": "comate",
+    "label": "百度 Comate（文心快码）",
+    "kind": "apikey",
+    "login": "key",
+    "stage": "experimental",
+    "network": "cn_direct",
+    "authKind": "unofficial",
+    "highlight": "Auto-Free兜底",
+    "subscribeUrl": "https://comate.baidu.com",
+    "pricing": {
+      "tier": "limited",
+      "zh": "实验性：个人版免费基础补全、高级版含 Auto-Free 兜底；需填 License JWT（非官方直连有风控风险）。讯飞 iFlyCode 已停服未收录",
+      "en": "Experimental: free basic tier / Auto-Free fallback; requires License JWT (unofficial access carries ToS risk)"
+    },
+    "base": "https://comate.baidu.com/autowork/v1",
+    "fallbackModels": [
+      "auto-free",
+      "deepseek-v3",
+      "ernie-4.5"
+    ]
+  },
+  {
+    "id": "codegeex",
+    "label": "智谱 CodeGeeX",
+    "kind": "apikey",
+    "login": "key",
+    "stage": "experimental",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "个人补全免费",
+    "subscribeUrl": "https://codegeex.cn",
+    "pricing": {
+      "tier": "free",
+      "zh": "个人基础补全永久免费且支持离线本地模型；API 对话推荐直接使用已有「智谱 AI」通道",
+      "en": "Free personal completion and local offline mode; for API chat prefer the built-in Zhipu provider"
+    },
+    "base": "https://open.bigmodel.cn/api/paas/v4",
+    "fallbackModels": [
+      "codegeex-4"
+    ]
+  },
+  {
+    "id": "joycode",
+    "label": "京东 JoyCode",
+    "kind": "apikey",
+    "login": "key",
+    "stage": "experimental",
+    "network": "cn_direct",
+    "authKind": "gateway",
+    "subscribeUrl": "https://joycode.jd.com",
+    "pricing": {
+      "tier": "limited",
+      "zh": "实验性预设：团队版限时送积分；请填入自有或兼容网关地址与 Token",
+      "en": "Experimental preset: limited-time team credits; configure a compatible gateway URL and token"
+    },
+    "base": ""
+  },
+  {
+    "id": "catpaw",
+    "label": "美团 CatPaw IDE / NoCode",
+    "kind": "apikey",
+    "login": "key",
+    "stage": "experimental",
+    "network": "cn_direct",
+    "authKind": "gateway",
+    "subscribeUrl": "https://nocode.cn",
+    "pricing": {
+      "tier": "limited",
+      "zh": "实验性预设：公测期含体验额度；直连 API 推荐改用下方「美团 LongCat」",
+      "en": "Experimental preset: beta trial quota; for direct API prefer the Meituan LongCat provider"
+    },
+    "base": ""
+  },
+  {
+    "id": "codefuse",
+    "label": "蚂蚁 CodeFuse",
+    "kind": "apikey",
+    "login": "key",
+    "stage": "experimental",
+    "network": "cn_direct",
+    "authKind": "gateway",
+    "subscribeUrl": "https://codefuse.ai",
+    "pricing": {
+      "tier": "limited",
+      "zh": "实验性预设：基于 OpenSumi 的 AI 编程 IDE；请填入兼容网关地址与 Key",
+      "en": "Experimental preset: OpenSumi-based AI coding IDE; enter a compatible gateway URL and key"
+    },
+    "base": ""
+  },
+  {
+    "id": "github-copilot",
+    "label": "GitHub Copilot",
+    "kind": "apikey",
+    "login": "key",
+    "stage": "experimental",
+    "network": "proxy",
+    "authKind": "oauth",
+    "highlight": "设备码OAuth·Free档",
+    "subscribeUrl": "https://github.com/features/copilot/plans",
+    "pricing": {
+      "tier": "limited",
+      "zh": "Free 档每月 2,000 次补全 + 有限对话/Agent；支持本机 hosts.json 自动复用、ENV 或 OAuth Token 自动换票。注：GitHub Models 已于 2026-07 退役",
+      "en": "Free tier includes 2,000 completions/mo + limited chat/agent; auto-reads local hosts.json or OAuth token. Note: GitHub Models retired in Jul 2026"
+    },
+    "base": "https://api.githubcopilot.com",
+    "fallbackModels": [
+      "gpt-4o",
+      "gpt-4.1",
+      "claude-3.5-sonnet",
+      "claude-sonnet-4",
+      "o3-mini"
+    ]
+  },
+  {
+    "id": "kiro",
+    "label": "Kiro (AWS)",
+    "kind": "apikey",
+    "login": "key",
+    "stage": "experimental",
+    "network": "proxy",
+    "authKind": "gateway",
+    "highlight": "50免费额度/月",
+    "subscribeUrl": "https://kiro.dev",
+    "pricing": {
+      "tier": "limited",
+      "zh": "Free 档每月 50 credits（免绑卡），含 Claude / Qwen3 Coder / DeepSeek；自动读 ~/.aws/sso/cache，对话需配 OpenAI 兼容网关地址。Amazon Q 正向 Kiro 迁移",
+      "en": "Free tier gives 50 credits/mo (no card) with Claude / Qwen3 Coder / DeepSeek; reads ~/.aws/sso/cache and pairs with an OpenAI-compatible gateway"
+    },
+    "base": "",
+    "fallbackModels": [
+      "claude-sonnet-4.5",
+      "qwen3-coder-next",
+      "deepseek-v3.2",
+      "minimax-m2.1"
+    ]
+  },
+  {
+    "id": "gemini-cli",
+    "label": "Gemini CLI (OAuth 独立配额)",
+    "kind": "apikey",
+    "login": "key",
+    "stage": "experimental",
+    "network": "proxy",
+    "authKind": "gateway",
+    "subscribeUrl": "https://github.com/google-gemini/gemini-cli",
+    "pricing": {
+      "tier": "limited",
+      "zh": "相比 AI Studio Key 拥有独立 CLI OAuth 额度；配合本机 CLIProxyAPI / AIClient-2-API 等兼容代理地址接入",
+      "en": "Separate CLI OAuth quota from AI Studio keys; connect via a local OpenAI-compatible proxy such as CLIProxyAPI"
+    },
+    "base": ""
+  },
+  {
+    "id": "zed-ai",
+    "label": "Zed AI",
+    "kind": "apikey",
+    "login": "key",
+    "stage": "experimental",
+    "network": "proxy",
+    "authKind": "gateway",
+    "subscribeUrl": "https://zed.dev/pricing",
+    "pricing": {
+      "tier": "paid",
+      "zh": "个人编辑器免费支持 BYOK；Pro 含 $5/月托管额度；可填入兼容代理地址与 Token",
+      "en": "Free personal editor with BYOK; Pro includes $5/mo hosted credits"
+    },
+    "base": ""
+  },
+  {
+    "id": "windsurf",
+    "label": "Windsurf",
+    "kind": "apikey",
+    "login": "key",
+    "stage": "experimental",
+    "network": "proxy",
+    "authKind": "gateway",
+    "subscribeUrl": "https://windsurf.com/pricing",
+    "pricing": {
+      "tier": "limited",
+      "zh": "Free 档体验额度较小（补全无限、Agent 有限）；可填入兼容代理地址与 Token",
+      "en": "Light free agent quota (unlimited tab); enter a compatible proxy URL and token"
+    },
+    "base": ""
+  },
+  {
+    "id": "pollinations",
+    "label": "Pollinations.ai（免 Key 免费）",
+    "kind": "apikey",
+    "login": "key",
+    "allowEmptyKey": true,
+    "network": "proxy",
+    "authKind": "official_api",
+    "highlight": "免注册免Key",
+    "subscribeUrl": "https://pollinations.ai",
+    "pricing": {
+      "tier": "free",
+      "zh": "免注册、免真实 API Key（随便填非空字符即可），完全免费支持多模态 OpenAI 兼容接口",
+      "en": "Free and no signup required (enter any placeholder key); OpenAI-compatible multimodal endpoint"
+    },
+    "base": "https://text.pollinations.ai/openai",
+    "fallbackModels": [
+      "openai",
+      "openai-fast",
+      "mistral",
+      "qwen-coder"
+    ]
+  },
+  {
+    "id": "gitee-ai",
+    "label": "Gitee AI 模力方舟",
+    "kind": "apikey",
+    "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "每日免费额度",
+    "subscribeUrl": "https://ai.gitee.com",
+    "pricing": {
+      "tier": "limited",
+      "zh": "提供大量完全免费开源模型 Serverless API，普通注册用户每日享有免费调用次数；国内直连",
+      "en": "Daily free serverless quota across open-source models; reachable from China"
+    },
+    "base": "https://api.moark.com/v1",
+    "fallbackModels": [
+      "DeepSeek-R1",
+      "DeepSeek-V3",
+      "Qwen2.5-72B-Instruct"
+    ]
+  },
+  {
+    "id": "infini-ai",
+    "label": "无问芯穹 Infini-AI",
+    "kind": "apikey",
+    "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "注册送体验金",
+    "subscribeUrl": "https://cloud.infini-ai.com",
+    "pricing": {
+      "tier": "limited",
+      "zh": "注册常送数十元体验金（数百万 Tokens），支持满血 DeepSeek、Qwen 等；国内直连",
+      "en": "Signup trial credits covering millions of tokens (DeepSeek, Qwen, etc.); reachable from China"
+    },
+    "base": "https://cloud.infini-ai.com/maas/v1",
+    "fallbackModels": [
+      "deepseek-r1",
+      "deepseek-v3",
+      "qwen2.5-72b-instruct"
+    ]
+  },
+  {
+    "id": "ppio",
+    "label": "PPIO 派欧云",
+    "kind": "apikey",
+    "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "社区免费通道",
+    "subscribeUrl": "https://ppio.com",
+    "pricing": {
+      "tier": "limited",
+      "zh": "新户常赠 15 元代金券，且提供 /community 社区免费满血模型通道；国内直连",
+      "en": "Signup voucher plus free /community open model endpoints; reachable from China"
+    },
+    "base": "https://api.ppinfra.com/v3/openai",
+    "fallbackModels": [
+      "deepseek/deepseek-r1/community",
+      "deepseek/deepseek-v3/community"
+    ]
+  },
+  {
+    "id": "aihubmix",
+    "label": "AIHubMix",
+    "kind": "apikey",
+    "login": "key",
+    "network": "cn_direct",
+    "authKind": "gateway",
+    "highlight": "-free免费专区",
+    "subscribeUrl": "https://aihubmix.com",
+    "pricing": {
+      "tier": "limited",
+      "zh": "全球模型聚合网关，设庞大 -free 免费专区（低额激活后每日共享约 100 万 Tokens 免费池）",
+      "en": "Unified model gateway with a large -free model pool (daily free quota after minimal activation)"
+    },
+    "base": "https://aihubmix.com/v1"
+  },
+  {
+    "id": "302ai",
+    "label": "302.AI",
+    "kind": "apikey",
+    "login": "key",
+    "network": "cn_direct",
+    "authKind": "gateway",
+    "highlight": "新户$1试用",
+    "subscribeUrl": "https://302.ai",
+    "pricing": {
+      "tier": "limited",
+      "zh": "零月费按量付费聚合平台，新用户注册绑手机常送 $1 试用额度",
+      "en": "Pay-as-you-go aggregator with $1 signup trial credit and no monthly fee"
+    },
+    "base": "https://api.302.ai/v1"
+  },
+  {
+    "id": "cerebras",
+    "label": "Cerebras Inference",
+    "kind": "apikey",
+    "login": "key",
+    "network": "proxy",
+    "authKind": "official_api",
+    "highlight": "~3000 tok/s",
+    "subscribeUrl": "https://cloud.cerebras.ai",
+    "pricing": {
+      "tier": "limited",
+      "zh": "晶圆级芯片极速推理（最高 ~3000 tok/s），开发者计划含免费体验额度",
+      "en": "Wafer-scale ultra-fast inference (~3000 tok/s) with free developer tier / trial credits"
+    },
+    "base": "https://api.cerebras.ai/v1",
+    "fallbackModels": [
+      "gpt-oss-120b",
+      "llama-3.3-70b"
+    ]
+  },
+  {
+    "id": "cohere",
+    "label": "Cohere",
+    "kind": "apikey",
+    "login": "key",
+    "network": "proxy",
+    "authKind": "official_api",
+    "highlight": "1000次/月免费",
+    "subscribeUrl": "https://dashboard.cohere.com/api-keys",
+    "pricing": {
+      "tier": "limited",
+      "zh": "免费 Trial Key（免绑卡）：每月 1,000 次调用、20 RPM，适合原型与评估",
+      "en": "Free trial API key (no card): 1,000 calls/mo, 20 RPM for prototyping"
+    },
+    "base": "https://api.cohere.com/compatibility/v1",
+    "fallbackModels": [
+      "command-a-03-2025",
+      "command-r-plus-08-2024"
+    ]
+  },
+  {
+    "id": "mimo",
+    "label": "小米 MiMo",
+    "kind": "apikey",
+    "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "1M上下文·全模态",
+    "subscribeUrl": "https://platform.xiaomimimo.com",
+    "pricing": {
+      "tier": "limited",
+      "zh": "全模态 + 1M 上下文 + Thinking 模式，兼容 OpenAI/Anthropic，含新户体验额度",
+      "en": "Multimodal 1M-context reasoning models (OpenAI/Anthropic compatible) with trial credits"
+    },
+    "base": "https://api.xiaomimimo.com/v1"
+  },
+  {
+    "id": "longcat",
+    "label": "美团 LongCat",
+    "kind": "apikey",
+    "login": "key",
+    "network": "cn_direct",
+    "authKind": "official_api",
+    "highlight": "1M上下文·Agent编程",
+    "subscribeUrl": "https://longcat.chat",
+    "pricing": {
+      "tier": "limited",
+      "zh": "1M 上下文、主打 Agentic Coding，兼容 OpenAI/Anthropic，有开发者测试额度",
+      "en": "1M-context agentic coding models (OpenAI/Anthropic compatible) with developer trial quota"
+    },
+    "base": "https://api.longcat.chat/openai/v1"
+  },
+  {
+    "id": "puter",
+    "label": "Puter AI",
+    "kind": "apikey",
+    "login": "key",
+    "allowEmptyKey": true,
+    "network": "proxy",
+    "authKind": "gateway",
+    "highlight": "轻量零Key",
+    "subscribeUrl": "https://puter.com",
+    "pricing": {
+      "tier": "limited",
+      "zh": "主打零 Key / User-Pays 轻量前端调用；后端大批量可能触发验证或限额",
+      "en": "Lightweight zero-key / user-pays endpoint; heavy backend traffic may hit limits"
+    },
+    "base": "https://api.puter.com/puterai/openai/v1"
+  },
+  {
+    "id": "upstage",
+    "label": "Upstage (Solar Pro)",
+    "kind": "apikey",
+    "login": "key",
+    "network": "proxy",
+    "authKind": "official_api",
+    "highlight": "Solar Pro",
+    "subscribeUrl": "https://console.upstage.ai",
+    "pricing": {
+      "tier": "limited",
+      "zh": "Studio 含个人免费层与不定期新户 API 体验金，兼容 OpenAI 接口",
+      "en": "Free Studio tier and occasional API trial credits; OpenAI-compatible"
+    },
+    "base": "https://api.upstage.ai/v1",
+    "fallbackModels": [
+      "solar-pro"
+    ]
+  },
+  {
+    "id": "chutes",
+    "label": "Chutes AI",
+    "kind": "apikey",
+    "login": "key",
+    "network": "proxy",
+    "authKind": "gateway",
+    "highlight": "TEE极低价开源池",
+    "subscribeUrl": "https://chutes.ai",
+    "pricing": {
+      "tier": "paid",
+      "zh": "一次性充值 $5 激活后享极低价开源模型池（支持 TEE 机密计算）",
+      "en": "Ultra-low-cost open model pool with TEE confidential computing ($5 one-time activation)"
+    },
+    "base": "https://llm.chutes.ai/v1"
+  },
+  {
+    "id": "together",
+    "label": "Together AI",
+    "kind": "apikey",
+    "login": "key",
+    "subscribeUrl": "https://api.together.ai",
+    "pricing": {
+      "tier": "paid",
+      "zh": "老牌开源模型推理云，模型齐全、稳定性高（预充值按量计费）",
+      "en": "Established open-model inference cloud (prepaid pay-as-you-go)"
+    },
+    "base": "https://api.together.xyz/v1"
+  },
+  {
+    "id": "fireworks",
+    "label": "Fireworks AI",
+    "kind": "apikey",
+    "login": "key",
+    "subscribeUrl": "https://fireworks.ai",
+    "pricing": {
+      "tier": "paid",
+      "zh": "低延迟 Serverless 推理，偶有新户体验金（按量计费）",
+      "en": "Low-latency serverless inference with occasional signup credits (pay-as-you-go)"
+    },
+    "base": "https://api.fireworks.ai/inference/v1"
+  },
+  {
+    "id": "deepinfra",
+    "label": "DeepInfra",
+    "kind": "apikey",
+    "login": "key",
+    "subscribeUrl": "https://deepinfra.com",
+    "pricing": {
+      "tier": "paid",
+      "zh": "开源模型单价极低，纯按量付费（无永久免费层）",
+      "en": "Very low per-token pricing for open-weight models (pay-as-you-go)"
+    },
+    "base": "https://api.deepinfra.com/v1/openai"
+  },
+  {
+    "id": "novita",
+    "label": "Novita AI",
+    "kind": "apikey",
+    "login": "key",
+    "subscribeUrl": "https://novita.ai",
+    "pricing": {
+      "tier": "paid",
+      "zh": "开源 LLM 与多模态 Serverless API，常有折扣定价（按量计费）",
+      "en": "Open LLM and multimodal serverless API with frequent discounts (pay-as-you-go)"
+    },
+    "base": "https://api.novita.ai/v3/openai"
+  },
+  {
+    "id": "baseten",
+    "label": "Baseten",
+    "kind": "apikey",
+    "login": "key",
+    "subscribeUrl": "https://baseten.co",
+    "pricing": {
+      "tier": "paid",
+      "zh": "面向专属 GPU / Serverless 模型部署的 OpenAI 兼容端点",
+      "en": "Serverless & dedicated GPU deployment platform (OpenAI-compatible)"
+    },
+    "base": "https://inference.baseten.co/v1"
+  },
+  {
+    "id": "perplexity",
+    "label": "Perplexity (Sonar)",
+    "kind": "apikey",
+    "login": "key",
+    "network": "proxy",
+    "authKind": "official_api",
+    "highlight": "实时联网Sonar",
+    "subscribeUrl": "https://www.perplexity.ai/settings/api",
+    "pricing": {
+      "tier": "paid",
+      "zh": "自带实时联网检索能力的 Sonar 系列模型 API（纯付费）",
+      "en": "Web-grounded Sonar models with live search (paid)"
+    },
+    "base": "https://api.perplexity.ai",
+    "fallbackModels": [
+      "sonar",
+      "sonar-pro"
+    ]
+  },
+  {
+    "id": "yi",
+    "label": "零一万物 Yi",
+    "kind": "apikey",
+    "login": "key",
+    "subscribeUrl": "https://platform.lingyiwanwu.com",
+    "pricing": {
+      "tier": "paid",
+      "zh": "零一万物官方开放平台（Yi 系列），兼容 OpenAI 接口；国内直连",
+      "en": "01.AI official OpenAI-compatible API (Yi models); reachable from China"
+    },
+    "base": "https://api.lingyiwanwu.com/v1"
+  },
+  {
+    "id": "baichuan",
+    "label": "百川智能 Baichuan",
+    "kind": "apikey",
+    "login": "key",
+    "subscribeUrl": "https://platform.baichuan-ai.com",
+    "pricing": {
+      "tier": "paid",
+      "zh": "百川官方开放平台（Baichuan 系列），兼容 OpenAI 接口；国内直连",
+      "en": "Baichuan AI official OpenAI-compatible API; reachable from China"
+    },
+    "base": "https://api.baichuan-ai.com/v1"
+  },
+  {
+    "id": "newapi",
+    "label": "New API / One API（自建中转）",
+    "kind": "apikey",
+    "login": "key",
+    "authKind": "gateway",
+    "pricing": {
+      "tier": "paid",
+      "zh": "填入您自建的 New API / One API 网关地址（以 /v1 结尾）和令牌",
+      "en": "Connect your self-hosted New API / One API gateway (ending in /v1) and token"
+    },
+    "base": ""
+  },
+  {
+    "id": "local-proxy",
+    "label": "本机兼容代理（CLIProxyAPI / AIClient-2-API）",
+    "kind": "apikey",
+    "login": "key",
+    "allowEmptyKey": true,
+    "allowLoopback": true,
+    "stage": "experimental",
+    "network": "local",
+    "authKind": "gateway",
+    "highlight": "手动填址·零端口扫描",
+    "pricing": {
+      "tier": "free",
+      "zh": "手动填写本机兼容代理地址（如 http://127.0.0.1:8317/v1）与可选令牌；绝不静默扫描端口或读取第三方配置",
+      "en": "Enter your local proxy URL manually (e.g. http://127.0.0.1:8317/v1); never scans ports or reads external configs"
+    },
+    "base": ""
+  },
+  {
     "id": "custom",
     "label": "其他 OpenAI 兼容服务",
     "kind": "apikey",
     "login": "key",
+    "authKind": "gateway",
     "pricing": {
       "tier": "paid",
       "zh": "填地址和 key，接入任意 OpenAI 兼容服务",

@@ -289,12 +289,12 @@ try {
 
   /* ── 5. client.js 自动刷新与归一化断言 ── */
   const clSrc = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
-  t('client.js UsagePane 包含 60s 可见性感知自动刷新、手动刷新与 ledger+gateway 标签',
-    clSrc.includes('USAGE_AUTO_REFRESH_MS = 60000') &&
+  t('client.js UsagePane 包含 15s 可见性感知自动刷新、手动刷新与 ledger+gateway 标签',
+    clSrc.includes('USAGE_AUTO_REFRESH_MS = 15000') &&
     clSrc.includes('visibilitychange') &&
     clSrc.includes('ledger+gateway') &&
     clSrc.includes('来源：调用账本 + 实时网关') &&
-    clSrc.includes('每分钟自动更新'))
+    clSrc.includes('每 15 秒自动更新'))
   t('client.js CreditChip 归一化 dsh-model- 前缀并在展开时定时刷新',
     clSrc.includes("replace(/^dsh-model-/i, '')") &&
     clSrc.includes('refreshUsageRef'))

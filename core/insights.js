@@ -19,6 +19,8 @@ const CN_IDS = new Set([
   'kimi', 'baichuan', 'stepfun', 'yi', 'lingyi', 'volcengine', 'hunyuan', 'baidu', 'sensenova', 'iflytek',
   'trae', 'codearts', 'qoder', 'officeace', 'doubao', 'xiaohuanxiong', 'workbuddy', 'meoo', 'qwenwork', 'lobsterai',
   'ark', 'modelarts', 'scnet', 'ling', 'tokenhub', 'intern', 'spark', 'teleai',
+  'comate', 'codegeex', 'joycode', 'catpaw', 'codefuse',
+  'gitee-ai', 'infini-ai', 'ppio', 'aihubmix', '302ai', 'mimo', 'longcat', 'newapi', 'local-proxy',
   'ollama', 'lmstudio',
 ])
 
@@ -134,14 +136,45 @@ function loadCreditFiles (dshHome) {
   return out
 }
 
-export function buildOverview ({ sources, dshHome, hasClient, hasCheckin, selectedModels, channelState, usageMap }) {
+export function buildOverview ({ sources, dshHome, hasClient, hasCheckin, selectedModels, channelState, usageMap, liveCreditEntries, providerHealthMap }) {
   const credits = loadCreditFiles(dshHome)
+  const liveCreditMap = new Map()
+  if (Array.isArray(liveCreditEntries)) {
+    for (const e of liveCreditEntries) {
+      if (!e || typeof e !== 'object') continue
+      const k = String(e.sourceId || e.id || '').trim()
+      if (!k) continue
+      const amount = Number(e.amount ?? e.remain)
+      if (!Number.isFinite(amount)) continue
+      liveCreditMap.set(k, {
+        amount: roundNum(Math.max(0, amount), 2),
+        expiring: e.expiring != null && Number.isFinite(Number(e.expiring)) ? roundNum(Math.max(0, Number(e.expiring)), 2) : null,
+        expiry: e.expiry || null,
+        fetchedAt: e.fetchedAt || null,
+      })
+    }
+  }
+  const nowMs = Date.now()
   const rows = sources.map((s) => {
     const meta = s.pricing || {}
     const tier = meta.tier || 'unknown'
     const costTag = tier === 'free' ? '免费' : tier === 'limited' ? '部分免费' : tier === 'paid' ? '付费' : '免费/付费未知'
     const methodTag = CONNECT_LABELS[s.login] || (s.kind === 'channel' ? '本机客户端' : '直连 API Key')
-    const credit = credits[s.id]?.credits || null
+    const baseCredit = credits[s.id]?.credits || null
+    const liveCredit = liveCreditMap.get(s.id) || null
+    const credit = liveCredit
+      ? {
+          amount: liveCredit.amount,
+          expiring: liveCredit.expiring != null ? liveCredit.expiring : (baseCredit?.expiring ?? null),
+          expiry: liveCredit.expiry || baseCredit?.expiry || null,
+          fetchedAt: liveCredit.fetchedAt || null,
+        }
+      : (baseCredit ? { ...baseCredit, fetchedAt: null } : null)
+    let hoursLeft = null
+    if (credit?.expiry) {
+      const expMs = Date.parse(credit.expiry)
+      if (Number.isFinite(expMs) && expMs > nowMs) hoursLeft = Math.round(((expMs - nowMs) / HOUR) * 10) / 10
+    }
     const chan = channelState && channelState[s.id]
     const chanLoggedIn = chan && typeof chan.loggedIn === 'boolean' ? chan.loggedIn : null
     const loggedIn = chanLoggedIn !== null ? (!!s.loggedIn || chanLoggedIn) : !!s.loggedIn
@@ -151,18 +184,36 @@ export function buildOverview ({ sources, dshHome, hasClient, hasCheckin, select
     const requests30d = Number((usageMap && usageMap[s.id]) || 0)
     const selected = Array.isArray(selectedModels && selectedModels[s.id]) ? selectedModels[s.id].length : 0
     const configuredEnabled = typeof s.configuredEnabled === 'boolean' ? s.configuredEnabled : !!s.enabled
+    const hRec = providerHealthMap && typeof providerHealthMap === 'object' ? providerHealthMap[s.id] : null
+    const health = hRec && (hRec.cooldownSec > 0 || (hRec.status && hRec.status !== 'ok')) ? hRec : null
+    const region = CN_IDS.has(s.id) ? 'cn' : 'global'
+    const network = s.network || (s.kind === 'local' ? 'local' : (region === 'cn' ? 'cn_direct' : 'proxy'))
+    const authKind = s.authKind || (s.kind === 'engine' ? 'oauth' : s.kind === 'local' ? 'gateway' : 'official_api')
     return {
       id: s.id,
       label: s.label,
       kind: s.kind,
-      region: CN_IDS.has(s.id) ? 'cn' : 'global',
+      region,
+      stage: s.stage || 'stable',
+      allowEmptyKey: !!s.allowEmptyKey,
+      allowLoopback: !!s.allowLoopback,
+      network,
+      authKind,
+      highlight: s.highlight || '',
       tags: { method: methodTag, login: loginTag, cost: costTag },
       accounts: accountCount,
       models: modelCount,
       requests30d,
       selectedModels: selected,
       selectedIds: Array.isArray(selectedModels && selectedModels[s.id]) ? selectedModels[s.id] : [],
-      credits: credit ? { amount: credit.amount, expiry: credit.expiry } : null,
+      credits: credit ? {
+        amount: credit.amount,
+        ...(credit.expiring != null && credit.expiring > 0 ? { expiring: credit.expiring } : {}),
+        expiry: credit.expiry,
+        ...(hoursLeft != null ? { hoursLeft } : {}),
+        ...(credit.fetchedAt ? { fetchedAt: credit.fetchedAt } : {}),
+      } : null,
+      ...(health ? { health } : {}),
       available: configuredEnabled === false ? false : null,
       enabled: configuredEnabled,
       loggedIn,

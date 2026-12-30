@@ -16,6 +16,8 @@ const CN_IDS = new Set([
   'kimi', 'baichuan', 'stepfun', 'yi', 'lingyi', 'volcengine', 'hunyuan', 'baidu', 'sensenova', 'iflytek',
   'trae', 'trae-cdp', 'codearts', 'qoder', 'officeace', 'doubao', 'xiaohuanxiong', 'workbuddy', 'meoo', 'qwenwork', 'lobsterai',
   'ark', 'modelarts', 'scnet', 'ling', 'tokenhub', 'intern', 'spark', 'teleai',
+  'comate', 'codegeex', 'joycode', 'catpaw', 'codefuse',
+  'gitee-ai', 'infini-ai', 'ppio', 'aihubmix', '302ai', 'mimo', 'longcat', 'newapi', 'local-proxy', 'smart',
   'ollama', 'lmstudio',
 ])
 

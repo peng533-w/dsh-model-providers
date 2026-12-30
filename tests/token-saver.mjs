@@ -915,8 +915,9 @@ await test('index.js 白名单与 client.js 标签页/三模块开关/省流芯�
   }
   const tabStart = uiSrc.indexOf('function TokenSaverTab ()')
   const tabEarlyRet = uiSrc.indexOf('if (!draft) return ', tabStart)
-  const tabEnd = uiSrc.indexOf('function DiagTab ()', tabStart)
-  assert.ok(tabStart > 0 && tabEarlyRet > tabStart && tabEnd > tabEarlyRet)
+  const tabEnd = uiSrc.indexOf('function GatewayTraceCard ()', tabStart)
+  const effectiveTabEnd = tabEnd > tabEarlyRet ? tabEnd : uiSrc.indexOf('function DiagTab ()', tabStart)
+  assert.ok(tabStart > 0 && tabEarlyRet > tabStart && effectiveTabEnd > tabEarlyRet)
   assert.ok(uiSrc.includes('savedRatioPct'))
   assert.ok(uiSrc.includes('draft.toolFilterEnabled'))
   assert.ok(uiSrc.includes('draft.toolLazyEnabled'))
@@ -925,7 +926,7 @@ await test('index.js 白名单与 client.js 标签页/三模块开关/省流芯�
   assert.ok(uiSrc.includes('历史占用率分析 & 针对性优化'))
   assert.ok(uiSrc.includes('occupancy_profile:'))
   assert.ok(indexSrc.includes('/token-saver/profile/clear'))
-  assert.ok(!/\buse(?:State|Effect|Callback|Memo|Ref)\s*\(/.test(uiSrc.slice(tabEarlyRet, tabEnd)), 'TokenSaverTab early return 后不得调用 React Hooks')
+  assert.ok(!/\buse(?:State|Effect|Callback|Memo|Ref)\s*\(/.test(uiSrc.slice(tabEarlyRet, effectiveTabEnd)), 'TokenSaverTab early return 后不得调用 React Hooks')
 })
 
 await test('深度 Schema 无损瘦身（deep-strip）显著缩减 170 工具体积并保留必填结构', async () => {

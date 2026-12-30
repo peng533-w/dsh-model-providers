@@ -17,6 +17,10 @@ const MODULES = [
   { id: 'qoder', file: './qoder.js', buildEntries: 'buildQoderEntries', build: 'buildQoderEntry', label: 'Qoder' },
   { id: 'trae', file: './trae.js', buildEntries: 'buildTraeEntries', build: 'buildTraeEntry', label: 'Trae' },
   { id: 'trae-cdp', file: './trae-cdp.js', buildEntries: 'buildTraeCdpEntries', build: 'buildTraeCdpEntry', label: 'Trae CDP 桥' },
+  { id: 'xiaohuanxiong', file: './xiaohuanxiong.js', buildEntries: 'buildXiaohuanxiongEntries', label: '商汤小浣熊' },
+  { id: 'comate', file: './comate.js', buildEntries: 'buildComateEntries', label: '百度 Comate' },
+  { id: 'github-copilot', file: './copilot.js', buildEntries: 'buildCopilotEntries', label: 'GitHub Copilot' },
+  { id: 'kiro', file: './kiro.js', buildEntries: 'buildKiroEntries', label: 'Kiro (AWS)' },
 ]
 
 /**

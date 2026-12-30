@@ -21,6 +21,7 @@ import { dpapiUnprotect, aesGcmOpenV10 } from './core/dpapi.js'
 import { readLocalBrowserAuth } from './core/local-browser-read.js'
 import { runHeadlessDoubaoCheckin } from './core/headless-checkin.js'
 import { MEOO_AI_BASE, MEOO_COMPAT_PATH, MEOO_PROJECT_MODELS, discoverMeooProjectEnv, isMeooProjectKey, isMeooWafPage, listMeooProjects, meooGuardCheckPost, meooGuardMarkOk, meooGuardMarkPost, meooModelDisplayName, probeMeooProject } from './core/providers/meoo.js'
+import { readRaccoonDesktopAuth, ensureFreshRaccoonAccount, fetchRaccoonCatalog, fetchRaccoonBalance, decodeRaccoonJwt } from './core/providers/xiaohuanxiong.js'
 
 const requireNode = createRequire(import.meta.url)
 
@@ -1088,6 +1089,68 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
     return { todayDate: today, todayScore: score, todayActive: score > 0 }
   }
 
+  function wbPickCheapestModel(models) {
+    const list = (Array.isArray(models) ? models : []).filter((m) => m && m.id)
+    if (!list.length) return ''
+    const isFree = (m) => {
+      const disp = String(m.creditDisplay || '').trim()
+      if (/^0(?:\.0+)?x?$|免费|free/i.test(disp)) return true
+      return m.creditMultiplier === 0
+    }
+    const freeHit = list.find(isFree)
+    if (freeHit) return String(freeHit.id)
+    const rated = list
+      .filter((m) => typeof m.creditMultiplier === 'number' && Number.isFinite(m.creditMultiplier) && m.creditMultiplier > 0)
+      .sort((a, b) => a.creditMultiplier - b.creditMultiplier)
+    if (rated.length) return String(rated[0].id)
+    const lightHit = list.find((m) => /flash|mini|lite|nano/i.test(String(m.id)))
+    return String((lightHit || list[0]).id)
+  }
+
+  async function wbSendMinimalChat(base, headers, modelId) {
+    const reqHeaders = {
+      ...headers,
+      'Content-Type': 'application/json',
+      Accept: 'text/event-stream, application/json',
+    }
+    const body = JSON.stringify({
+      model: modelId,
+      messages: [{ role: 'user', content: 'hi' }],
+      max_tokens: 16,
+      stream: true,
+    })
+    try {
+      const r = await fetch(`${base}/v2/chat/completions`, {
+        method: 'POST',
+        headers: reqHeaders,
+        body,
+        signal: AbortSignal.timeout(25000),
+      })
+      const text = await r.text()
+      if (!r.ok) {
+        let errMsg = `HTTP ${r.status}`
+        let code = null
+        try {
+          const j = JSON.parse(text)
+          code = j?.code != null ? Number(j.code) : null
+          errMsg = String(j?.error?.message || j?.msg || j?.message || errMsg)
+        } catch {
+          const snip = text.replace(/\s+/g, ' ').trim().slice(0, 140)
+          if (snip) errMsg = `${errMsg}: ${snip}`
+        }
+        const channelBlocked = code === 11128 || /request illegal|channel verification|not sent from an official client/i.test(text)
+        return { ok: false, status: r.status, model: modelId, error: errMsg, channelBlocked }
+      }
+      // 部分上游返回 HTTP 200 但流内带 error JSON
+      if (/"error"\s*:/.test(text) && !/data:\s*\{/.test(text)) {
+        return { ok: false, status: r.status, model: modelId, error: text.replace(/\s+/g, ' ').trim().slice(0, 140) }
+      }
+      return { ok: true, status: r.status, model: modelId, error: '' }
+    } catch (e) {
+      return { ok: false, status: 0, model: modelId, error: String(e?.message || e) }
+    }
+  }
+
   async function wbGrowthAction(action, payload = {}) {
     const regions = payload.region
       ? [(String(payload.region) === 'global' || String(payload.region) === 'intl' || String(payload.region) === 'ai') ? 'global' : 'cn']
@@ -1185,11 +1248,77 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
           }
           await wbGrowthPost(base, '/report', headers, { event: 'chat_request_send', timestamp: Date.now() }).catch(() => {})
           const hm2 = await wbGrowthGet(base, '/activity/growth/heatmap', headers).catch(() => ({ ok: false, status: 0, json: null }))
-          const post = hm2.ok ? wbParseTodayHeatmap(hm2.json, today) : { todayDate: today, todayScore: 0, todayActive: false }
-          if (post.todayActive) {
-            out.push({ accountId: acctKey, label: acctLabel, region, state: 'done', score: post.todayScore, message: '已点亮今日活跃' })
+          const post1 = hm2.ok ? wbParseTodayHeatmap(hm2.json, today) : { todayDate: today, todayScore: 0, todayActive: false }
+          if (post1.todayActive) {
+            out.push({ accountId: acctKey, label: acctLabel, region, state: 'done', score: post1.todayScore, via: 'report', message: '已点亮今日活跃' })
+            continue
+          }
+          // /report 单独上报通常不会被服务端计入热力图：回退发送 1 条最便宜/免费模型的极短对话并回查
+          const models = await wbModels(base, v.auth.accessToken, uid, ent, domain).catch(() => [])
+          const modelId = wbPickCheapestModel(models)
+          if (!modelId) {
+            out.push({ accountId: acctKey, label: acctLabel, region, state: 'pending_acp', score: 0, message: '未获取到可用模型，需在 WorkBuddy 控制台/桌面端完成一次对话' })
+            continue
+          }
+          const chatRes = await wbSendMinimalChat(base, headers, modelId)
+          if (!chatRes.ok) {
+            if (chatRes.channelBlocked) {
+              out.push({
+                accountId: acctKey,
+                label: acctLabel,
+                region,
+                state: 'pending_acp',
+                score: 0,
+                model: modelId,
+                via: 'chat',
+                message: `上游要求官方客户端渠道校验，无法通过插件直发对话点亮（需在 WorkBuddy 桌面端完成一次对话）`,
+              })
+              continue
+            }
+            out.push({
+              accountId: acctKey,
+              label: acctLabel,
+              region,
+              state: 'failed',
+              score: 0,
+              model: modelId,
+              via: 'chat',
+              error: chatRes.error,
+              message: `极短对话失败（${modelId}）：${chatRes.error}`,
+            })
+            continue
+          }
+          // 等待服务端异步落库后回查热力图（最多查 2 次）
+          const waitMs = payload._skipWait ? 0 : 1800
+          let post2 = { todayDate: today, todayScore: 0, todayActive: false }
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            if (waitMs > 0) await new Promise((r) => setTimeout(r, attempt === 0 ? waitMs : 2500))
+            const hm3 = await wbGrowthGet(base, '/activity/growth/heatmap', headers).catch(() => ({ ok: false, status: 0, json: null }))
+            post2 = hm3.ok ? wbParseTodayHeatmap(hm3.json, today) : post2
+            if (post2.todayActive) break
+          }
+          if (post2.todayActive) {
+            out.push({
+              accountId: acctKey,
+              label: acctLabel,
+              region,
+              state: 'done',
+              score: post2.todayScore,
+              model: modelId,
+              via: 'chat',
+              message: `已通过极短对话点亮今日活跃（${modelId}）`,
+            })
           } else {
-            out.push({ accountId: acctKey, label: acctLabel, region, state: 'pending_acp', score: 0, message: '今日尚未点亮活跃（需在 WorkBuddy 控制台/桌面端完成一次对话）' })
+            out.push({
+              accountId: acctKey,
+              label: acctLabel,
+              region,
+              state: 'pending_acp',
+              score: 0,
+              model: modelId,
+              via: 'chat',
+              message: `已发送极短对话（${modelId}），但热力图暂未更新（可能异步延迟或仅计桌面端对话）`,
+            })
           }
           continue
         }
@@ -2430,48 +2559,163 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
   }
 
   // ---------------------------------------------------------
-  // 商汤小浣熊 / 豆包 —— 识别已保存的 xhx_token / Cookie 并校验有效期
+  // 商汤小浣熊 —— 自动读取桌面 ~/.box-agent/config/auth.json + 网页回环/手动槽位多账号
   // ---------------------------------------------------------
-  async function xiaohuanxiongLoad() {
+  async function xiaohuanxiongCollectEntries() {
     const ovList = await ovListFor('xiaohuanxiong')
     const primaryOv = ovList[0] || null
-    const seenTok = new Set()
-    const accounts = []
+    const entries = []
+    const seen = new Set()
+    const add = (e) => {
+      if (!e || (!e.accessToken && !e.refreshToken)) return
+      const sig = e.accessToken || e.refreshToken
+      if (seen.has(sig)) return
+      seen.add(sig)
+      entries.push(e)
+    }
+    if (!isIsolatedSandbox) {
+      const desk = readRaccoonDesktopAuth()
+      if (desk) add({ ...desk, fromManual: false, sourceSlot: null, ov: null })
+    }
     for (const ov of ovList) {
-      const tok = ov && (ov.token || ov.xhx_token) ? String(ov.token || ov.xhx_token).trim() : ''
-      if (!tok || seenTok.has(tok)) continue
-      seenTok.add(tok)
-      const claims = decodeJwtPayload(tok)
+      const accessToken = ov && (ov.token || ov.xhx_token || ov.accessToken) ? String(ov.token || ov.xhx_token || ov.accessToken).trim() : ''
+      const refreshToken = ov && (ov.refreshToken || ov.refresh_token) ? String(ov.refreshToken || ov.refresh_token).trim() : ''
+      if (!accessToken && !refreshToken) continue
+      const slotTag = ov.slotId || ov.activeSlot || 'primary'
+      const claims = decodeRaccoonJwt(accessToken) || {}
+      add({
+        source: 'slot',
+        slotId: slotTag,
+        accountKey: 'xhx-slot-' + slotTag,
+        accessToken,
+        refreshToken,
+        nickname: cleanUserLabel(ov && ov.label) || claims.name || '商汤小浣熊账号',
+        fromManual: true,
+        sourceSlot: slotTag,
+        ov,
+      })
+    }
+    return { entries, primaryOv }
+  }
+
+  async function xiaohuanxiongLoad() {
+    const { entries, primaryOv } = await xiaohuanxiongCollectEntries()
+    if (!entries.length) {
+      return {
+        status: 'signed-out',
+        region: 'cn',
+        accounts: [],
+        models: [],
+        credits: null,
+        override: primaryOv,
+        activeMethod: primaryOv?.method || null,
+        error: '未检测到本机小浣熊凭据（~/.box-agent/config/auth.json），可打开桌面端登录、使用下方「网页授权登录（免 DevTools）」或手动填入令牌。',
+      }
+    }
+    const hidden = await readHiddenMap()
+    const accounts = []
+    let firstCredits = null
+    let firstModels = []
+    let firstName = ''
+    let anySignedIn = false
+    for (const raw of entries) {
+      let ent = raw
+      const fallbackId = ent.fromManual ? ('xhx-' + ent.sourceSlot) : String(ent.accountKey || 'xhx-desktop')
+      if (!ent.fromManual && isHiddenEntry(hidden, 'xiaohuanxiong', 'cn', fallbackId)) continue
+      try {
+        ent = await ensureFreshRaccoonAccount(raw, { writeBackDesktop: true })
+      } catch { /* 若刷新失败则继续用当前令牌探测并给出准确错误 */ }
+      const claims = decodeJwtPayload(ent.accessToken) || {}
       const expMs = claims && typeof claims.exp === 'number' ? claims.exp * 1000 : null
       const expired = !!(expMs && expMs < Date.now())
       const daysLeft = expMs ? Math.max(0, Math.ceil((expMs - Date.now()) / 86400000)) : null
-      const uname = cleanUserLabel(ov && ov.label) || (claims && (claims.name || claims.nickname || claims.phone || claims.sub)) || '商汤小浣熊账号'
-      const slotTag = ov.slotId || ov.activeSlot || 'primary'
+      const uname = cleanUserLabel(ent.ov && ent.ov.label) || ent.nickname || claims.name || claims.nickname || claims.sub || '商汤小浣熊账号'
+      let models = []
+      let bal = null
+      let errMsg = ''
+      if (ent.accessToken) {
+        try {
+          const [catRes, balRes] = await Promise.allSettled([
+            firstModels.length ? Promise.resolve([]) : fetchRaccoonCatalog(ent.accessToken),
+            fetchRaccoonBalance(ent.accessToken),
+          ])
+          if (catRes.status === 'fulfilled' && Array.isArray(catRes.value)) models = catRes.value
+          else if (catRes.status === 'rejected' && catRes.reason?.status === 401) errMsg = '登录已过期（401），请重新登录'
+          if (balRes.status === 'fulfilled' && balRes.value) bal = balRes.value
+        } catch (e) {
+          errMsg = String(e?.message || e)
+        }
+      } else {
+        errMsg = '缺少 access_token，请重新登录'
+      }
+      if (!errMsg && expired && !models.length && !bal) {
+        errMsg = 'xhx_token 已过期，请重新登录'
+      }
+      if (!errMsg) anySignedIn = true
+      const acctLabel = String(uname) + (!errMsg && daysLeft != null && !expired && !bal ? `（约剩 ${daysLeft} 天）` : '')
       accounts.push({
-        id: 'xhx-' + slotTag,
-        accountName: String(uname) + (daysLeft != null && !expired ? `（约剩 ${daysLeft} 天）` : ''),
+        id: fallbackId,
+        accountName: acctLabel,
         region: 'cn',
         active: accounts.length === 0,
         primaryActive: accounts.length === 0,
-        fromManual: true,
-        sourceSlot: slotTag,
-        ...(expired ? { error: 'xhx_token 已过期，请重新登录复制' } : {}),
+        ...(ent.fromManual ? { fromManual: true, sourceSlot: ent.sourceSlot } : {}),
+        ...(bal ? { total: bal.total } : {}),
+        ...(errMsg ? { error: errMsg } : {}),
       })
+      if (!errMsg && !firstName) firstName = acctLabel
+      if (!firstCredits && bal) firstCredits = { total: bal.total, remain: bal.total, expiringSoon: 0, packages: [] }
+      if (!firstModels.length && models.length) firstModels = models
     }
     if (!accounts.length) {
-      return { status: 'signed-out', region: 'cn', accounts: [], models: [], credits: null, override: primaryOv, activeMethod: primaryOv?.method || null, error: '桌面客户端登录态无法直接读取，请使用「本地/唤起浏览器登录」或在下方填入 xhx_token' }
+      return {
+        status: 'signed-out',
+        region: 'cn',
+        accounts: [],
+        models: [],
+        credits: null,
+        override: primaryOv,
+        activeMethod: primaryOv?.method || null,
+        error: '该本机小浣熊账号已被移除，可点「+ 添加账号」或「重新读取」恢复',
+      }
     }
-    const anyOk = accounts.some((a) => !a.error)
     return {
-      status: anyOk ? 'signed-in' : 'signed-out',
+      status: anySignedIn ? 'signed-in' : 'signed-out',
       region: 'cn',
-      accountName: (accounts.find((a) => !a.error) || accounts[0]).accountName,
+      accountName: firstName || accounts[0].accountName,
       accounts: await applySingleRegionSelection('xiaohuanxiong', accounts, 'cn'),
-      credits: null,
-      models: [],
+      credits: firstCredits,
+      models: firstModels,
       override: primaryOv,
       activeMethod: primaryOv?.method || null,
     }
+  }
+
+  async function xiaohuanxiongAction(action, payload = {}) {
+    const { entries } = await xiaohuanxiongCollectEntries()
+    if (!entries.length) throw new Error('未检测到商汤小浣熊登录凭据，请先打开桌面端登录或使用网页授权登录')
+    const ent = await ensureFreshRaccoonAccount(entries[0], { writeBackDesktop: true }).catch(() => entries[0])
+    if (action === 'refresh-models') {
+      return { models: await fetchRaccoonCatalog(ent.accessToken) }
+    }
+    if (action === 'test-model') {
+      const t0 = Date.now()
+      const want = String(payload.model || '').trim()
+      const list = await fetchRaccoonCatalog(ent.accessToken)
+      const ms = Date.now() - t0
+      const hit = !want ? list[0] : list.find((m) => m.id === want || m.name === want)
+      return {
+        ok: !!(list.length && hit),
+        ms,
+        via: 'channel-catalog',
+        message: !list.length
+          ? '商汤小浣熊模型目录为空（请确认登录状态）'
+          : !hit
+            ? `小浣熊接口连通，但未返回模型 ${want}`
+            : `商汤小浣熊上游接口连通，模型可用（${ms}ms）`,
+      }
+    }
+    throw new Error('unsupported action: ' + action)
   }
 
   async function doubaoLoad() {
@@ -2751,7 +2995,189 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
     }
   }
 
+  function extractLobsterActivitySlot(json) {
+    const root = json && typeof json === 'object' ? (json.data !== undefined ? json.data : json) : null
+    if (!root) return null
+    const list = Array.isArray(root)
+      ? root
+      : Array.isArray(root.activities)
+        ? root.activities
+        : Array.isArray(root.items)
+          ? root.items
+          : Array.isArray(root.slots)
+            ? root.slots
+            : [root.activity && typeof root.activity === 'object' ? root.activity : root]
+    const pick = list.find((it) => it && typeof it === 'object' && /checkin|daily|reward|签到|每日/i.test(String(it.activityCode || it.code || it.type || it.title || it.name || '')))
+      || list.find((it) => it && typeof it === 'object' && (it.activityCode || it.code))
+    if (!pick) return null
+    const activityCode = String(pick.activityCode || pick.code || '').trim()
+    if (!activityCode) return null
+    const revRaw = pick.configRevision ?? root.configRevision
+    const configRevision = (revRaw !== undefined && revRaw !== null && revRaw !== '') ? revRaw : null
+    return { activityCode, configRevision }
+  }
+
+  function classifyLobsterActivityContext(json) {
+    const root = json && typeof json === 'object' ? (json.data !== undefined ? json.data : json) : {}
+    const statusText = String(root.status || root.claimStatus || root.reason || root.message || '')
+    const amount = Number(root.rewardAmount ?? root.credits ?? root.amount ?? root.reward ?? 0) || 0
+    const already = root.claimed === true ||
+      root.todayClaimed === true ||
+      root.claimedToday === true ||
+      /^(CLAIMED|ALREADY_CLAIMED|DONE)$/i.test(String(root.status || root.claimStatus || '').trim()) ||
+      (root.canClaim === false && /claimed|already|已领|已签/i.test(statusText))
+    if (already) return { state: 'already', amount, message: '今日已签到' }
+    if (/captcha|verify|risk|disabled|restrict|风控|验证|受限|封禁/i.test(statusText)) {
+      return { state: 'needs_verification', amount: 0, message: '需在官方 LobsterAI 客户端内完成验证' }
+    }
+    if (root.canClaim === false) {
+      return { state: 'none', amount: 0, message: statusText || '今日暂不可领取' }
+    }
+    return { state: 'claimable', amount, message: '' }
+  }
+
+  async function lobsteraiCheckin(payload = {}) {
+    const ovList = await ovListFor('lobsterai')
+    const entries = []
+    const local = readLobsterAiLocalSqlite()
+    if (local && local.accessToken) {
+      entries.push({ token: local.accessToken, origin: 'https://lobsterai-server.youdao.com', localUser: local.user || null, ov: null, fromManual: false, sourceSlot: null })
+    }
+    for (const ov of ovList) {
+      const t = String((ov && (ov.token || ov.accessToken)) || '').trim()
+      if (!t || entries.some((e) => e.token === t)) continue
+      const rawOrigin = ov && ov.apiOrigin ? String(ov.apiOrigin).trim() : ''
+      const origin = (rawOrigin && isOfficialHttps(rawOrigin, 'youdao.com'))
+        ? rawOrigin.replace(/\/+$/, '')
+        : 'https://lobsterai-server.youdao.com'
+      entries.push({ token: t, origin, localUser: null, ov, fromManual: true, sourceSlot: ov.slotId || ov.activeSlot || 'primary' })
+    }
+    if (!entries.length) {
+      return [{ accountId: 'none', label: '有道龙虾', region: 'cn', state: 'skipped', amount: 0, message: '未检测到有道龙虾登录凭据（请先打开 LobsterAI 登录或填入 accessToken）' }]
+    }
+    const hidden = await readHiddenMap()
+    const out = []
+    const seenAcct = new Set()
+    for (const ent of entries) {
+      const { ov, token, origin, localUser, fromManual, sourceSlot } = ent
+      const claims = decodeJwtPayload(token) || {}
+      const fallbackName = cleanUserLabel(ov && ov.label) || (localUser && (localUser.nickname || localUser.yid)) || claims.yid || '有道龙虾账号'
+      const fallbackId = String((localUser && localUser.id) || claims.sub || (fromManual ? ('lobsterai-' + sourceSlot) : 'lobsterai-local'))
+      if (!fromManual && isHiddenEntry(hidden, 'lobsterai', 'cn', fallbackId)) continue
+      if (payload.accountId && String(payload.accountId) !== fallbackId) continue
+      const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json' }
+      try {
+        // 1) 先检查 accountAccess，受限账号绝不再请求 slot/context/claim（避免加重风控）
+        const prof = await httpJson(origin + '/api/user/profile-summary', { headers, timeout: 15000 })
+        if (prof.status === 401 || prof.status === 403) {
+          out.push({ accountId: fallbackId, label: fallbackName, region: 'cn', state: 'needs_relogin', amount: 0, message: `登录已过期（HTTP ${prof.status}），请重新登录 LobsterAI` })
+          continue
+        }
+        if (!prof.ok || !prof.json || (prof.json.code != null && Number(prof.json.code) !== 0)) {
+          const msg = String(prof.json?.message || prof.json?.msg || `HTTP ${prof.status || '网络错误'}`)
+          out.push({ accountId: fallbackId, label: fallbackName, region: 'cn', state: 'failed', amount: 0, error: msg, message: msg })
+          continue
+        }
+        const pd = prof.json.data || {}
+        const acctId = String(pd.id || fallbackId)
+        if (seenAcct.has(acctId)) continue
+        seenAcct.add(acctId)
+        const label = String(cleanUserLabel(ov && ov.label) || pd.nickname || fallbackName)
+        const accountAccess = pd.accountAccess || null
+        const restrictMsg = formatLobsterAccessNotice(accountAccess)
+        const isDisabled = String(accountAccess?.state || '').toUpperCase() === 'DISABLED'
+        if (restrictMsg || isDisabled) {
+          out.push({
+            accountId: acctId,
+            label,
+            region: 'cn',
+            state: 'skipped',
+            amount: 0,
+            message: restrictMsg || '账号已受限（DISABLED），已跳过签到以防加重风控',
+          })
+          continue
+        }
+
+        // 2) 查询桌面侧边栏活动入口
+        const slotUrl = `${origin}/api/client-activities/slot?placement=desktop_sidebar&clientVersion=1.0.0&containerApiVersion=2&platform=${encodeURIComponent(process.platform)}`
+        const slotRes = await httpJson(slotUrl, { headers, timeout: 15000 })
+        if (slotRes.status === 401 || slotRes.status === 403) {
+          out.push({ accountId: acctId, label, region: 'cn', state: 'needs_relogin', amount: 0, message: `登录已过期（HTTP ${slotRes.status}）` })
+          continue
+        }
+        if (!slotRes.ok || !slotRes.json || (slotRes.json.code != null && Number(slotRes.json.code) !== 0)) {
+          const msg = String(slotRes.json?.message || slotRes.json?.msg || `查询活动入口失败（HTTP ${slotRes.status || '网络错误'}）`)
+          out.push({ accountId: acctId, label, region: 'cn', state: 'failed', amount: 0, error: msg, message: msg })
+          continue
+        }
+        const slot = extractLobsterActivitySlot(slotRes.json)
+        if (!slot) {
+          out.push({ accountId: acctId, label, region: 'cn', state: 'none', amount: 0, message: '当前暂无每日签到活动（建议在官方 LobsterAI 桌面端查看）' })
+          continue
+        }
+
+        // 3) 查询活动上下文（判断是否已领 / 需验证 / 暂不可领）
+        const revQs = slot.configRevision != null ? `?configRevision=${encodeURIComponent(String(slot.configRevision))}` : ''
+        const ctxRes = await httpJson(`${origin}/api/client-activities/${encodeURIComponent(slot.activityCode)}/context${revQs}`, { headers, timeout: 15000 })
+        if (ctxRes.status === 401 || ctxRes.status === 403) {
+          out.push({ accountId: acctId, label, region: 'cn', state: 'needs_relogin', amount: 0, message: `登录已过期（HTTP ${ctxRes.status}）` })
+          continue
+        }
+        if (!ctxRes.ok || !ctxRes.json || (ctxRes.json.code != null && Number(ctxRes.json.code) !== 0)) {
+          const msg = String(ctxRes.json?.message || ctxRes.json?.msg || `查询活动状态失败（HTTP ${ctxRes.status || '网络错误'}）`)
+          out.push({ accountId: acctId, label, region: 'cn', state: 'failed', amount: 0, error: msg, message: msg })
+          continue
+        }
+        const ctxState = classifyLobsterActivityContext(ctxRes.json)
+        if (ctxState.state !== 'claimable') {
+          out.push({ accountId: acctId, label, region: 'cn', state: ctxState.state, amount: ctxState.amount, message: ctxState.message })
+          continue
+        }
+
+        // 4) 领取每日奖励
+        const claimBody = slot.configRevision != null ? { configRevision: slot.configRevision } : {}
+        const claimRes = await httpJson(`${origin}/api/client-activities/${encodeURIComponent(slot.activityCode)}/claim`, {
+          method: 'POST',
+          headers: { ...headers, 'Content-Type': 'application/json' },
+          body: claimBody,
+          timeout: 15000,
+        })
+        if (claimRes.status === 401 || claimRes.status === 403) {
+          out.push({ accountId: acctId, label, region: 'cn', state: 'needs_relogin', amount: 0, message: `登录已过期（HTTP ${claimRes.status}）` })
+          continue
+        }
+        const cj = claimRes.json || {}
+        const cd = cj.data && typeof cj.data === 'object' ? cj.data : cj
+        const cMsg = String(cj.message || cj.msg || cd.message || '')
+        const cCode = cj.code != null ? Number(cj.code) : null
+        if (/已领|已签|already|claimed/i.test(cMsg)) {
+          out.push({ accountId: acctId, label, region: 'cn', state: 'already', amount: ctxState.amount, message: cMsg || '今日已签到' })
+          continue
+        }
+        if (/风控|受限|封禁|disabled|restrict|risk|captcha|verify/i.test(cMsg)) {
+          out.push({ accountId: acctId, label, region: 'cn', state: 'needs_verification', amount: 0, message: `${cMsg || '触发验证/风控'}（请在官方 LobsterAI 桌面端操作）` })
+          continue
+        }
+        const ok = claimRes.ok && (cCode == null || cCode === 0 || cj.success === true)
+        const amount = Number(cd.credits ?? cd.rewardAmount ?? cd.amount ?? cd.reward ?? ctxState.amount ?? 0) || 0
+        if (ok) {
+          out.push({ accountId: acctId, label, region: 'cn', state: 'signed', claimed: true, amount, ...(amount ? { credit: amount } : {}), message: cMsg || '签到成功' })
+        } else {
+          const errMsg = cMsg || `HTTP ${claimRes.status || '网络错误'}`
+          out.push({ accountId: acctId, label, region: 'cn', state: 'failed', amount: 0, error: errMsg, message: errMsg })
+        }
+      } catch (e) {
+        const msg = String(e?.message || e)
+        out.push({ accountId: fallbackId, label: fallbackName, region: 'cn', state: 'failed', amount: 0, error: msg, message: msg })
+      }
+    }
+    return out.length ? out : [{ accountId: 'none', label: '有道龙虾', region: 'cn', state: 'skipped', amount: 0, message: '未找到可用或未隐藏的有道龙虾账号' }]
+  }
+
   async function lobsteraiAction(action, payload = {}) {
+    if (action === 'checkin') {
+      return lobsteraiCheckin(payload)
+    }
     const { token, origin } = await readLobsterAiAuth()
     if (!token) throw new Error('未检测到有道龙虾登录凭据，请先打开 LobsterAI 登录或填入 accessToken')
     const headers = { Authorization: 'Bearer ' + token, Accept: 'application/json' }
@@ -2850,7 +3276,7 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
     doubao: doubaoLoad,
     lobsterai: lobsteraiLoad,
   }
-  const ACTIONS = { trae: traeAction, workbuddy: workbuddyAction, codearts: codeartsAction, qoder: qoderAction, officeace: officeaceAction, meoo: meooAction, qwenwork: qwenworkAction, lobsterai: lobsteraiAction, doubao: doubaoAction }
+  const ACTIONS = { trae: traeAction, workbuddy: workbuddyAction, codearts: codeartsAction, qoder: qoderAction, officeace: officeaceAction, meoo: meooAction, qwenwork: qwenworkAction, lobsterai: lobsteraiAction, doubao: doubaoAction, xiaohuanxiong: xiaohuanxiongAction }
 
   async function load(id) {
     const fn = LOADERS[id]
