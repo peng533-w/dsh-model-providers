@@ -29,7 +29,7 @@
         const clr = () => { if (tmRef.current) { clearTimeout(tmRef.current); tmRef.current = null } }
         _tipFn = (act, k, el) => {
           if (act === 'close') { clr(); tmRef.current = setTimeout(() => { tmRef.current = null; setTip((p) => (p && !p.pinned ? null : p)) }, 160); return }
-          void ensureGlossary().then((d) => { if (on && d !== dict) setDict(d) })
+          if (!_gDict) void ensureGlossary().then((d) => { if (on) setDict((p) => (p === d ? p : d)) })
           clr()
           const vw = (typeof window !== 'undefined' && window.innerWidth) || 1024
           const vh = (typeof window !== 'undefined' && window.innerHeight) || 768
@@ -2040,9 +2040,9 @@
         try {
           const d = await api('GET', '/cloud-sync/status')
           setCs(d)
-          if (!folder && d?.config?.folderPath) setFolder(d.config.folderPath)
+          if (d?.config?.folderPath) setFolder((prev) => prev || d.config.folderPath)
         } catch { /* ignore */ }
-      }, [folder])
+      }, [])
       useEffect(() => { void load() }, [load])
       const act = async (fn, okTxt) => {
         setBusy(true); setMsg('')

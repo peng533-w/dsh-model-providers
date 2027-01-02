@@ -1,6 +1,7 @@
 // store.js — 本地数据读写、跨进程文件锁（.lock 普通文件，内含 PID）与原子落盘
 import { open, readFile, rename, writeFile, unlink, copyFile, stat, chmod, mkdir } from 'node:fs/promises'
 import { constants, readFileSync, statSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
 import { dirname, join } from 'node:path'
 
 const queueMap = new Map()
@@ -41,7 +42,7 @@ export async function withFileLock(home, fn, options = {}) {
           let stale = false
           if (ownerPid && ownerPid !== process.pid) {
             stale = !pidAlive(ownerPid)
-          } else if (!txt) {
+          } else if (!Number.isInteger(ownerPid) || ownerPid <= 0) {
             stale = Date.now() - st1.mtimeMs > 30000
           }
           if (stale) {
@@ -183,7 +184,7 @@ export async function readJsonSafe(filePath, fallback) {
 /** 原子写入单个文件：写同目录 .tmp → fsync → 备份原文件到 .bak → rename */
 export async function writeFileAtomic(filePath, content, options = {}) {
   const keepBak = options.keepBak !== false
-  const suffix = `.tmp-${process.pid}-${Math.random().toString(36).slice(2, 9)}`
+  const suffix = `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`
   const tmpPath = filePath + suffix
   await mkdir(dirname(filePath), { recursive: true }).catch(() => {})
   let prevText = null
@@ -229,7 +230,7 @@ export async function writeBatchAtomic(home, entries, options = {}) {
   const prepared = entries.map(([filePath, content]) => ({
     filePath,
     content: typeof content === 'string' ? content : JSON.stringify(content, null, 2) + '\n',
-    tmpPath: filePath + `.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`,
+    tmpPath: filePath + `.tmp-${process.pid}-${randomBytes(6).toString('hex')}`,
     existed: false,
     previous: null,
     replaced: false,

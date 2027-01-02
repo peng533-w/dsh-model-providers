@@ -74,14 +74,18 @@ function sanitizeCssSelector (raw, fallback = '') {
   return s
 }
 
+function isLoopbackHost (rawHost) {
+  const h = String(rawHost || '').toLowerCase().replace(/^\[|\]$/g, '')
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0' || h.startsWith('127.')
+}
+
 function validateUrlOrigin (raw) {
   const s = String(raw || '').trim()
   let u
   try { u = new URL(s) } catch { throw new Error('urlOrigin 必须是合法 URL') }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Error('urlOrigin 仅支持 https/http')
   if (u.username || u.password) throw new Error('urlOrigin 不允许包含用户名或密码')
-  const h = u.hostname.toLowerCase()
-  if (h === 'localhost' || h === '127.0.0.1' || h === '::1') {
+  if (isLoopbackHost(u.hostname)) {
     throw new Error('urlOrigin 请填写目标网页公网域名')
   }
   return u.origin
@@ -181,8 +185,7 @@ function isPublicHttpUrl (raw) {
     const u = new URL(String(raw || ''))
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
     if (u.username || u.password) return null
-    const h = u.hostname.toLowerCase()
-    if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return null
+    if (isLoopbackHost(u.hostname)) return null
     return u
   } catch { return null }
 }

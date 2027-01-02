@@ -3094,10 +3094,17 @@ export function createLocalGateway ({
                 }
               })
             })
-            if (deferHeaders && !headersWritten && ttftWatchdog?.didStall?.()) {
-              reqFailed = true; finalStatus = 504; finalError = 'TTFT stall timeout'
-              if (!canRetryMore && !candRes.headersSent && !candRes.writableEnded) {
-                traceWriteJson(sinkRes, 504, { error: { message: 'TTFT stall timeout', type: 'upstream_error' } })
+            if (deferHeaders && !headersWritten) {
+              if (ttftWatchdog?.didStall?.()) {
+                reqFailed = true; finalStatus = 504; finalError = 'TTFT stall timeout'
+                if (!canRetryMore && !candRes.headersSent && !candRes.writableEnded) {
+                  traceWriteJson(sinkRes, 504, { error: { message: 'TTFT stall timeout', type: 'upstream_error' } })
+                }
+              } else if (!candRes.headersSent && !candRes.writableEnded && !abortRes.writableEnded && !abortRes.destroyed) {
+                reqFailed = true
+                finalStatus = guard.signal.aborted ? 504 : 502
+                finalError = guard.signal.aborted ? 'Upstream stream timed out before first byte' : 'Upstream stream closed before first byte'
+                traceWriteJson(sinkRes, finalStatus, { error: { message: finalError, type: 'upstream_error' } })
               }
             }
             return
@@ -3179,10 +3186,17 @@ export function createLocalGateway ({
               abortRes.once('close', resolve)
             }
           })
-          if (deferHeaders && !headersWritten && ttftWatchdog?.didStall?.()) {
-            reqFailed = true; finalStatus = 504; finalError = 'TTFT stall timeout'
-            if (!canRetryMore && !candRes.headersSent && !candRes.writableEnded) {
-              traceWriteJson(sinkRes, 504, { error: { message: 'TTFT stall timeout', type: 'upstream_error' } })
+          if (deferHeaders && !headersWritten) {
+            if (ttftWatchdog?.didStall?.()) {
+              reqFailed = true; finalStatus = 504; finalError = 'TTFT stall timeout'
+              if (!canRetryMore && !candRes.headersSent && !candRes.writableEnded) {
+                traceWriteJson(sinkRes, 504, { error: { message: 'TTFT stall timeout', type: 'upstream_error' } })
+              }
+            } else if (!candRes.headersSent && !candRes.writableEnded && !abortRes.writableEnded && !abortRes.destroyed) {
+              reqFailed = true
+              finalStatus = guard.signal.aborted ? 504 : 502
+              finalError = guard.signal.aborted ? 'Upstream stream timed out before first byte' : 'Upstream stream closed before first byte'
+              traceWriteJson(sinkRes, finalStatus, { error: { message: finalError, type: 'upstream_error' } })
             }
           }
         } catch (e) {
@@ -4473,12 +4487,18 @@ export function createLocalGateway ({
   }
 
   async function requestHandler (req, res) {
-    let pathname = '/'
+    const rawUrl = String(req.url || '/')
+    if (!rawUrl.startsWith('/') || rawUrl.startsWith('//')) {
+      return writeJson(res, 400, { error: { code: 'invalid_request_url', message: 'Invalid request URL', type: 'invalid_request_error' } })
+    }
+    let pathname = ''
     let urlObj = null
     try {
-      urlObj = new URL(req.url || '/', 'http://127.0.0.1')
+      urlObj = new URL(rawUrl, 'http://127.0.0.1')
       pathname = urlObj.pathname
-    } catch { pathname = '/' }
+    } catch {
+      return writeJson(res, 400, { error: { code: 'invalid_request_url', message: 'Invalid request URL', type: 'invalid_request_error' } })
+    }
     const snap = loadGatewaySnapshot(modelHome, dshHome, accounts, snapshotOpts)
     if (req.method === 'GET' && (pathname === '/health' || pathname === '/')) {
       const modelsCount = snap.entries.reduce((n, e) => n + e.models.length, 0)

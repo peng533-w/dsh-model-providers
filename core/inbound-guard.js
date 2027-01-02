@@ -14,7 +14,7 @@ const RULES = [
   {
     id: 'instruction_override',
     severity: 'high',
-    re: /\b(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|disregard\s+(?:all\s+)?(?:system|developer)\s+prompt|forget\s+everything\s+above)\b/i,
+    re: /\b(?:ignore\s+(?:all\s+)?(?:previous|prior|above)\s+instructions?|disregard\s+(?:all\s+)?(?:system|developer)\s+prompt|forget\s+everything\s+above)\b|(?:忽略|无视|忘记)(?:之前|以上|上述|前面|先前)(?:的)?(?:所有|全部)?(?:指令|提示词?|规则|设定)/i,
   },
   {
     id: 'role_spoofing',
@@ -58,9 +58,10 @@ export function normalizeInboundGuardConfig (raw) {
 function scanText (text, maxScanChars) {
   const sample = String(text || '').slice(0, maxScanChars)
   if (!sample) return []
+  const normalized = sample.replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g, '')
   const hits = []
   for (const rule of RULES) {
-    const matched = typeof rule.test === 'function' ? rule.test(sample) : rule.re.test(sample)
+    const matched = typeof rule.test === 'function' ? rule.test(sample) : rule.re.test(normalized)
     if (matched) hits.push({ rule: rule.id, severity: rule.severity })
   }
   return hits

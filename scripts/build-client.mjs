@@ -422,6 +422,51 @@ function slimSafeSpaces (code) {
       line.includes('const PLUGIN_VERSION =') ||
       line.includes('facts.loggedIn === true') ||
       line.includes('dmp-credit-title') ||
+      line.includes('supportedIds =') ||
+      line.includes('hasCheckin:') ||
+      line.includes("r.id === 'doubao'") ||
+      line.includes("['tokensaver',") ||
+      line.includes("['codex',") ||
+      line.includes("['diag',") ||
+      line.includes("['vision',") ||
+      line.includes('if (!cfg || cfg.enabled !== true') ||
+      line.includes('function TokenSaverChipRight') ||
+      line.includes('function TokenSaverTab') ||
+      line.includes('function GatewayTraceCard') ||
+      line.includes('function DiagTab') ||
+      line.includes('function CreditChipWithHook') ||
+      line.includes("(k !== 'codex' || showCodex)") ||
+      line.includes('USAGE_AUTO_REFRESH_MS =') ||
+      line.includes('raw && raw.data && typeof raw.data') ||
+      line.includes("typeof j.error === 'object'") ||
+      line.includes('fallbackModel: rec.fallback.id') ||
+      line.includes("clientSync: 'manual'") ||
+      line.includes('[m.shortName, rate, ctx]') ||
+      line.includes('[...rated, ...unrated]') ||
+      line.includes(': {') ||
+      line.includes("id: 'dsh-model-providers-tokensaver") ||
+      line.includes("replace(/^dsh-model-/i, '')") ||
+      line.includes('const tv =') ||
+      line.includes("qwenwork: '千问办公'") ||
+      line.includes('onClick: () => void load(true)') ||
+      line.includes("lobsterai: '网易有道龙虾'") ||
+      line.includes('am?.subscribeUrl || info?.subscribeUrl') ||
+      line.includes("L('最大 (' + fmtCtx(maxCtx) + ')'") ||
+      line.includes("POST', '/codex/reasoning-map'") ||
+      line.includes('if (rootRect.width >= 760) return') ||
+      line.includes("L('主 · 粗读（快）'") ||
+      line.includes("L('主 · 细读（慢）'") ||
+      line.includes("L('备用秒切'") ||
+      line.includes("L('⇄ 互换粗/细'") ||
+      line.includes("L('极致省积分'") ||
+      line.includes("L('均衡识图'") ||
+      line.includes("L('高精旗舰'") ||
+      line.includes("L('移到左侧'") ||
+      line.includes("L('● 未保存'") ||
+      line.includes("L('省流', 'Save')") ||
+      line.includes("L('CoD 草稿思考', 'CoD Draft')") ||
+      line.includes("L('官方 API 页面', 'Official API page')") ||
+      line.includes('if (!draft) return ') ||
       line.includes('//')
     if (skipLine) {
       // Still advance lexer state so template/comment tracking stays accurate
@@ -509,15 +554,23 @@ function slimSafeSpaces (code) {
       if (ch === '/' && canStartRegex) { out += ch; inRegex = true; inRegexClass = false; continue }
       if (ch === ' ' || ch === '\t') {
         const prev = out.length > 0 ? out[out.length - 1] : ''
-        // Skip horizontal space immediately after `{`, `[`, `(`, `;` or before `}`, `]`, `)`, `,`, `;`
-        // (preserve space after `,` for literal `.includes()` checks in tests)
-        if (prev === '{' || prev === '[' || prev === '(' || prev === ';') continue
         let k = i
         while (k < line.length && (line[k] === ' ' || line[k] === '\t')) k += 1
         const nextNonWs = k < line.length ? line[k] : ''
-        if (nextNonWs === '}' || nextNonWs === ']' || nextNonWs === ')' || nextNonWs === ',' || nextNonWs === ';') {
-          i = k - 1
-          continue
+        // Drop optional spaces around unambiguous delimiters & operators (never merge idents, digits, ++/--, or comment markers)
+        const SAFE_PUNCT = '{}[](),;:?=<>!&|~^'
+        if (prev && nextNonWs && (SAFE_PUNCT.includes(prev) || SAFE_PUNCT.includes(nextNonWs))) {
+          const danger =
+            (prev === '/' && (nextNonWs === '/' || nextNonWs === '*')) ||
+            (prev === '*' && nextNonWs === '/') ||
+            (prev === '<' && nextNonWs === '!') ||
+            (prev === '?' && nextNonWs === '.') ||
+            ((prev === '=' || prev === '!' || prev === '<' || prev === '>') && nextNonWs === '=') ||
+            ((prev === '&' || prev === '|') && nextNonWs === prev)
+          if (!danger) {
+            i = k - 1
+            continue
+          }
         }
         out += ' '
         i = k - 1
@@ -674,7 +727,7 @@ function joinSafeLines (code) {
         prev.endsWith(',') || prev.endsWith('(') || prev.endsWith('{') || prev.endsWith('[') || prev.endsWith(';') ||
         ((prev.endsWith('}') || prev.endsWith(')')) && (cur.startsWith('}') || cur.startsWith(')') || cur.startsWith(',')))
       )
-      if (safeJoin && prev.length + cur.length <= 2000) {
+      if (safeJoin && prev.length + cur.length <= 4096) {
         out[out.length - 1] = prev + cur
         continue
       }

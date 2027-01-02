@@ -2,7 +2,7 @@
 
 **DSH 模型提供中心** — 零依赖、一站式管理可接入 DSH 的全部模型提供商：开关来源、账号登录、API Key 管理、模型与上下文挑选、倍率与实时积分展示、双模型编排、视觉桥接（3 层 13 引擎）、联网搜索（4 层 77 引擎）、全链路 Token 节省（含前缀缓存盈亏保护与 CoD 档位）、Codex 单 API 聚合导入、用量统计与每日签到。
 
-- **当前版本**：`v1.26.1`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.26.1)）
+- **当前版本**：`v1.26.2`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.26.2)）
 - **依赖**：零 npm 运行依赖（Node.js `>= 20`，DSH `>= 0.2.3`，仅用内置模块与纯 JS 实现）
 - **覆盖规模**：53 家模型提供商、10 大本地/网页渠道、7 家引擎直连 OAuth 登录、**3 层 13 视觉/OCR 引擎**、**4 层 77 联网搜索引擎**
 - **质量验证**：10 套核心回归测试全部通过（`token-saver` 25/0、`web-bridge` 12/0、`vision-bridge` 28/0、`vision-engines` 11/0、`orchestrator` 54/0、`providers-qoder` 17/0、`gateway-route` 10/0、`usage-realtime` 20/0、`security` 22/0、`smoke` 70/0）+ 基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查 **382 大类 / 2,368 小类 / 1,212,601 项通过（0 失败）**
@@ -75,10 +75,10 @@
 
 ### 方式一：从 GitHub Release 安装（推荐）
 
-前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.26.1) 下载 `dsh-model-providers-1.26.1.tgz`，在你的 DSH profile 中执行安装：
+前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.26.2) 下载 `dsh-model-providers-1.26.2.tgz`，在你的 DSH profile 中执行安装：
 
 ```bash
-npm install ./dsh-model-providers-1.26.1.tgz
+npm install ./dsh-model-providers-1.26.2.tgz
 ```
 
 然后在 profile 的 `package.json` → `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`，完全退出并重启 DSH。
@@ -156,6 +156,20 @@ node tests/run.mjs --list   # 查看完整清单与分层
 ---
 
 ## 版本更新记录
+
+### 1.26.2
+- **前端体积精简与冗余请求修复**（`scripts/build-client.mjs`、`client-src/06-tokensaver-diag-chips.js`、`client.js`）：
+  - 升级 `slimSafeSpaces` 安全去除无歧义分隔符/运算符 `{}[](),;:?=<>!&|~^` 周围的可选水平空格（保护 `//`、`/*`、`*/`、`<!`、`?.`、`==`、`!=`、`<=`、`>=`、`&&`、`||` 与测试断言行），`joinSafeLines` 单行上限由 `2000` 提至 `4096`；`client.js` 从 `679,407 B` 降至 **`643,080 B`**（再减 **`36,327 B` / `-5.35%`**，总压缩率 `22.6%`）。
+  - `GlobalTipCard` 在词库 `_gDict` 已加载时跳过重复 `ensureGlossary()` 并改用函数式更新；`CloudSyncCard` 修复 `load` 依赖 `[folder]` 导致输入路径时每敲一字就发 `GET /cloud-sync/status` 的问题。
+- **稳定性与鲁棒性缺陷修复**（`core/store.js`、`core/local-gateway.js`）：
+  - `withFileLock` 将 `else if (!txt)` 改为 `else if (!Number.isInteger(ownerPid) || ownerPid <= 0)`（保留 `> 30000ms` 保护期），修复非空损坏 `.lock` 文件（如断电写入的乱码/JSON）导致永久死锁的问题；`writeFileAtomic`/`writeBatchAtomic` 临时文件后缀改用 `crypto.randomBytes(6).toString('hex')`（消除 CWE-377 告警）。
+  - 延迟响应头 SSE 流（`lazyMap` 与常规流式分支）在 `deferHeaders && !headersWritten` 时，如遇 `idleTimeoutMs`/`maxDurationMs` 中断或上游 0 字节断流，改为返回 `504` / `502` JSON 错误而非静默挂起客户端连接。
+- **安全加固**（`core/security-redactor.js`、`core/local-gateway.js`、`core/inbound-guard.js`、`core/providers/declarative-cdp.js`）：
+  - **脱敏护栏**：连接串正则由 `[^\s:@"'`]+:` 放宽为 `[^\s:@"'`]*:`，补齐无用户名仅密码的连接串脱敏（如 `redis://:password@host:6379/0`、`rediss://`、`mongodb://`、`amqp://`）。
+  - **网关 URL 解析**：拒绝不以 `/` 开头、以 `//` 开头（如 `GET //keys`）或解析失败的 `req.url`，统一返回 `400 invalid_request_url`，不再静默回落 `/health`。
+  - **入站注入护栏**：匹配前先剥离零宽/双向控制字符防止 `< 6` 字符绕过（保留原始 `hidden_unicode` 检测），并补齐中文指令覆盖模式（仍仅扫描 `tool`/`tool_result`）。
+  - **Web-CDP 回环校验**：新增 `isLoopbackHost()` 剥离 IPv6 方括号并拦截 `[::1]`、`::1`、`0.0.0.0`、`127.*`，修复 Node.js `URL.hostname` 返回 `'[::1]'` 绕过原有判断的 SSRF 边界。
+- **版本对齐**：同步 `package.json`、`client-src/01-shell-css.js`、`core/account-acp.js` `clientInfo.version` 至 `1.26.2`。
 
 ### 1.26.1
 - **自动签到与 Qoder 领奖修复**（`core/control.js`、`channels.js`）：`isSettledCheckinState` 移除 `st === 'none'` 误判，避免「今日尚未执行」占位行跳过 WorkBuddy / CodeArts / Qoder 每日自动签到；`summarizeCheckinResult` 仅汇总成功/已签到账号奖励；`qoderCheckinRegion` 修复使用 `camp.campaignId || camp.id`（经 `encodeURIComponent`）与 `content-type: application/json`，失败时 `amount/credit` 归零并透传上游错误详情。
