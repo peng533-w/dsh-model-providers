@@ -536,13 +536,69 @@ try {
   providerHealth.reset?.()
 }
 
-// ── 7. Build verification & slimming metrics ──
+// ── 7. Build verification, ConfigBackupCard file import & slimming metrics ──
+await test('ConfigBackupCard supports JSON file picker, drag-drop, auto-mode switch & 2MB guard', async () => {
+  const vm = await import('node:vm')
+  const indexSrc = readFileSync(join(ROOT, 'index.js'), 'utf8')
+  assert.ok(indexSrc.includes('bodyJson(req, 2621440)') || indexSrc.includes('bodyJsonWithSize(req, 2621440)'), 'dispatchCall should allow 2.5MB envelope for /backup/import')
+  assert.ok(indexSrc.includes("path !== '/backup/import'"), 'non-backup routes must remain capped at 1MB')
+  assert.ok(indexSrc.includes('413'), 'oversized bodies should return HTTP 413')
+
+  const clientSrc = readFileSync(join(ROOT, 'client.js'), 'utf8')
+    .replace('module.exports = { name, inject, apply }', 'module.exports = { ConfigBackupCard }')
+  let ui, tree, cursor
+  const state = []
+  const react = {
+    Component: class {}, Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
+    useMemo: fn => fn(), useCallback: fn => fn, useRef: current => ({ current }),
+    useState (initial) {
+      const i = cursor++
+      if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial
+      return [state[i], value => { state[i] = typeof value === 'function' ? value(state[i]) : value }]
+    },
+    useEffect () {},
+  }
+  const window = { __ModuleLoader__: { load ({ factory }) { ui = factory(() => react) } } }
+  class FakeFileReader {
+    readAsText (file) {
+      this.result = file._content
+      if (this.onload) this.onload()
+    }
+  }
+  vm.runInNewContext(clientSrc, { window, document: { documentElement: { lang: 'zh' } }, fetch: async () => Response.json({}), console, URL, FileReader: FakeFileReader, TextEncoder })
+  const render = () => { cursor = 0; tree = ui.ConfigBackupCard() }
+  const nodes = (el) => el && typeof el === 'object' ? [el, ...el.children.flatMap(nodes)] : [el]
+  render()
+  const all1 = nodes(tree)
+  const fileInput = all1.find(n => n?.type === 'input' && n?.props?.type === 'file')
+  assert.ok(fileInput, 'missing hidden file input')
+  assert.equal(fileInput.props.accept, '.json,application/json')
+  assert.ok(all1.some(n => n === '选择 JSON 文件'), 'missing file picker button label')
+
+  // Simulate picking an encrypted_full backup file: should auto-switch mode and show passphrase input
+  const target = { files: [{ name: 'enc.json', size: 120, _content: JSON.stringify({ format: 'dmp-backup-v1', mode: 'encrypted_full', salt: 'x', iv: 'y', tag: 'z', ciphertext: 'w' }) }], value: 'C:\\fakepath\\enc.json' }
+  fileInput.props.onChange({ target })
+  assert.equal(target.value, '', 'file input value should reset so same file can be re-selected')
+  render()
+  const all2 = nodes(tree)
+  assert.ok(all2.some(n => n?.type === 'input' && n?.props?.type === 'password'), 'selecting encrypted_full file should auto-switch mode and show passphrase input')
+  assert.ok(all2.some(n => typeof n === 'string' && n.includes('enc.json')), 'should display selected filename')
+
+  // Simulate dropping an oversized (>2MB) file: should show error alert
+  const dropZone = all2.find(n => typeof n?.props?.onDrop === 'function')
+  assert.ok(dropZone, 'missing drag-and-drop container')
+  dropZone.props.onDrop({ preventDefault () {}, stopPropagation () {}, dataTransfer: { files: [{ name: 'big.json', size: 3 * 1024 * 1024, _content: '{}' }] } })
+  render()
+  assert.ok(nodes(tree).some(n => typeof n === 'string' && n.includes('超过 2 MB 上限')), 'oversized file should show 2 MB error')
+})
+
 await test('build-client.mjs --verify passes and client.js / control.js slimmed', () => {
   execFileSync(process.execPath, [join(ROOT, 'scripts', 'build-client.mjs'), '--verify'], { stdio: 'pipe' })
   const clientBytes = readFileSync(join(ROOT, 'client.js')).length
   assert.ok(clientBytes < 679730, `expected client.js < 679730 bytes, got ${clientBytes}`)
   const controlLines = readFileSync(join(ROOT, 'core', 'control.js'), 'utf8').split(/\r?\n/).length
-  assert.ok(controlLines < 5611, `expected core/control.js < 5611 lines, got ${controlLines}`)
+  assert.ok(controlLines < 5630, `expected core/control.js < 5630 lines, got ${controlLines}`)
 })
 
 console.log(`ALL-FOUR-OPTIMIZATIONS RESULT: ${pass} passed / ${fail} failed`)

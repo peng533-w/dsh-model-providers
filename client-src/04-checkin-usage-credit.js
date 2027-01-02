@@ -503,13 +503,60 @@
       const [msg, setMsg] = useState('')
       const [sync, setSync] = useState(null)
       const [syncMsg, setSyncMsg] = useState('')
+      const [keys, setKeys] = useState([])
+      const [kName, setKName] = useState('')
+      const [kDays, setKDays] = useState('')
+      const [kScopes, setKScopes] = useState('')
+      const [kRpm, setKRpm] = useState('')
+      const [kDayReq, setKDayReq] = useState('')
+      const [kDayTok, setKDayTok] = useState('')
+      const [newKey, setNewKey] = useState('')
+      const [rotConfirm, setRotConfirm] = useState(false)
+      const loadKeys = useCallback(async () => {
+        try { const r = await api('GET', '/keys?all=1'); if (Array.isArray(r)) setKeys(r) } catch {}
+      }, [])
       const load = useCallback(async () => {
         setBusy(true); setError('')
-        try { setInfo(await api('GET', '/engine')) }
+        try { setInfo(await api('GET', '/engine')); void loadKeys() }
         catch { setInfo(null); setError(L('网关配置读取失败，请重试。', 'Unable to read gateway config.')) }
         finally { setBusy(false) }
-      }, [])
+      }, [loadKeys])
       useEffect(() => { void load() }, [load])
+      const rotateKey = async () => {
+        setBusy(true); setError(''); setMsg(''); setRotConfirm(false)
+        try {
+          const r = await api('POST', '/engine/gateway-key/rotate', {})
+          setInfo((prev) => (prev ? { ...prev, gatewayKeyMasked: r.masked || prev.gatewayKeyMasked } : prev))
+          if (navigator.clipboard?.writeText && r?.key) await navigator.clipboard.writeText(r.key).catch(() => {})
+          setMsg(L('已轮换主 Key（' + (r.masked || '') + '），旧主 Key 已失效。', 'Rotated primary key; old key revoked.'))
+        } catch (e) { setError(e?.message || 'rotate failed') } finally { setBusy(false) }
+      }
+      const issueKey = async () => {
+        const name = kName.trim()
+        if (!name) return setError(L('请输入 Key 名称', 'Enter key name'))
+        setBusy(true); setError(''); setNewKey('')
+        try {
+          const payload = { name, expiresInDays: Number(kDays) || 0, scopes: kScopes.trim() || null }
+          const rpm = parseInt(kRpm, 10)
+          const dr = parseInt(kDayReq, 10)
+          const dt = parseInt(kDayTok, 10)
+          if (rpm > 0) payload.rpmLimit = rpm
+          if (dr > 0) payload.dailyReqLimit = dr
+          if (dt > 0) payload.dailyTokenLimit = dt
+          const r = await api('POST', '/keys', payload)
+          setNewKey(r.key || ''); setKName(''); setKDays(''); setKScopes(''); setKRpm(''); setKDayReq(''); setKDayTok('')
+          await loadKeys()
+        } catch (e) { setError(e?.message || 'issue failed') } finally { setBusy(false) }
+      }
+      const revokeKey = async (id) => {
+        setBusy(true); setError(''); setMsg('')
+        try {
+          const r = await api('POST', '/keys/' + encodeURIComponent(id) + '/revoke', { cleanEngineYaml: true })
+          if (r?.cleanedEngineYaml > 0) setMsg(L(`已吊销并清理 engine.yaml 中 ${r.cleanedEngineYaml} 条残留`, `Revoked and cleaned ${r.cleanedEngineYaml} engine.yaml leftover(s)`))
+          await loadKeys()
+        }
+        catch (e) { setError(e?.message || 'revoke failed') } finally { setBusy(false) }
+      }
       const copyGatewayKey = async () => {
         setBusy(true); setError(''); setMsg('')
         try {
@@ -575,6 +622,11 @@
           h('button', { className: 'dmp-btn', disabled: busy, onClick: () => void load() }, L('重新读取', 'Reload')),
           h('button', { className: 'dmp-btn', disabled: busy, onClick: () => void copyGatewayKey() }, L('复制本机网关 Key', 'Copy gateway key')),
           info?.gatewayKeyMasked ? h('span', { className: 'dmp-sub' }, L('当前 Key：', 'Key: ') + info.gatewayKeyMasked) : null,
+          !rotConfirm
+            ? h('button', { className: 'dmp-btn', disabled: busy, onClick: () => setRotConfirm(true) }, L('轮换主 Key', 'Rotate key'))
+            : h('span', { className: 'dmp-inline' },
+              h('button', { className: 'dmp-btn primary sm', disabled: busy, onClick: () => void rotateKey() }, L('确认轮换', 'Confirm')),
+              h('button', { className: 'dmp-btn sm', onClick: () => setRotConfirm(false) }, L('取消', 'Cancel'))),
           !confirm
             ? h('button', { className: 'dmp-btn', disabled: busy || !info || info.exists === false || info.owned === true, onClick: () => setConfirm(true) }, L('接管配置文件', 'Adopt config file'))
             : h('span', { className: 'dmp-inline' },
@@ -604,7 +656,30 @@
         sync && sync.gatewayListening === false && !info?.builtinGateway?.running ? h('div', { className: 'dmp-alert warn', style: { marginTop: 6 } }, L(`当前本机网关端口 127.0.0.1:${sync.port || 9934} 未启动：点击「同步到 DSH」或开启「自动写回 DSH 服务商」即可自动拉起内置直连网关。`, `Local gateway 127.0.0.1:${sync.port || 9934} is not listening.`)) : null,
         sync?.channelModelsPending?.length ? h('div', { className: 'dmp-note' }, L('说明：以下渠道暂未开放标准 OpenAI 兼容对话接口，暂不写入服务商列表：', 'Channels without a standard OpenAI-compatible chat endpoint yet: ') + sync.channelModelsPending.map((x) => `${x.id}(${x.count})`).join('、')) : null,
         sync?.missing?.length ? h('div', { className: 'dmp-pre' }, sync.missing.map((m) => m.key + '（' + m.models + L(' 个模型）', ' models)')).join('\n')) : null,
-        syncMsg ? h('div', { className: 'dmp-alert ok' }, syncMsg) : null)
+        syncMsg ? h('div', { className: 'dmp-alert ok' }, syncMsg) : null,
+        h('details', { style: { marginTop: 10 } },
+          h('summary', { className: 'dmp-sub', style: { cursor: 'pointer' } }, L('多 Key 签发与吊销（' + keys.length + '）', 'Managed Keys (' + keys.length + ')')),
+          h('div', { className: 'dmp-inline', style: { marginTop: 6, gap: 6, flexWrap: 'wrap' } },
+            h('input', { className: 'dmp-input', style: { width: 120 }, placeholder: L('名称', 'Name'), value: kName, onChange: (e) => setKName(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { width: 76 }, placeholder: L('有效天', 'Days'), value: kDays, onChange: (e) => setKDays(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { width: 140 }, placeholder: L('作用域(逗号分隔)', 'Scopes'), value: kScopes, onChange: (e) => setKScopes(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { width: 64 }, type: 'number', min: 0, placeholder: 'RPM', value: kRpm, onChange: (e) => setKRpm(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { width: 70 }, type: 'number', min: 0, placeholder: L('日次', 'DayReq'), value: kDayReq, onChange: (e) => setKDayReq(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { width: 78 }, type: 'number', min: 0, placeholder: L('日Tok', 'DayTok'), value: kDayTok, onChange: (e) => setKDayTok(e.target.value) }),
+            h('button', { className: 'dmp-btn sm primary', disabled: busy, onClick: () => void issueKey() }, L('签发', 'Issue'))),
+          newKey ? h('div', { className: 'dmp-alert ok', style: { marginTop: 6, wordBreak: 'break-all' } },
+            L('仅显示一次：', 'Shown once: ') + newKey,
+            h('button', { className: 'dmp-btn sm', style: { marginLeft: 6 }, onClick: () => void navigator.clipboard?.writeText?.(newKey) }, L('复制', 'Copy'))) : null,
+          keys.length ? h('div', { style: { marginTop: 6 } }, keys.map((k) => h('div', { key: k.id || k.name, className: 'dmp-inline', style: { gap: 8, padding: '3px 0', fontSize: 12, flexWrap: 'wrap' } },
+            h('strong', null, k.name),
+            h('span', { className: 'dmp-sub' }, k.key),
+            h('span', { className: 'dmp-sub' }, k.status || 'active'),
+            k.scopes?.length ? h('span', { className: 'dmp-sub' }, '[' + k.scopes.join(',') + ']') : null,
+            k.rpmLimit > 0 ? h(Tag, { text: 'RPM:' + k.rpmLimit }) : null,
+            k.dailyReqLimit > 0 ? h(Tag, { text: L('日次:', 'Req:') + k.dailyReqLimit }) : null,
+            k.dailyTokenLimit > 0 ? h(Tag, { text: L('日Tok:', 'Tok:') + (k.dailyTokenLimit >= 1000 ? (k.dailyTokenLimit / 1000).toFixed(k.dailyTokenLimit % 1000 === 0 ? 0 : 1) + 'k' : k.dailyTokenLimit) }) : null,
+            h('span', { className: 'dmp-sub' }, (k.stats?.d1?.requests ?? k.stats?.requests ?? 0) + L(' 次', ' req')),
+            k.status === 'active' ? h('button', { className: 'dmp-btn sm', disabled: busy, onClick: () => void revokeKey(k.id || k.name) }, L('吊销', 'Revoke')) : null))) : null))
     }
 
     function CodexImportCard ({ standalone = false } = {}) {
@@ -985,9 +1060,93 @@
         msg ? h('div', { className: 'dmp-alert ok' }, msg) : null)
     }
 
+    function EcosystemSyncCard () {
+      const [st, setSt] = useState(null)
+      const [model, setModel] = useState('smart/coding')
+      const [showSnippets, setShowSnippets] = useState(false)
+      const [busy, setBusy] = useState('')
+      const [msg, setMsg] = useState('')
+      const [err, setErr] = useState('')
+      const load = useCallback(async () => {
+        try {
+          const r = await api('GET', '/ecosystem/status')
+          setSt(r)
+        } catch (e) { setErr(e.message) }
+      }, [])
+      useEffect(() => { void load() }, [load])
+      const runTool = async (tool, action) => {
+        setBusy(tool + ':' + action); setMsg(''); setErr('')
+        try {
+          if (action === 'sync') {
+            await api('POST', '/ecosystem/sync', { tool, model: model.trim() || 'smart/coding' })
+            setMsg(L(`已将 ${tool} 接入本机网关（原配置已自动 0600 备份）。`, `Synced ${tool} to local gateway.`))
+          } else {
+            await api('POST', '/ecosystem/unsync', { tool })
+            setMsg(L(`已恢复 ${tool} 原有配置。`, `Restored ${tool} configuration.`))
+          }
+          await load()
+        } catch (e) { setErr(e.message) }
+        finally { setBusy('') }
+      }
+      const copyText = (txt) => {
+        try {
+          navigator?.clipboard?.writeText?.(String(txt || ''))
+          setMsg(L('配置片段已复制到剪贴板。', 'Snippet copied.'))
+        } catch { setMsg(L('请手动选中复制下方片段。', 'Select and copy below.')) }
+      }
+      const tools = Array.isArray(st?.tools) ? st.tools : []
+      const snips = st?.snippets || null
+      return h('section', { className: 'dmp-section', style: { marginTop: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('全生态 AI 工具一键共享网关（Claude Code / Continue / Aider / Cline）', 'Share gateway with Claude Code / Continue / Aider / Cline')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void load() }, L('刷新', 'Refresh'))),
+        h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+            h('span', { className: 'dmp-sub' }, L('默认写入模型：', 'Default model:')),
+            h('input', { className: 'dmp-input', style: { maxWidth: 220 }, value: model, onChange: (e) => setModel(e.target.value), placeholder: 'smart/coding' }),
+            h('span', { className: 'dmp-row-meta' }, st?.gatewayUrl || '')),
+          tools.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('thead', null, h('tr', null,
+              h('th', null, L('工具', 'Tool')),
+              h('th', null, L('状态', 'Status')),
+              h('th', null, L('配置文件', 'Config path')),
+              h('th', null, L('操作', 'Action')))),
+            h('tbody', null, tools.map((t) => h('tr', { key: t.id },
+              h('td', { style: { fontWeight: 500 } }, t.label),
+              h('td', null, h(Tag, { text: t.synced ? L('已接入', 'Synced') : L('未接入', 'Not synced'), tone: t.synced ? 'ok' : '' })),
+              h('td', { className: 'dmp-sub' }, t.path),
+              h('td', null, h('div', { className: 'dmp-inline', style: { gap: 6 } },
+                h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: !!busy, onClick: () => void runTool(t.id, 'sync') }, L('一键接入', 'Sync')),
+                (t.synced || t.hasBackup) ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: !!busy, onClick: () => void runTool(t.id, 'unsync') }, L('恢复原配置', 'Restore')) : null))))))) : null,
+          h('div', { className: 'dmp-inline', style: { gap: 8 } },
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setShowSnippets((v) => !v) },
+              showSnippets ? L('收起 Cline / Cursor / 终端片段', 'Hide snippets') : L('查看 Cline / Roo / Cursor / 终端环境变量片段', 'Show Cline / Cursor / shell snippets'))),
+          showSnippets && snips ? h('div', { style: { display: 'grid', gap: 8 } },
+            h('div', null,
+              h('div', { className: 'dmp-inline', style: { marginBottom: 4 } },
+                h('span', { className: 'dmp-sub' }, 'Cline / Roo Code (JSON)'),
+                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => copyText(snips.clineRoo) }, L('复制', 'Copy'))),
+              h('div', { className: 'dmp-pre' }, snips.clineRoo)),
+            h('div', null,
+              h('div', { className: 'dmp-inline', style: { marginBottom: 4 } },
+                h('span', { className: 'dmp-sub' }, 'PowerShell'),
+                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => copyText(snips.powershell) }, L('复制', 'Copy'))),
+              h('div', { className: 'dmp-pre' }, snips.powershell)),
+            h('div', null,
+              h('div', { className: 'dmp-inline', style: { marginBottom: 4 } },
+                h('span', { className: 'dmp-sub' }, 'Bash / Zsh'),
+                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => copyText(snips.bash) }, L('复制', 'Copy'))),
+              h('div', { className: 'dmp-pre' }, snips.bash))) : null,
+          msg ? h('div', { className: 'dmp-alert ok', style: { margin: 0 } }, msg) : null,
+          err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null))
+    }
+
     function CodexTab () {
-      return h('section', { className: 'dmp-section' },
-        h('div', { className: 'dmp-section-title' }, h('span', null, L('导入到 Codex（单 API 聚合全部供应商）', 'Import to Codex (single API)'))),
-        h('div', { className: 'dmp-section-body' }, h(CodexImportCard, { standalone: true })))
+      return h('div', null,
+        h('section', { className: 'dmp-section' },
+          h('div', { className: 'dmp-section-title' }, h('span', null, L('导入到 Codex（单 API 聚合全部供应商）', 'Import to Codex (single API)'))),
+          h('div', { className: 'dmp-section-body' }, h(CodexImportCard, { standalone: true }))),
+        h(EcosystemSyncCard))
     }
 

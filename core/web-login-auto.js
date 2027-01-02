@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomBytes } from 'node:crypto'
 import { isPrivateHost } from './net-guard.js'
+import { connectCdpSocket } from './providers/cdp-bridge-common.js'
 
 const sessions = new Map()
 const SESSION_TTL = 30 * 60 * 1000
@@ -80,82 +81,20 @@ async function waitFor (fn, timeoutMs, stepMs) {
   }
 }
 
-/** 极简 CDP 客户端（基于 Node 内置 WebSocket，含超时与断开清理） */
-function connectCdp (wsUrl) {
-  return new Promise((resolve, reject) => {
-    let ws
-    try { ws = new WebSocket(wsUrl) } catch (e) { reject(e); return }
-    const pending = new Map()
-    let seq = 0
-    let opened = false
-    let closed = false
-    const failAll = (msg) => {
-      for (const { rej, t } of pending.values()) {
-        clearTimeout(t)
-        rej(new Error(msg))
-      }
-      pending.clear()
-    }
-    const openTimer = setTimeout(() => {
-      if (!opened) {
-        closed = true
-        try { ws.close() } catch { /* ignore */ }
-        reject(new Error('CDP 连接超时'))
-      }
-    }, 12000)
-    ws.onmessage = (ev) => {
-      let m
-      try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data)) } catch { return }
-      if (m.id && pending.has(m.id)) {
-        const { res, rej, t } = pending.get(m.id)
-        clearTimeout(t)
-        pending.delete(m.id)
-        if (m.error) rej(new Error(m.error.message || 'CDP error'))
-        else res(m.result)
-      }
-    }
-    ws.onerror = () => {
-      clearTimeout(openTimer)
-      failAll('CDP 连接错误')
-      if (!opened) reject(new Error('CDP 连接失败'))
-    }
-    ws.onclose = () => {
-      clearTimeout(openTimer)
-      closed = true
-      failAll('CDP 连接已关闭')
-      if (!opened) reject(new Error('CDP 连接被关闭'))
-    }
-    ws.onopen = () => {
-      if (closed) { try { ws.close() } catch { /* ignore */ } return }
-      opened = true
-      clearTimeout(openTimer)
-      resolve({
-        send (method, params, timeoutMs = 10000) {
-          if (closed) return Promise.reject(new Error('CDP 连接已关闭'))
-          return new Promise((res, rej) => {
-            const id = ++seq
-            const t = setTimeout(() => {
-              pending.delete(id)
-              rej(new Error(`CDP 指令超时：${method}`))
-            }, timeoutMs)
-            pending.set(id, { res, rej, t })
-            try {
-              ws.send(JSON.stringify({ id, method, params: params || {} }))
-            } catch (e) {
-              clearTimeout(t)
-              pending.delete(id)
-              rej(e)
-            }
-          })
-        },
-        close () {
-          closed = true
-          failAll('CDP 连接已关闭')
-          try { ws.close() } catch { /* ignore */ }
-        },
-      })
-    }
-  })
+/** 极简 CDP 客户端（复用共享回环 connectCdpSocket） */
+async function connectCdp (wsUrl) {
+  const cdp = connectCdpSocket(wsUrl, { readyTimeoutMs: 12000 })
+  await cdp.ready
+  return {
+    async send (method, params, timeoutMs = 10000) {
+      const msg = await cdp.send(method, params || {}, timeoutMs)
+      if (msg?.error) throw new Error(msg.error.message || 'CDP error')
+      return msg?.result
+    },
+    close () {
+      cdp.close()
+    },
+  }
 }
 
 async function jsonGet (url) {
@@ -168,12 +107,12 @@ function hostOf (url) {
   try { return new URL(url).hostname.replace(/^www\./, '') } catch { return '' }
 }
 
-function domainMatch (cookieDomain, host) {
-  const h = String(host || '').replace(/^\./, '').toLowerCase()
-  const d = String(cookieDomain || '').replace(/^\./, '').toLowerCase()
-  if (!h || !d) return false
-  // 严格单向：Cookie 域必须是当前主机本身或其父域（host-only 语义）
-  return h === d || h.endsWith('.' + d)
+function domainMatch (scopeHost, candidate) {
+  const c = String(candidate || '').replace(/^\./, '').toLowerCase()
+  const s = String(scopeHost || '').replace(/^\./, '').toLowerCase()
+  if (!c || !s) return false
+  // 严格单向：候选主机/Cookie 域必须等于 scope 或为其子域（避免 sub.example.com 匹配父域 example.com）
+  return c === s || c.endsWith('.' + s)
 }
 
 const TOKEN_KEY_RE = /(accesstoken|access_token|authorization|jwt|id_token|token|bearer|pat|secret)/i
@@ -238,6 +177,7 @@ export async function startBrowserLogin ({ url, label, stateDir, allowedHosts })
   hookProcessExit()
   const args = [
     '--remote-debugging-port=0',
+    '--remote-debugging-address=127.0.0.1',
     '--user-data-dir=' + profileDir,
     '--no-first-run',
     '--no-default-browser-check',
@@ -299,7 +239,7 @@ export async function captureBrowserLogin (id) {
   // 只读取属于登录域（或该渠道显式声明的官方 SSO 域）且已加载 http(s) 的标签页
   const effectiveHost = s.host || hostOf((pages.find((t) => /^https?:/i.test(t.url || '')) || {}).url || '')
   const scopeHosts = [effectiveHost, ...(s.allowedHosts || [])].filter(Boolean)
-  const inScope = (candidate) => scopeHosts.some((h) => domainMatch(candidate, h))
+  const inScope = (candidate) => scopeHosts.some((h) => domainMatch(h, candidate))
   const ordered = scopeHosts.length
     ? pages.filter((t) => /^https?:/i.test(t.url || '') && inScope(hostOf(t.url)))
     : []

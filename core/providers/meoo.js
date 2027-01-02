@@ -29,7 +29,7 @@ export const MEOO_PROJECT_MODELS = [
 
 function defaultModelHome () {
   try {
-    return process.env.DSH_MEOO_DEFAULT_MODEL_HOME || join(homedir(), '.dsh', 'dsh-model')
+    return process.env.DSH_MEOO_DEFAULT_MODEL_HOME || process.env.DSH_MODEL_HOME || join(homedir(), '.dsh', 'dsh-model')
   } catch {
     return ''
   }
@@ -202,6 +202,9 @@ export async function probeMeooProject (apiKey, { base = MEOO_AI_BASE, fetchImpl
     }
     GUARD.probeCache.set(cacheKey, { at: now, result })
     return { ...result }
+  }
+  if (res.status === 402 || res.status === 429) {
+    return { ok: false, frozen: false, status: res.status, message: errMsg || (res.status === 402 ? '额度不足' : '上游限流') }
   }
   // 400 等「请求非法」类错误说明项目可用（密钥通过校验）
   if (res.status >= 400 && res.status < 500) return { ok: true, frozen: false, status: res.status, message: '' }

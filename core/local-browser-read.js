@@ -7,6 +7,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { connectCdpSocket } from './providers/cdp-bridge-common.js'
 
 const LEVELDB_MAGIC = Buffer.from([0x57, 0xfb, 0x80, 0x8b, 0x24, 0x75, 0x47, 0xdb])
 const JWT_RE = /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g
@@ -284,76 +285,54 @@ async function tryReadExistingBrowserCdp (browserName, userDataDir, domains, cha
   const pages = (Array.isArray(targets) ? targets : []).filter((t) => t && t.type === 'page' && t.webSocketDebuggerUrl && hostMatches(hostFromOrigin(t.url), domains))
   if (!pages.length) return null
   const page = pages[0]
-  return new Promise((resolve) => {
-    let ws
-    let done = false
-    const finish = (val) => {
-      if (done) return
-      done = true
-      try { if (ws) ws.close() } catch { /* ignore */ }
-      resolve(val)
-    }
-    const timer = setTimeout(() => finish(null), 5000)
-    try { ws = new WebSocket(page.webSocketDebuggerUrl) } catch { clearTimeout(timer); finish(null); return }
-    const resMap = {}
-    ws.onopen = () => {
-      try {
-        ws.send(JSON.stringify({ id: 1, method: 'Network.getAllCookies', params: {} }))
-        ws.send(JSON.stringify({
-          id: 2,
-          method: 'Runtime.evaluate',
-          params: {
-            expression: '(()=>{var o={};try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o[k]=localStorage.getItem(k)}}catch(e){}return JSON.stringify(o)})()',
-            returnByValue: true,
-          },
-        }))
-      } catch {
-        clearTimeout(timer)
-        finish(null)
-      }
-    }
-    ws.onmessage = (ev) => {
-      let m
-      try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data)) } catch { return }
-      if (m.id === 1 || m.id === 2) resMap[m.id] = m.result
-      if (resMap[1] && resMap[2]) {
-        clearTimeout(timer)
-        const rawCookies = Array.isArray(resMap[1].cookies) ? resMap[1].cookies : []
-        const mine = rawCookies.filter((c) => hostMatches(c.domain, domains) && SESSION_COOKIE_RE.test(String(c.name || '')))
-        const cookieMap = {}
-        for (const c of mine) cookieMap[c.name] = c.value
-        const cookieHeader = mine.map((c) => `${c.name}=${c.value}`).join('; ')
-        let token = ''
-        let tokenKey = ''
-        const now = Date.now()
-        try {
-          const storage = JSON.parse(resMap[2]?.result?.value || '{}')
-          for (const [k, v] of Object.entries(storage)) {
-            const hit = findTokenInValue(v, channelId, now)
-            if (hit) { token = hit.token; tokenKey = k; break }
-            if (TOKEN_KEY_RE.test(k) && typeof v === 'string' && v.length >= 20) {
-              token = v; tokenKey = k
-            }
-          }
-        } catch { /* ignore */ }
-        if (token || cookieHeader) {
-          finish({
-            ok: true,
-            source: `${browserName} 调试端口 (${hostFromOrigin(page.url)})`,
-            origin: page.url,
-            token,
-            tokenKey,
-            cookieHeader,
-            cookieMap,
-          })
-        } else {
-          finish(null)
+  let cdp
+  try {
+    cdp = connectCdpSocket(page.webSocketDebuggerUrl, { readyTimeoutMs: 4000 })
+    await cdp.ready
+    const [cookiesRes, storageRes] = await Promise.allSettled([
+      cdp.send('Network.getAllCookies', {}, 4000),
+      cdp.send('Runtime.evaluate', {
+        expression: '(()=>{var o={};try{for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o[k]=localStorage.getItem(k)}}catch(e){}return JSON.stringify(o)})()',
+        returnByValue: true,
+      }, 4000),
+    ])
+    const cookiesMsg = cookiesRes.status === 'fulfilled' ? (cookiesRes.value?.result || {}) : {}
+    const storageMsg = storageRes.status === 'fulfilled' ? (storageRes.value?.result || {}) : {}
+    const rawCookies = Array.isArray(cookiesMsg.cookies) ? cookiesMsg.cookies : []
+    const mine = rawCookies.filter((c) => hostMatches(c.domain, domains) && SESSION_COOKIE_RE.test(String(c.name || '')))
+    const cookieMap = {}
+    for (const c of mine) cookieMap[c.name] = c.value
+    const cookieHeader = mine.map((c) => `${c.name}=${c.value}`).join('; ')
+    let token = ''
+    let tokenKey = ''
+    const now = Date.now()
+    try {
+      const storage = JSON.parse(storageMsg?.result?.value || '{}')
+      for (const [k, v] of Object.entries(storage)) {
+        const hit = findTokenInValue(v, channelId, now)
+        if (hit) { token = hit.token; tokenKey = k; break }
+        if (TOKEN_KEY_RE.test(k) && typeof v === 'string' && v.length >= 20) {
+          token = v; tokenKey = k
         }
       }
+    } catch { /* ignore */ }
+    if (token || cookieHeader) {
+      return {
+        ok: true,
+        source: `${browserName} 调试端口 (${hostFromOrigin(page.url)})`,
+        origin: page.url,
+        token,
+        tokenKey,
+        cookieHeader,
+        cookieMap,
+      }
     }
-    ws.onerror = () => { clearTimeout(timer); finish(null) }
-    ws.onclose = () => { clearTimeout(timer); finish(null) }
-  })
+    return null
+  } catch {
+    return null
+  } finally {
+    try { cdp?.close() } catch { /* ignore */ }
+  }
 }
 
 const BROWSER_AUTH_CACHE_TTL_MS = 30_000

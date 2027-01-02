@@ -9,6 +9,7 @@
 //   · isCatalogFresh()        — 模型目录 6 小时 TTL 判断
 
 export const MODEL_CATALOG_TTL_MS = 6 * 3600 * 1000
+export const HALF_OPEN_PROBE_TTL_MS = 60_000
 
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n))
 
@@ -76,44 +77,132 @@ export class CooldownTracker {
         lastOkAt: null,
         latencyMs: 0,
         consecutiveFailures: 0,
+        ewmaLatencyMs: 0,
+        ewmaTtftMs: 0,
+        ewmaTokPerSec: 0,
+        ewmaSuccessRate: 1,
+        totalCalls: 0,
+        halfOpenPending: false,
+        halfOpenInFlight: false,
+        halfOpenProbeSince: 0,
       }
       this._map.set(key, rec)
     }
     return rec
   }
 
-  markSuccess (providerId, latencyMs = 0) {
+  markSuccess (providerId, latencyMs = 0, meta = {}) {
     const rec = this._ensure(providerId)
     if (!rec) return
+    const lat = Number.isFinite(Number(latencyMs)) && Number(latencyMs) > 0 ? Math.round(Number(latencyMs)) : 0
+    const ttft = Number.isFinite(Number(meta?.ttftMs)) && Number(meta.ttftMs) > 0 ? Math.round(Number(meta.ttftMs)) : 0
+    const tps = Number.isFinite(Number(meta?.tokPerSec)) && Number(meta.tokPerSec) > 0 ? Math.round(Number(meta.tokPerSec) * 10) / 10 : 0
     rec.status = 'ok'
     rec.cooldownUntilMs = 0
     rec.lastError = ''
     rec.consecutiveFailures = 0
     rec.lastOkAt = new Date().toISOString()
-    rec.latencyMs = Number.isFinite(Number(latencyMs)) && Number(latencyMs) > 0 ? Math.round(Number(latencyMs)) : 0
+    rec.latencyMs = lat
+    rec.totalCalls += 1
+    rec.halfOpenPending = false
+    rec.halfOpenInFlight = false
+    rec.halfOpenProbeSince = 0
+    rec.ewmaSuccessRate = rec.ewmaSuccessRate * 0.8 + 0.2
+    if (lat > 0) rec.ewmaLatencyMs = rec.ewmaLatencyMs > 0 ? Math.round(rec.ewmaLatencyMs * 0.7 + lat * 0.3) : lat
+    if (ttft > 0) rec.ewmaTtftMs = rec.ewmaTtftMs > 0 ? Math.round(rec.ewmaTtftMs * 0.7 + ttft * 0.3) : ttft
+    if (tps > 0) rec.ewmaTokPerSec = rec.ewmaTokPerSec > 0 ? Math.round((rec.ewmaTokPerSec * 0.7 + tps * 0.3) * 10) / 10 : tps
   }
 
   markFailure (providerId, { status = 0, kind = 'error', retryAfterSec = 0, message = '' } = {}) {
     const rec = this._ensure(providerId)
     if (!rec) return
     const now = Date.now()
+    const hadCooldown = rec.cooldownUntilMs > 0
+    const failedProbe = rec.halfOpenInFlight || (rec.halfOpenPending && rec.cooldownUntilMs <= now)
     rec.consecutiveFailures += 1
+    rec.totalCalls += 1
+    rec.ewmaSuccessRate = rec.ewmaSuccessRate * 0.8
+    rec.halfOpenInFlight = false
+    rec.halfOpenProbeSince = 0
     rec.lastError = sanitizeErrorText(message || (status ? `HTTP ${status}` : kind))
     const effKind = kind || (status ? classifyUpstreamStatus(status, message).kind : 'error')
+    const backoffMul = failedProbe ? Math.min(4, Math.pow(1.6, Math.max(0, rec.consecutiveFailures - 1))) : 1
     if (effKind === 'soft_rate') {
-      const wait = clamp(Number.isFinite(Number(retryAfterSec)) && Number(retryAfterSec) > 0 ? Math.round(Number(retryAfterSec)) : 30, 5, 300)
+      const baseWait = clamp(Number.isFinite(Number(retryAfterSec)) && Number(retryAfterSec) > 0 ? Math.round(Number(retryAfterSec)) : 30, 5, 300)
+      const wait = clamp(Math.round(baseWait * backoffMul), 5, 300)
       rec.status = 'rate_limited'
       rec.cooldownUntilMs = now + wait * 1000
+      rec.halfOpenPending = true
     } else if (effKind === 'authentication') {
       rec.status = 'auth_error'
-      rec.cooldownUntilMs = now + 15 * 1000
+      rec.cooldownUntilMs = now + Math.round(15 * 1000 * backoffMul)
+      rec.halfOpenPending = true
     } else if (effKind === 'hard_credit') {
       rec.status = 'quota_error'
-      rec.cooldownUntilMs = now + 120 * 1000
+      rec.cooldownUntilMs = now + Math.round(120 * 1000 * Math.min(2.5, backoffMul))
+      rec.halfOpenPending = true
     } else {
       rec.status = 'error'
-      if (rec.consecutiveFailures >= 2) rec.cooldownUntilMs = now + 15 * 1000
+      if (rec.consecutiveFailures >= 2) {
+        rec.cooldownUntilMs = now + Math.round(15 * 1000 * backoffMul)
+        rec.halfOpenPending = true
+      } else if (!hadCooldown) {
+        rec.halfOpenPending = false
+      }
     }
+  }
+
+  canAttemptProbe (providerId, now = Date.now()) {
+    const rec = this._map.get(String(providerId || '').trim())
+    if (!rec) return true
+    if (rec.cooldownUntilMs > now) return false
+    if (rec.status !== 'ok' && rec.halfOpenPending) {
+      if (rec.halfOpenInFlight) {
+        if (rec.halfOpenProbeSince > 0 && (now - rec.halfOpenProbeSince) >= HALF_OPEN_PROBE_TTL_MS) {
+          return true
+        }
+        return false
+      }
+      return true
+    }
+    return true
+  }
+
+  releaseProbe (providerId) {
+    const rec = this._map.get(String(providerId || '').trim())
+    if (!rec) return
+    rec.halfOpenInFlight = false
+    rec.halfOpenProbeSince = 0
+  }
+
+  tryAcquireProbe (providerId, now = Date.now()) {
+    const rec = this._map.get(String(providerId || '').trim())
+    if (!rec) return true
+    if (rec.cooldownUntilMs > now) return false
+    if (rec.status !== 'ok' && rec.halfOpenPending) {
+      if (rec.halfOpenInFlight) {
+        if (rec.halfOpenProbeSince > 0 && (now - rec.halfOpenProbeSince) >= HALF_OPEN_PROBE_TTL_MS) {
+          rec.halfOpenProbeSince = now
+          return true
+        }
+        return false
+      }
+      rec.halfOpenInFlight = true
+      rec.halfOpenProbeSince = now
+      return true
+    }
+    return true
+  }
+
+  computeExperienceScore (providerId, now = Date.now()) {
+    const rec = this._map.get(String(providerId || '').trim())
+    if (!rec || rec.totalCalls === 0) return 75
+    if (rec.cooldownUntilMs > now) return 0
+    const sr = Math.max(0, Math.min(1, rec.ewmaSuccessRate))
+    const ttftBase = rec.ewmaTtftMs > 0 ? rec.ewmaTtftMs : rec.ewmaLatencyMs
+    const ttftPart = ttftBase > 0 ? Math.max(0, Math.min(1, 1 - (ttftBase - 300) / 8000)) : 0.7
+    const tpsPart = rec.ewmaTokPerSec > 0 ? Math.max(0, Math.min(1, rec.ewmaTokPerSec / 80)) : 0.6
+    return Math.round(sr * 60 + ttftPart * 25 + tpsPart * 15)
   }
 
   isCooling (providerId, now = Date.now()) {
@@ -132,6 +221,13 @@ export class CooldownTracker {
       lastOkAt: rec.lastOkAt,
       latencyMs: rec.latencyMs,
       consecutiveFailures: rec.consecutiveFailures,
+      ewmaLatencyMs: rec.ewmaLatencyMs,
+      ewmaTtftMs: rec.ewmaTtftMs,
+      ewmaTokPerSec: rec.ewmaTokPerSec,
+      ewmaSuccessRate: Math.round(rec.ewmaSuccessRate * 1000) / 1000,
+      experienceScore: this.computeExperienceScore(providerId, now),
+      halfOpenPending: rec.halfOpenPending,
+      halfOpenInFlight: rec.halfOpenInFlight,
     }
   }
 
@@ -147,6 +243,25 @@ export class CooldownTracker {
         lastOkAt: rec.lastOkAt,
         latencyMs: rec.latencyMs,
         consecutiveFailures: rec.consecutiveFailures,
+      }
+    }
+    return out
+  }
+
+  snapshotMetrics (now = Date.now()) {
+    const out = {}
+    for (const [id, rec] of this._map.entries()) {
+      const cooldownSec = rec.cooldownUntilMs > now ? Math.ceil((rec.cooldownUntilMs - now) / 1000) : 0
+      out[id] = {
+        status: rec.status,
+        cooldownSec,
+        ewmaSuccessRate: Math.round(rec.ewmaSuccessRate * 1000) / 1000,
+        ewmaTtftMs: rec.ewmaTtftMs,
+        ewmaTokPerSec: rec.ewmaTokPerSec,
+        ewmaLatencyMs: rec.ewmaLatencyMs,
+        experienceScore: this.computeExperienceScore(id, now),
+        halfOpenPending: rec.halfOpenPending,
+        halfOpenInFlight: rec.halfOpenInFlight,
       }
     }
     return out

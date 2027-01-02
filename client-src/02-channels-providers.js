@@ -79,6 +79,126 @@
       return found ? Math.round(total * 100) / 100 : null
     }
 
+    function formatExpiryShort (expMs) {
+      if (!expMs || !Number.isFinite(expMs)) return ''
+      const d = new Date(expMs)
+      const p2 = (n) => String(n).padStart(2, '0')
+      const dateStr = `${d.getFullYear()}/${p2(d.getMonth() + 1)}/${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`
+      const diffMs = expMs - Date.now()
+      if (diffMs <= 0) return L(`${dateStr}（已到期）`, `${dateStr} (expired)`)
+      const hours = diffMs / 3600000
+      if (hours < 1) {
+        const mins = Math.max(1, Math.round(diffMs / 60000))
+        return L(`${dateStr}（剩 ${mins} 分钟）`, `${dateStr} (${mins}m left)`)
+      }
+      if (hours < 48) return L(`${dateStr}（剩 ${Math.round(hours * 10) / 10} 小时）`, `${dateStr} (${Math.round(hours * 10) / 10}h left)`)
+      const days = Math.round((hours / 24) * 10) / 10
+      return L(`${dateStr}（剩 ${days} 天）`, `${dateStr} (${days}d left)`)
+    }
+
+    function channelCreditExpiry (acctPayload, fallbackCredits) {
+      const now = Date.now()
+      const pkgs = []
+      const nodeFallbacks = []
+      const dayKey = (ms) => {
+        const d = new Date(ms)
+        return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+      }
+      const parseMs = (v) => {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 1e12) return v
+        if (typeof v === 'string' && v.trim()) {
+          const t = Date.parse(v)
+          if (Number.isFinite(t) && t > 0) return t
+        }
+        return 0
+      }
+      const collectNode = (node, regionLabel) => {
+        if (!node || typeof node !== 'object') return
+        if (node.status && node.status !== 'signed-in') return
+        const c = node.credits && typeof node.credits === 'object' ? node.credits : null
+        if (!c) return
+        const rawPkgs = Array.isArray(c.packages) ? c.packages : []
+        let gotPkg = false
+        for (const p of rawPkgs) {
+          if (!p || typeof p !== 'object') continue
+          const rem = Number(p.remain ?? p.remaining)
+          const expMs = parseMs(p.expiresAtMs ?? p.expiry ?? p.expiresAt)
+          if (!Number.isFinite(rem) || rem <= 0 || !expMs || expMs <= now) continue
+          gotPkg = true
+          pkgs.push({
+            name: String(p.packageName || p.name || (p.monthly ? L('月度积分', 'Monthly credits') : L('积分包', 'Credits'))),
+            remain: Math.round(rem * 100) / 100,
+            expiresAtMs: expMs,
+            region: regionLabel || '',
+          })
+        }
+        if (!gotPkg) {
+          const totalObj = c.total && typeof c.total === 'object' ? c.total : null
+          const expAmt = Number(c.expiring ?? totalObj?.expiring ?? c.expiringSoon)
+          const expMs = parseMs(c.periodEnd ?? c.expiresAt ?? c.expiry ?? node.periodEnd ?? node.expiresAt)
+          const hasAmt = Number.isFinite(expAmt) && expAmt > 0
+          if (hasAmt || (expMs && expMs > now)) {
+            nodeFallbacks.push({
+              amount: hasAmt ? Math.round(expAmt * 100) / 100 : null,
+              expiresAtMs: (expMs && expMs > now) ? expMs : 0,
+              region: regionLabel || '',
+            })
+          }
+        }
+      }
+      const root = (acctPayload && typeof acctPayload === 'object' && !Array.isArray(acctPayload) && acctPayload.data && typeof acctPayload.data === 'object')
+        ? acctPayload.data
+        : acctPayload
+      if (Array.isArray(root)) {
+        for (const item of root) {
+          if (item && typeof item === 'object') collectNode(item.data || item, item.region || '')
+        }
+      } else if (Array.isArray(root?.platforms)) {
+        for (const item of root.platforms) collectNode(item, item?.region || '')
+      } else if (root?.regions && typeof root.regions === 'object') {
+        for (const [reg, item] of Object.entries(root.regions)) {
+          if (item && typeof item === 'object') collectNode(item.data || item, reg)
+        }
+      } else if (root && typeof root === 'object') {
+        collectNode(root, '')
+      }
+      // 无渠道详情时回退至 /overview 缓存字段（不重复叠加）
+      if (!pkgs.length && !nodeFallbacks.length && fallbackCredits && typeof fallbackCredits === 'object') {
+        collectNode({ status: 'signed-in', credits: fallbackCredits }, '')
+      }
+      if (pkgs.length) {
+        pkgs.sort((a, b) => a.expiresAtMs - b.expiresAtMs)
+        const earliestMs = pkgs[0].expiresAtMs
+        const earliestDay = dayKey(earliestMs)
+        let amt = 0
+        for (const p of pkgs) {
+          if (dayKey(p.expiresAtMs) === earliestDay) amt += p.remain
+        }
+        const hoursLeft = (earliestMs - now) / 3600000
+        const tooltip = pkgs.slice(0, 6).map((p) => `${p.region ? '[' + p.region + '] ' : ''}${p.name}: ${fmt(p.remain)} · ${formatExpiryShort(p.expiresAtMs)}`).join('\n')
+        return {
+          amount: Math.round(amt * 100) / 100,
+          expiryMs: earliestMs,
+          hoursLeft,
+          tooltip,
+          packages: pkgs.slice(0, 6),
+        }
+      }
+      if (nodeFallbacks.length) {
+        nodeFallbacks.sort((a, b) => (a.expiresAtMs || Infinity) - (b.expiresAtMs || Infinity))
+        const first = nodeFallbacks[0]
+        const hoursLeft = first.expiresAtMs ? (first.expiresAtMs - now) / 3600000 : null
+        return {
+          amount: first.amount,
+          expiryMs: first.expiresAtMs || 0,
+          hoursLeft,
+          tooltip: first.expiryMs ? formatExpiryShort(first.expiresAtMs) : '',
+          packages: [],
+        }
+      }
+      return null
+    }
+
     function channelRegionsSummary (payload) {
       const out = []
       const arr = Array.isArray(payload?.data) ? payload.data : (Array.isArray(payload) ? payload : [])
@@ -1079,6 +1199,9 @@
       const [ctxMap, setCtxMap] = useState({})
       const [tests, setTests] = useState({})
       const [batchState, setBatchState] = useState({ running: false, done: 0, total: 0, ok: 0, fail: 0 })
+      const MODEL_RENDER_STEP = 60
+      const [renderLimit, setRenderLimit] = useState(MODEL_RENDER_STEP)
+      useEffect(() => { setRenderLimit(MODEL_RENDER_STEP) }, [q, region, onlyPassed, sourceId])
       const stopBatchRef = useRef(false)
       useEffect(() => {
         const nextCtx = {}
@@ -1325,7 +1448,15 @@
             `Connectivity test: ${batchState.done}/${batchState.total} · OK ${batchState.ok} · Failed ${batchState.fail}`) +
           (failBreakdown.length ? '（' + failBreakdown.map(([k, n]) => `${k} ${n}`).join(' · ') + '）' : '') +
           (batchState.stopReason ? ' · ' + batchState.stopReason : '')) : null,
-        h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+        h('div', {
+          className: 'dmp-scroll',
+          onScroll: (e) => {
+            const el = e?.currentTarget
+            if (el && renderLimit < shown.length && el.scrollTop + el.clientHeight >= el.scrollHeight - 120) {
+              setRenderLimit((n) => Math.min(shown.length, n + MODEL_RENDER_STEP))
+            }
+          },
+        }, h('table', { className: 'dmp-table' },
           h('thead', null, h('tr', null,
             h('th', { style: { width: 32 } }, ''),
             h('th', null, L('模型', 'Model')),
@@ -1334,22 +1465,25 @@
             h('th', null, L('能力', 'Capability')),
             h('th', null, L('区域', 'Region')),
             h('th', null, L('连通性', 'Connectivity')))),
-          h('tbody', null, shown.length ? shown.map((m) => h('tr', { key: rowKey(m) },
-            h('td', null, h('input', { type: 'checkbox', checked: sel.has(m.id), onChange: () => flip(m.id) })),
-            (() => {
-              const bareId = String(m.id || '').replace(/^[^/]+\//, '')
-              const showId = bareId && m.name && bareId.toLowerCase() !== String(m.name).trim().toLowerCase()
-              const subText = [showId ? bareId : '', m.desc || m.group || ''].filter(Boolean).join(' · ')
-              const tipText = [m.name, showId ? `(${bareId})` : '', m.desc || ''].filter(Boolean).join(' ')
-              return h('td', { title: tipText || m.id },
-                h('div', { style: { fontWeight: 500, whiteSpace: 'normal', wordBreak: 'break-word' } }, m.name),
-                subText ? h('div', { className: 'dmp-sub', style: { maxWidth: 'clamp(160px, 28vw, 340px)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: subText }, subText) : null)
-            })(),
-            h('td', {
-              className: 'dmp-num',
-              title: (m.contextWindow ? L('最大上下文：', 'Max context: ') + fmt(m.contextWindow) : '') + (m.maxOutputTokens ? L(' · 最大输出：', ' · Max out: ') + fmt(m.maxOutputTokens) : ''),
-            },
+          h('tbody', null, (() => {
+            if (!shown.length) return h('tr', null, h('td', { colSpan: 7, className: 'dmp-empty' }, L('暂无模型数据', 'No models')))
+            const visibleModels = shown.length > renderLimit ? shown.slice(0, renderLimit) : shown
+            const rows = visibleModels.map((m) => h('tr', { key: rowKey(m) },
+              h('td', null, h('input', { type: 'checkbox', checked: sel.has(m.id), onChange: () => flip(m.id) })),
               (() => {
+                const bareId = String(m.id || '').replace(/^[^/]+\//, '')
+                const showId = bareId && m.name && bareId.toLowerCase() !== String(m.name).trim().toLowerCase()
+                const subText = [showId ? bareId : '', m.desc || m.group || ''].filter(Boolean).join(' · ')
+                const tipText = [m.name, showId ? `(${bareId})` : '', m.desc || ''].filter(Boolean).join(' ')
+                return h('td', { title: tipText || m.id },
+                  h('div', { style: { fontWeight: 500, whiteSpace: 'normal', wordBreak: 'break-word' } }, m.name),
+                  subText ? h('div', { className: 'dmp-sub', style: { maxWidth: 'clamp(160px, 28vw, 340px)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: subText }, subText) : null)
+              })(),
+              h('td', {
+                className: 'dmp-num',
+                title: (m.contextWindow ? L('最大上下文：', 'Max context: ') + fmt(m.contextWindow) : '') + (m.maxOutputTokens ? L(' · 最大输出：', ' · Max out: ') + fmt(m.maxOutputTokens) : ''),
+              },
+                (() => {
                   const { maxCtx, vals } = contextOptionsFor(m, ctxMap[m.id])
                   return h('select', {
                     className: 'dmp-input',
@@ -1369,12 +1503,20 @@
                     h('option', { value: '' }, maxCtx > 0 ? L('最大 (' + fmtCtx(maxCtx) + ')', 'Max (' + fmtCtx(maxCtx) + ')') : L('默认', 'Default')),
                     vals.map((v) => h('option', { key: v, value: String(v) }, fmtCtx(v))))
                 })(),
-              m.maxOutputTokens ? h('div', { className: 'dmp-row-meta' }, L('出 ', 'Out ') + fmtCtx(m.maxOutputTokens)) : null),
-            h('td', { className: 'dmp-num', style: { whiteSpace: 'nowrap' } }, renderRate(m)),
-            h('td', null, renderCaps(m)),
-            h('td', { style: { whiteSpace: 'nowrap' } }, regionLabel(m.region)),
-            h('td', { style: { whiteSpace: 'nowrap' } }, renderConn(m))))
-            : h('tr', null, h('td', { colSpan: 7, className: 'dmp-empty' }, L('暂无模型数据', 'No models')))))),
+                m.maxOutputTokens ? h('div', { className: 'dmp-row-meta' }, L('出 ', 'Out ') + fmtCtx(m.maxOutputTokens)) : null),
+              h('td', { className: 'dmp-num', style: { whiteSpace: 'nowrap' } }, renderRate(m)),
+              h('td', null, renderCaps(m)),
+              h('td', { style: { whiteSpace: 'nowrap' } }, regionLabel(m.region)),
+              h('td', { style: { whiteSpace: 'nowrap' } }, renderConn(m))))
+            if (visibleModels.length < shown.length) {
+              rows.push(h('tr', { key: '__dmp_more_models__' },
+                h('td', { colSpan: 7, style: { textAlign: 'center', padding: '10px 8px' } },
+                  h('span', { className: 'dmp-sub', style: { marginRight: 10 } }, L(`已渲染 ${visibleModels.length} / ${shown.length} 个模型`, `Rendered ${visibleModels.length} / ${shown.length}`)),
+                  h('button', { type: 'button', className: 'dmp-btn sm', style: { marginRight: 6 }, onClick: () => setRenderLimit((n) => Math.min(shown.length, n + MODEL_RENDER_STEP)) }, L(`加载更多 (+${MODEL_RENDER_STEP})`, `Load more (+${MODEL_RENDER_STEP})`)),
+                  h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setRenderLimit(shown.length) }, L(`展开全部 (${shown.length})`, `Show all (${shown.length})`)))))
+            }
+            return rows
+          })()))),
         !models.length && NO_CATALOG_GUIDANCE[sourceId] ? h('div', { className: 'dmp-alert warn', style: { marginTop: 10, display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' } },
           h('span', null, NO_CATALOG_GUIDANCE[sourceId].text()),
           NO_CATALOG_GUIDANCE[sourceId].targetId && onOpenProvider
@@ -1411,6 +1553,7 @@
       lobsterai: '网易有道龙虾',
       meoo: '秒悟 Meoo',
       doubao: '豆包',
+      'doubao-cdp': '豆包 CDP',
       xiaohuanxiong: '商汤小浣熊',
       dashscope: '阿里云百炼',
       siliconflow: '硅基流动',
@@ -1506,11 +1649,15 @@
             void loadUsage({ silent: true, refreshCredits: true })
           }
         }
+        const unsubSse = typeof subscribeDmpEvents === 'function'
+          ? subscribeDmpEvents(['usage', 'credit'], onVisible)
+          : () => {}
         window.addEventListener('focus', onVisible)
         if (typeof document !== 'undefined' && document.addEventListener) {
           document.addEventListener('visibilitychange', onVisible)
         }
         return () => {
+          unsubSse()
           clearInterval(timer)
           window.removeEventListener('focus', onVisible)
           if (typeof document !== 'undefined' && document.removeEventListener) {

@@ -15,7 +15,8 @@ import { existsSync } from 'node:fs'
 import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { classifyUpstreamStatus, parseRetryAfterSec, providerHealth, sanitizeErrorText } from './resilience.js'
+import { classifyUpstreamStatus, isCatalogFresh, MODEL_CATALOG_TTL_MS, parseRetryAfterSec, providerHealth, sanitizeErrorText } from './resilience.js'
+import { guardOutboundUrl } from '../net-guard.js'
 
 export const KIRO_DEFAULT_BASE_URL = 'https://q.us-east-1.amazonaws.com'
 export const KIRO_TIMEOUT_MS = 120_000
@@ -44,9 +45,31 @@ async function readJsonFile (p) {
   }
 }
 
+export function isConfiguredKiroGateway (baseUrl) {
+  const s = String(baseUrl || '').trim().replace(/\/+$/, '')
+  if (!s || s === KIRO_DEFAULT_BASE_URL) return false
+  try {
+    const u = new URL(s)
+    return u.protocol === 'http:' || u.protocol === 'https:'
+  } catch {
+    return false
+  }
+}
+
+function isLoopbackHttpUrl (raw) {
+  try {
+    const u = new URL(String(raw || ''))
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false
+    const h = u.hostname.toLowerCase()
+    return h === '127.0.0.1' || h === 'localhost' || h === '[::1]'
+  } catch {
+    return false
+  }
+}
+
 function tokenFromSlot (slot) {
   if (!isObject(slot)) return ''
-  return String(slot.accessToken || slot.token || slot.key || '').trim()
+  return String(slot.accessToken || slot.apiKey || slot.token || slot.key || '').trim()
 }
 
 function chooseSlot (entry) {
@@ -82,10 +105,17 @@ async function readAwsSsoCache (home, isolated) {
   let names = []
   try { names = await readdir(dir) } catch { return null }
   const now = Date.now()
-  for (const name of names) {
-    if (!name.endsWith('.json')) continue
+  const orderedNames = [...names].filter((n) => n.endsWith('.json')).sort((a, b) => {
+    const ka = a.toLowerCase() === 'kiro-auth-token.json' ? 0 : 1
+    const kb = b.toLowerCase() === 'kiro-auth-token.json' ? 0 : 1
+    return ka - kb || a.localeCompare(b)
+  })
+  for (const name of orderedNames) {
     const doc = await readJsonFile(join(dir, name))
     if (!isObject(doc) || !doc.accessToken) continue
+    const isKiroFile = name.toLowerCase() === 'kiro-auth-token.json'
+    const hint = `${doc.startUrl || ''} ${doc.clientId || ''} ${doc.authMethod || ''} ${doc.provider || ''}`.toLowerCase()
+    if (!isKiroFile && !/(kiro|awsapps\.com|builder|oidc|amazonq|codewhisperer)/.test(hint)) continue
     const expMs = doc.expiresAt ? Date.parse(String(doc.expiresAt)) : 0
     if (expMs && Number.isFinite(expMs) && expMs < now) continue
     return {
@@ -106,42 +136,52 @@ export async function readKiroCredentials (ctx = {}, env = process.env) {
   const home = String(ctx.home || homedir())
   const isolated = isIsolatedDir(modelHome) || isIsolatedDir(home)
 
+  const envBase = String(env.KIRO_BASE_URL || '').trim()
+  const withFlag = async (c) => {
+    if (!c) return null
+    let baseUrl = String(c.baseUrl || '').trim() || envBase
+    if (!baseUrl && modelHome) {
+      const secretsDoc = await readJsonFile(join(modelHome, 'secrets.json'))
+      baseUrl = String(secretsDoc?.apikeys?.kiro?.base || '').trim()
+    }
+    return { ...c, baseUrl, gatewayReady: isConfiguredKiroGateway(baseUrl) }
+  }
   if (modelHome) {
     const chDoc = await readJsonFile(join(modelHome, 'channel-auth-methods.json'))
     const chSlot = chooseSlot(chDoc?.channels?.kiro)
-    if (chSlot) return { ...chSlot, source: 'channel-auth-methods.json' }
+    if (chSlot) return await withFlag({ ...chSlot, source: 'channel-auth-methods.json' })
 
     const authDoc = await readJsonFile(join(modelHome, 'auth-methods.json'))
     const authSlot = chooseSlot(authDoc?.sources?.kiro)
-    if (authSlot) return { ...authSlot, source: 'auth-methods.json' }
+    if (authSlot) return await withFlag({ ...authSlot, source: 'auth-methods.json' })
 
     const fileDoc = await readJsonFile(join(modelHome, 'kiro-auth.json'))
     const tok = tokenFromSlot(fileDoc)
     if (tok) {
-      return {
+      return await withFlag({
         accessToken: tok,
         refreshToken: String(fileDoc.refreshToken || '').trim(),
         baseUrl: String(fileDoc.baseUrl || fileDoc.endpoint || '').trim(),
         region: String(fileDoc.region || 'us-east-1').trim(),
         label: String(fileDoc.label || 'Kiro'),
         source: 'kiro-auth.json',
-      }
+      })
     }
   }
 
   const envTok = String(env.KIRO_ACCESS_TOKEN || '').trim()
   if (envTok) {
-    return {
+    return await withFlag({
       accessToken: envTok,
       refreshToken: String(env.KIRO_REFRESH_TOKEN || '').trim(),
-      baseUrl: String(env.KIRO_BASE_URL || '').trim(),
+      baseUrl: envBase,
       region: String(env.KIRO_REGION || 'us-east-1').trim(),
       label: 'ENV',
       source: 'env',
-    }
+    })
   }
 
-  return await readAwsSsoCache(home, isolated)
+  return await withFlag(await readAwsSsoCache(home, isolated))
 }
 
 export function buildKiroHeaders (accessToken, extraHeaders = {}) {
@@ -163,6 +203,63 @@ function defaultWriteJson (res, status, obj) {
   res.end(buf)
 }
 
+const MAX_KIRO_MODEL_CACHE = 16
+const kiroModelsCache = new Map() // rawBase -> { updatedAt, models }
+
+export function clearKiroModelsCache () {
+  kiroModelsCache.clear()
+}
+
+export async function fetchKiroModels (baseUrl, token, { fetchImpl = globalThis.fetch, timeoutMs = 10_000, force = false } = {}) {
+  const rawBase = String(baseUrl || '').trim().replace(/\/+$/, '')
+  if (!isConfiguredKiroGateway(rawBase)) return []
+  if (!force) {
+    const hit = kiroModelsCache.get(rawBase)
+    if (hit && isCatalogFresh(hit.updatedAt, MODEL_CATALOG_TTL_MS)) {
+      kiroModelsCache.delete(rawBase)
+      kiroModelsCache.set(rawBase, hit)
+      return hit.models.map((m) => ({ ...m }))
+    }
+  }
+  const url = rawBase.endsWith('/v1') ? `${rawBase}/models` : `${rawBase}/v1/models`
+  try {
+    if (!isLoopbackHttpUrl(url)) {
+      const guard = await guardOutboundUrl(url)
+      if (!guard?.ok) return []
+    }
+    const r = await fetchImpl(url, {
+      method: 'GET',
+      headers: buildKiroHeaders(token),
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    if (!r || !r.ok) return []
+    const text = await r.text()
+    let doc = null
+    try { doc = JSON.parse(text) } catch { return [] }
+    const list = Array.isArray(doc?.data) ? doc.data : (Array.isArray(doc?.models) ? doc.models : [])
+    const models = list
+      .map((m) => {
+        const raw = typeof m === 'string' ? m.trim() : String(m?.id || m?.name || '').trim()
+        if (!raw) return null
+        return { raw, displayName: String(m?.displayName || m?.display_name || raw).trim() }
+      })
+      .filter(Boolean)
+    if (models.length > 0) {
+      if (kiroModelsCache.has(rawBase)) kiroModelsCache.delete(rawBase)
+      while (kiroModelsCache.size >= MAX_KIRO_MODEL_CACHE) {
+        const oldest = kiroModelsCache.keys().next().value
+        if (oldest !== undefined) kiroModelsCache.delete(oldest)
+        else break
+      }
+      kiroModelsCache.set(rawBase, { updatedAt: Date.now(), models: models.map((m) => ({ ...m })) })
+    }
+    return models
+  } catch {
+    return []
+  }
+}
+
 /** 对外服务：经配置的 Kiro OpenAI 兼容网关（如 KIRO_BASE_URL / 自建 kiro2api）透传对话。 */
 export async function serveKiroChat ({ payload, entry, res, writeJson, signal, log } = {}) {
   const write = typeof writeJson === 'function' ? writeJson : defaultWriteJson
@@ -173,7 +270,7 @@ export async function serveKiroChat ({ payload, entry, res, writeJson, signal, l
     return write(res, 502, { error: { message: 'Kiro 凭据缺失（请配置 ~/.aws/sso/cache 或 kiro-auth.json）', type: 'authentication_error' } })
   }
   const rawBase = String(entry?.baseUrl || cred.baseUrl || '').trim().replace(/\/+$/, '')
-  if (!rawBase || rawBase === KIRO_DEFAULT_BASE_URL) {
+  if (!isConfiguredKiroGateway(rawBase)) {
     return write(res, 501, {
       error: {
         message: 'Kiro 原生 AWS Q EventStream 协议需搭配兼容网关（请在 kiro-auth.json 或 KIRO_BASE_URL 配置您的 OpenAI 兼容 kiro2api 地址）。',
@@ -182,6 +279,12 @@ export async function serveKiroChat ({ payload, entry, res, writeJson, signal, l
     })
   }
   const url = rawBase.endsWith('/v1') ? `${rawBase}/chat/completions` : `${rawBase}/v1/chat/completions`
+  if (!isLoopbackHttpUrl(url)) {
+    const guard = await guardOutboundUrl(url)
+    if (!guard?.ok) {
+      return write(res, 400, { error: { code: guard?.code || 'private_address_blocked', message: `Kiro 网关地址被安全策略拦截：${guard?.message || 'unsafe_url'}`, type: 'invalid_request_error' } })
+    }
+  }
   const fetchImpl = entry?.fetchImpl || globalThis.fetch
   const ctrl = new AbortController()
   const timer = setTimeout(() => ctrl.abort(new Error('kiro_timeout')), KIRO_TIMEOUT_MS)
@@ -199,11 +302,15 @@ export async function serveKiroChat ({ payload, entry, res, writeJson, signal, l
       method: 'POST',
       headers: buildKiroHeaders(token, entry?.extraHeaders || {}),
       body: JSON.stringify(payload || {}),
+      redirect: 'error',
       signal: ctrl.signal,
     })
   } catch (e) {
     clearTimeout(timer)
     signal?.removeEventListener?.('abort', onAbort)
+    if (signal?.aborted) {
+      return write(res, 499, { error: { message: '请求已取消', type: 'aborted' } })
+    }
     const msg = sanitizeErrorText(e)
     providerHealth.markFailure('kiro', { status: 502, kind: 'server', message: msg })
     logFn('kiro 网关请求失败：' + msg)
@@ -234,18 +341,26 @@ export async function serveKiroChat ({ payload, entry, res, writeJson, signal, l
         'X-Accel-Buffering': 'no',
       })
       const reader = upstream.body.getReader()
+      let reachedEof = false
       try {
-        while (true) {
+        while (!res.writableEnded && !res.destroyed) {
           const r = await reader.read()
-          if (r.done) break
-          res.write(Buffer.from(r.value))
+          if (r.done) { reachedEof = true; break }
+          if (!res.writableEnded && !res.destroyed) res.write(Buffer.from(r.value))
         }
       } finally {
+        if (!reachedEof) { try { await reader.cancel() } catch { /* ignore */ } }
         try { reader.releaseLock?.() } catch { /* ignore */ }
       }
-      res.end()
+      if (!res.writableEnded && !res.destroyed) res.end()
     } else {
-      write(res, 200, await upstream.json())
+      const text = await upstream.text()
+      let parsed = null
+      try { parsed = JSON.parse(text) } catch { parsed = null }
+      if (!parsed || typeof parsed !== 'object') {
+        return write(res, 502, { error: { message: 'Kiro 网关返回了无效 JSON', type: 'upstream_error' } })
+      }
+      write(res, 200, parsed)
     }
   } catch (e) {
     if (!res.headersSent) write(res, 502, { error: { message: safeErr(e), type: 'upstream_error' } })
@@ -256,7 +371,7 @@ export async function serveKiroChat ({ payload, entry, res, writeJson, signal, l
   }
 }
 
-/** 构建 Kiro 回环网关条目（仅在存在凭据时挂载）。 */
+/** 构建 Kiro 回环网关条目（默认仅在配置了自定义 OpenAI 兼容网关时挂载，避免注入必返 501 的假条目）。 */
 export async function buildKiroEntries (ctx = {}) {
   const disabled = ctx?.disabled instanceof Set
     ? ctx.disabled
@@ -264,7 +379,10 @@ export async function buildKiroEntries (ctx = {}) {
   if (disabled.has('kiro')) return []
   const creds = await readKiroCredentials(ctx)
   if (!creds || !creds.accessToken) return []
-  const baseUrl = String(ctx.baseUrl || creds.baseUrl || KIRO_DEFAULT_BASE_URL).replace(/\/+$/, '')
+  const resolvedBase = String(ctx.baseUrl || creds.baseUrl || '').trim().replace(/\/+$/, '')
+  const gatewayReady = isConfiguredKiroGateway(resolvedBase)
+  if (!gatewayReady && ctx?.includeUnconfigured !== true) return []
+  const baseUrl = gatewayReady ? resolvedBase : KIRO_DEFAULT_BASE_URL
   let models = []
   try {
     if (typeof ctx?.pickChannelModels === 'function') models = ctx.pickChannelModels('kiro', 'Kiro') || []
@@ -282,6 +400,8 @@ export async function buildKiroEntries (ctx = {}) {
     displayPrefix: 'Kiro',
     region: 'global',
     baseUrl,
+    gatewayReady,
+    ...(gatewayReady ? {} : { unconfigured: true }),
     key: '',
     extraHeaders: {},
     forceStream: false,
@@ -290,7 +410,7 @@ export async function buildKiroEntries (ctx = {}) {
     adapterName: 'kiro',
     adapter: {
       serve: serveKiroChat,
-      credentials: creds,
+      credentials: { ...creds, gatewayReady },
     },
   }]
 }

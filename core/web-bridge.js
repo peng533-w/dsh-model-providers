@@ -311,8 +311,23 @@ export function normalizeWebBridgeConfig (raw) {
     maxRawChars: clampInt(src.maxRawChars, 12000, 1500, 50000),
     extractivePrecompress: src.extractivePrecompress !== undefined ? src.extractivePrecompress !== false : true,
     precompressMaxChars: clampInt(src.precompressMaxChars, 6000, 1200, 30000),
+    parallelRrf: src.parallelRrf !== false,
+    preferLlmsTxt: src.preferLlmsTxt === true,
   }
 }
+
+export function rewriteToRawMarkdownUrl (rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim())
+    if (u.hostname.toLowerCase() === 'github.com' && /\.md$/i.test(u.pathname)) {
+      const m = /^\/([^/]+)\/([^/]+)\/blob\/(.+\.md)$/i.exec(u.pathname)
+      if (m) return `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}`
+    }
+  } catch { /* ignore */ }
+  return ''
+}
+
+export const fuseSearchResultsRrf = (engineResults, opts) => fuseResultsRrf(engineResults, opts)
 
 export function canonicalizeUrl (rawUrl) {
   try {
@@ -357,8 +372,10 @@ export function fuseResultsRrf (engineResults, { k = 60, limit = 10 } = {}) {
           score: inc,
         })
       } else {
-        prev.score += inc
-        if (!prev.engines.includes(engine)) prev.engines.push(engine)
+        if (!prev.engines.includes(engine)) {
+          prev.engines.push(engine)
+          prev.score += inc
+        }
         if (String(item.snippet || '').trim().length > prev.snippet.length) {
           prev.snippet = String(item.snippet || '').trim()
         }
@@ -1327,14 +1344,54 @@ export function createWebBridge ({
     if (src.apiKeys && typeof src.apiKeys === 'object' && !Array.isArray(src.apiKeys)) {
       for (const [k, v] of Object.entries(src.apiKeys)) {
         const id = String(k || '').trim().toLowerCase()
-        if (!ENGINE_SET.has(id) || id === 'searxng' || id === 'whoogle') continue
+        if (!ENGINE_SET.has(id) || id === 'searxng' || id === 'whoogle' || id === 'librex' || id === 'fourget') continue
         const s = typeof v === 'string' ? v.trim().slice(0, 300) : ''
         if (s) nextKeys[id] = s
       }
     }
+    const prevCfg = config
     const merged = { ...config, ...src, apiKeys: nextKeys }
     delete merged.clearKeys
     config = normalizeWebBridgeConfig(merged)
+    const searchSigOf = (c) => JSON.stringify({
+      searchMode: c.searchMode,
+      parallelRrf: c.parallelRrf,
+      preferApiKeys: c.preferApiKeys,
+      engineOrder: c.engineOrder,
+      enabledEngines: c.enabledEngines,
+      apiKeys: c.apiKeys,
+      searxngUrl: c.searxngUrl,
+      whoogleUrl: c.whoogleUrl,
+      librexUrl: c.librexUrl,
+      fourgetUrl: c.fourgetUrl,
+      customMcpUrl: c.customMcpUrl,
+      customMcpTool: c.customMcpTool,
+      customMcp2Url: c.customMcp2Url,
+      customMcp2Tool: c.customMcp2Tool,
+      customMcp3Url: c.customMcp3Url,
+      customMcp3Tool: c.customMcp3Tool,
+      allowPrivateSearxng: c.allowPrivateSearxng,
+      allowPrivateMcp: c.allowPrivateMcp,
+    })
+    const fetchSigOf = (c) => JSON.stringify({
+      summaryMode: c.summaryMode,
+      summaryPrimaryModel: c.summaryPrimaryModel,
+      summaryFallbackModel: c.summaryFallbackModel,
+      summaryThresholdChars: c.summaryThresholdChars,
+      extractivePrecompress: c.extractivePrecompress,
+      precompressMaxChars: c.precompressMaxChars,
+      maxRawChars: c.maxRawChars,
+      preferLlmsTxt: c.preferLlmsTxt,
+      useJinaFallback: c.useJinaFallback,
+    })
+    if (searchSigOf(prevCfg) !== searchSigOf(config) || Array.isArray(src.clearKeys)) {
+      searchCache.clear()
+      engineCooldowns.clear()
+    }
+    if (fetchSigOf(prevCfg) !== fetchSigOf(config)) {
+      fetchCache.clear()
+      modelCooldowns.clear()
+    }
     await saveConfig()
     syncRuntime()
     return getStatus()
@@ -2429,9 +2486,11 @@ export function createWebBridge ({
     if (!query) return { ok: false, query: '', mode: config.searchMode, enginesUsed: [], results: [], cached: false, error: '搜索词不能为空' }
     const limit = clampInt(maxResults, config.maxResults || 6, 1, 15)
     const runMode = (mode === 'fanout' || mode === 'failover') ? mode : config.searchMode
+    const effectiveMode = (runMode === 'fanout' && config.parallelRrf === false) ? 'failover' : runMode
     const platKey = String(platform || '').trim().toLowerCase()
     const resolvedOverride = engineOverride || (platKey && platKey !== 'general' ? PLATFORM_ENGINES[platKey] || '' : '')
-    const cacheKey = sha256Hex(`${query}|${limit}|${runMode}|${resolvedOverride}`)
+    const engSig = resolvedOverride || listConfiguredEngines().join(',')
+    const cacheKey = sha256Hex(`${query}|${limit}|${effectiveMode}|${config.parallelRrf !== false}|${engSig}`)
     if (!bypassCache) {
       const hit = searchCache.get(cacheKey)
       if (hit) {
@@ -2460,7 +2519,7 @@ export function createWebBridge ({
     }
     if (!ordered.length) {
       return {
-        ok: false, query, mode: runMode, enginesUsed: [], results: [], cached: false,
+        ok: false, query, mode: effectiveMode, enginesUsed: [], results: [], cached: false,
         error: '当前没有启用的可用搜索引擎：请至少开启一个免 Key 引擎（如 Bing / DuckDuckGo / Wikipedia / GitHub / Exa 公开 MCP）或填写 API Key / SearXNG 地址。',
       }
     }
@@ -2468,7 +2527,7 @@ export function createWebBridge ({
     stats.searchCalls += 1
     stats.lastAt = Date.now()
 
-    if (runMode === 'fanout' && !resolvedOverride && ordered.length > 1) {
+    if (effectiveMode === 'fanout' && !resolvedOverride && ordered.length > 1) {
       const targets = ordered.slice(0, 3)
       const settled = await Promise.allSettled(targets.map((id) => runSingleEngine(id, query, limit, signal)))
       const engineResults = {}
@@ -2491,11 +2550,11 @@ export function createWebBridge ({
       if (!enginesUsed.length) {
         stats.errors += 1
         stats.lastError = errors.join(' | ').slice(0, 240)
-        return { ok: false, query, mode: runMode, enginesUsed: [], results: [], cached: false, error: stats.lastError }
+        return { ok: false, query, mode: effectiveMode, enginesUsed: [], results: [], cached: false, error: stats.lastError }
       }
       stats.lastEngine = enginesUsed.join('+')
       stats.lastError = ''
-      const out = { ok: true, query, mode: runMode, enginesUsed, results: fused, cached: false, error: '' }
+      const out = { ok: true, query, mode: effectiveMode, enginesUsed, results: fused, cached: false, error: '' }
       if (!bypassCache) searchCache.set(cacheKey, out, SEARCH_CACHE_TTL_MS)
       return out
     }
@@ -2510,7 +2569,7 @@ export function createWebBridge ({
         const fused = fuseResultsRrf({ [id]: list }, { k: 60, limit })
         stats.lastEngine = id
         stats.lastError = ''
-        const out = { ok: true, query, mode: runMode, enginesUsed: [id], results: fused, cached: false, error: '' }
+        const out = { ok: true, query, mode: effectiveMode, enginesUsed: [id], results: fused, cached: false, error: '' }
         if (!bypassCache) searchCache.set(cacheKey, out, SEARCH_CACHE_TTL_MS)
         return out
       } catch (e) {
@@ -2521,7 +2580,7 @@ export function createWebBridge ({
       }
     }
     stats.errors += 1
-    return { ok: false, query, mode: runMode, enginesUsed: [], results: [], cached: false, error: errors.join(' | ').slice(0, 320) }
+    return { ok: false, query, mode: effectiveMode, enginesUsed: [], results: [], cached: false, error: errors.join(' | ').slice(0, 320) }
   }
 
   async function summarizeWithCheapModel ({ markdown, url, title = '', query = '', signal }) {
@@ -2594,15 +2653,17 @@ export function createWebBridge ({
     return { ok: false, model: '', text: '', error: lastErr || '摘要模型调用失败' }
   }
 
-  async function fetchPage (rawUrl, { query = '', summarize = undefined, bypassCache = false, signal } = {}) {
+  async function fetchPage (rawUrl, { query = '', summarize = undefined, bypassCache = false, tryLlmsTxt = false, signal } = {}) {
     await ensureLoaded()
-    const targetUrl = String(rawUrl || '').trim()
+    const inputUrl = String(rawUrl || '').trim()
+    const rawMdRewrite = rewriteToRawMarkdownUrl(inputUrl)
+    const targetUrl = rawMdRewrite || inputUrl
     const preCheck = await guardUrl(targetUrl, { allowPrivate: false })
     if (!preCheck.ok) {
-      return { ok: false, url: targetUrl, title: '', content: '', rawChars: 0, outputChars: 0, summarized: false, summaryModel: '', source: 'blocked', likelySpa: false, cached: false, error: preCheck.message || '地址未通过安全校验' }
+      return { ok: false, url: inputUrl, title: '', content: '', rawChars: 0, outputChars: 0, summarized: false, summaryModel: '', source: 'blocked', likelySpa: false, cached: false, error: preCheck.message || '地址未通过安全校验' }
     }
     const mode = summarize === true ? 'always' : (summarize === false ? 'off' : config.summaryMode)
-    const cacheKey = sha256Hex(`${preCheck.url.toString()}|${mode}|${query}`)
+    const cacheKey = sha256Hex(`${preCheck.url.toString()}|${mode}|${config.summaryPrimaryModel || ''}|${config.summaryFallbackModel || ''}|${config.extractivePrecompress !== false}|${config.precompressMaxChars || 6000}|${config.maxRawChars || 12000}|${config.preferLlmsTxt === true}|${tryLlmsTxt === true}|${query}`)
     if (!bypassCache) {
       const hit = fetchCache.get(cacheKey)
       if (hit) {
@@ -2617,9 +2678,33 @@ export function createWebBridge ({
     let markdown = ''
     let finalUrl = preCheck.url.toString()
     let likelySpa = false
-    let source = 'direct'
+    let source = rawMdRewrite ? 'raw-md' : 'direct'
 
-    try {
+    // 可选：显式开启 preferLlmsTxt / tryLlmsTxt 时，对文档根路径优先探测 /llms.txt
+    if ((tryLlmsTxt || config.preferLlmsTxt === true) && !rawMdRewrite && /^\/(?:docs\/?)?$/i.test(preCheck.url.pathname)) {
+      const llmsUrl = `${preCheck.url.origin}/llms.txt`
+      const llmsGuard = await guardUrl(llmsUrl, { allowPrivate: false })
+      if (llmsGuard.ok) {
+        try {
+          const lr = await guardedFetchText(llmsGuard.url.toString(), {
+            method: 'GET',
+            headers: { Accept: 'text/plain,text/markdown' },
+            timeoutMs: 2500,
+            allowPrivate: false,
+            acceptTextOnly: true,
+            signal,
+          })
+          if (lr.ok && lr.text && lr.text.trim().length >= 80 && !/^\s*<!doctype html|<html/i.test(lr.text)) {
+            markdown = lr.text.trim()
+            title = `llms.txt (${preCheck.url.hostname})`
+            finalUrl = lr.url || llmsUrl
+            source = 'llms-txt'
+          }
+        } catch { /* fallback to normal page fetch */ }
+      }
+    }
+
+    if (!markdown) try {
       const resp = await guardedFetchText(finalUrl, {
         method: 'GET',
         headers: {
@@ -2820,6 +2905,8 @@ export function createWebBridge ({
       if (sRes.ok) {
         const saved = Math.max(0, combinedRawChars - sRes.text.length)
         stats.summarizedPages += okPages.length
+        stats.rawCharsTotal += combinedRawChars
+        stats.summaryCharsTotal += sRes.text.length
         stats.savedCharsTotal += saved
         return {
           ok: true,

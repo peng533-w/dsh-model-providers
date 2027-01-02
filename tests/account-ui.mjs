@@ -107,6 +107,56 @@ await test('DoubaoWorkCard panel is mounted on Doubao Detail (login & models tab
   }
 })
 
+await test('DoubaoWorkCard renders safe jump buttons for Doubao Open Platform and OpenAPI docs', async () => {
+  const opened = []
+  let ui, tree, cursor
+  const state = [], effects = [], storage = {}
+  const react = {
+    Component: class {}, Fragment: 'fragment',
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity) }),
+    useMemo: fn => fn(), useCallback: fn => fn, useRef: current => ({ current }),
+    useState (initial) {
+      const i = cursor++
+      if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial
+      return [state[i], value => { state[i] = typeof value === 'function' ? value(state[i]) : value }]
+    },
+    useEffect (fn) { if (state[cursor++] == null) { state[cursor - 1] = true; effects.push(fn) } },
+  }
+  const window = {
+    open: (url, target, features) => { opened.push({ url, target, features }) },
+    localStorage: { getItem: k => storage[k] ?? null, setItem: (k, v) => { storage[k] = String(v) } },
+    __ModuleLoader__: { load ({ factory }) { ui = factory(() => react) } },
+  }
+  async function fetch () { return Response.json({ sources: [{ id: 'doubao', configured: false, selected: [] }] }) }
+  const doubaoSource = source.replace('module.exports = { Detail, ProvidersTab }', 'module.exports = { DoubaoWorkCard }')
+  runInNewContext(doubaoSource, { window, document: { documentElement: { lang: 'zh' } }, fetch, console, URL, setTimeout: (fn) => { fn(); return 0 }, clearTimeout: () => {} })
+  const render = () => {
+    cursor = 0
+    tree = ui.DoubaoWorkCard({ onChanged: () => {} })
+    while (effects.length) effects.shift()()
+  }
+  const nodes = (el) => el && typeof el === 'object' ? [el, ...el.children.flatMap(nodes)] : [el]
+  render()
+  await idle()
+  render()
+  const btnPlatform = nodes(tree).find(n => n?.type === 'button' && n.children.includes('打开开放平台'))
+  const btnDocs = nodes(tree).find(n => n?.type === 'button' && n.children.includes('接入文档'))
+  const btnDefaultCb = nodes(tree).find(n => n?.type === 'button' && n.children.includes('填入默认本机回调'))
+  assert.ok(btnPlatform, 'missing 打开开放平台 button')
+  assert.ok(btnDocs, 'missing 接入文档 button')
+  assert.ok(btnDefaultCb, 'missing 填入默认本机回调 button')
+  btnDefaultCb.props.onClick()
+  render()
+  const cbInput = nodes(tree).find(n => n?.type === 'input' && String(n?.props?.placeholder || '').includes('已登记的回调地址'))
+  assert.equal(cbInput?.props?.value, 'http://127.0.0.1:19836/oauth/doubao/callback')
+  btnPlatform.props.onClick()
+  btnDocs.props.onClick()
+  assert.deepEqual(opened, [
+    { url: 'https://open.doubao.com/', target: '_blank', features: 'noopener,noreferrer' },
+    { url: 'https://open.doubao.com/document/doubao-developer-guide/openapi-call-flow', target: '_blank', features: 'noopener,noreferrer' },
+  ])
+})
+
 await test('ProvidersTab hides 10 beta providers behind 已隐藏 switch and shows （测试中） when enabled', async () => {
   const betaIds = ['codearts', 'workbuddy', 'officeace', 'lobsterai', 'qwenwork', 'qoder', 'meoo', 'trae', 'doubao', 'xiaohuanxiong']
   const rows = [

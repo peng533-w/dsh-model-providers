@@ -4,9 +4,11 @@
 //   2) 文件头标记为「本插件生成」，一旦发现是别的生成器写的，就用本插件重新生成；
 //   3) 每次写盘前先备份、再原子替换，失败可回滚；
 //   4) 结构化前后校验：写出后立刻回读，条目/模型数必须与预期一致，否则视为失败。
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { readFile, writeFile, rename, rm, chmod } from 'node:fs/promises'
+import { readFile, writeFile, readdir, rename, rm, chmod } from 'node:fs/promises'
 import { parseYaml, stringifyYaml } from './yaml-lite.js'
 
 const HEADER = [
@@ -61,9 +63,22 @@ export async function readEngine(path) {
   return await readFile(path, 'utf8')
 }
 
+/** 清理旧的 engine.yaml 备份文件，仅保留最新 keep 份 */
+async function pruneEngineBackups(path, keep = 5) {
+  try {
+    const dir = dirname(path)
+    const prefix = basename(path) + '.bak-'
+    const entries = await readdir(dir)
+    const backups = entries.filter((n) => n.startsWith(prefix)).sort().reverse()
+    for (const old of backups.slice(Math.max(0, keep))) {
+      await rm(join(dir, old), { force: true }).catch(() => {})
+    }
+  } catch { /* ignore */ }
+}
+
 /** 备份 + 原子写：先写 .tmp，fsync 语义靠 rename 保证替换是原子的 */
 export async function writeEngineAtomic(path, text) {
-  const tmp = path + '.tmp-' + process.pid + '-' + Date.now()
+  const tmp = path + '.tmp-' + process.pid + '-' + Date.now() + '-' + randomBytes(4).toString('hex')
   try {
     await writeFile(tmp, text, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
     await rename(tmp, path)
@@ -134,6 +149,7 @@ export async function applyCompat(path, compat, opts = {}) {
     else await rm(path, { force: true })
     return { ok: false, reason: 'readback_mismatch', before, after, backup }
   }
+  if (backup) await pruneEngineBackups(path)
   return { ok: true, generator: 'dsh-model-providers', before: before, after: after, backup: backup }
 }
 
@@ -150,7 +166,37 @@ export async function adoptOwnership(path) {
   if (!isDeepStrictEqual(parseEngine(next), doc)) return { ok: false, reason: 'serialize_mismatch' }
   await writeEngineAtomic(path, next)
   if (!isDeepStrictEqual(parseEngine(await readEngine(path)), doc)) { await writeEngineAtomic(path, text); return { ok: false, reason: 'readback_mismatch' } }
+  await pruneEngineBackups(path)
   return { ok: true, changed: true, backup: backup, summary: summarize(doc) }
+}
+
+/** 从 engine.yaml 的 access.api-keys 中剔除 matchFn 命中的条目 */
+export async function pruneEngineAccessKeys(path, matchFn) {
+  const prevText = await readEngine(path)
+  if (prevText === null) return { ok: true, removed: 0, remaining: 0 }
+  const doc = parseEngine(prevText)
+  if (!doc) return { ok: false, reason: 'engine_unparsable', removed: 0, remaining: 0 }
+  const keys = doc.access && Array.isArray(doc.access['api-keys']) ? doc.access['api-keys'] : null
+  if (!keys) return { ok: true, removed: 0, remaining: 0 }
+  if (typeof matchFn !== 'function') return { ok: true, removed: 0, remaining: keys.length }
+  const nextKeys = keys.filter((k) => !matchFn(String(k || '').trim()))
+  const removed = keys.length - nextKeys.length
+  if (removed === 0) return { ok: true, removed: 0, remaining: keys.length }
+  doc.access['api-keys'] = nextKeys
+  const nextText = serializeEngine(doc)
+  if (!isDeepStrictEqual(parseEngine(nextText), doc)) {
+    return { ok: false, reason: 'serialize_mismatch', removed: 0, remaining: keys.length }
+  }
+  const backup = path + '.bak-' + new Date().toISOString().replace(/[:.]/g, '-')
+  await writeFile(backup, prevText, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+  await writeEngineAtomic(path, nextText)
+  const actual = parseEngine(await readEngine(path))
+  if (!isDeepStrictEqual(actual, doc)) {
+    await writeEngineAtomic(path, prevText)
+    return { ok: false, reason: 'readback_mismatch', removed: 0, remaining: keys.length, backup }
+  }
+  await pruneEngineBackups(path)
+  return { ok: true, removed, remaining: nextKeys.length, backup }
 }
 
 /** 状态查询：谁生成的、多少条目、与本插件预期是否一致 */

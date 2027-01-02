@@ -18,9 +18,11 @@ import { buildOverview, queryUsage, creditLines, readDailyUsage, readAccountName
 import { guardOutboundUrl, hostOfUrl } from './net-guard.js'
 import { ledgerUsage } from './usage-ledger.js'
 import { syncToDsh, unsyncFromDsh, providersFromEngine, enginePortFromText } from './dsh-sync.js'
-import { channelExtraProviders, ensureGatewayKey, loadGatewaySnapshot, makeChannelModelPicker, maskGatewayKey, resolveEffectiveContext } from './local-gateway.js'
+import { channelExtraProviders, ensureGatewayKey, invalidateGatewaySnapshotCache, loadGatewaySnapshot, makeChannelModelPicker, maskGatewayKey, resolveEffectiveContext } from './local-gateway.js'
+import { formatManagedKeysList, handleGatewayKeyRoutes, hashGatewayKey, normalizeKeyRecord, resolveInternalGatewayKey } from './gateway-keys.js'
 import { refreshProviderSnapshot } from './providers/refresh.js'
 import { openTraeCdp, traeCdpStatus, listTraeModels, selectTraeModel } from './providers/trae-cdp.js'
+import { handleDoubaoCdpRoutes } from './routes/doubao-cdp-routes.js'
 import { resolveRaccoonDesktopAuthPath, getRaccoonLoopbackLogin } from './providers/xiaohuanxiong.js'
 import {
   startCopilotDeviceLogin,
@@ -31,11 +33,14 @@ import {
   COPILOT_FALLBACK_MODELS,
 } from './providers/copilot.js'
 import { readComateCredentials } from './providers/comate.js'
-import { readKiroCredentials } from './providers/kiro.js'
+import { readKiroCredentials, fetchKiroModels, KIRO_DEFAULT_MODELS } from './providers/kiro.js'
 import { providerHealth, isCatalogFresh, MODEL_CATALOG_TTL_MS } from './providers/resilience.js'
 import { createChannelBatchLoader } from './channel-batch.js'
 import { handleCheckinRoutes } from './routes/checkin-routes.js'
 import { handleOpsRoutes } from './routes/ops-routes.js'
+import { handleAdvancedRoutes } from './routes/advanced-routes.js'
+import { sharedEventBus } from './event-bus.js'
+import { createCredentialWatcher } from './account-pool.js'
 import { accountOwner, createAccountRoutes, isAccountProvider } from './account-routes.js'
 import { accountError } from './account-auth.js'
 import { accountPrompt } from './account-chat.js'
@@ -47,6 +52,7 @@ import { createTokenSaver } from './token-saver.js'
 
 const DAY_MS = 86400000
 const HOUR_MS = 3600000
+const CATALOG_META_MAP = new Map(PROVIDER_CATALOG.map((s) => [s.id, s]))
 const BACKEND_VERSION = (() => {
   try {
     return JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version || ''
@@ -97,11 +103,6 @@ function maskSecret(secret) {
   if (typeof secret !== 'string' || secret.length === 0) return ''
   if (secret.length <= 11) return secret.slice(0, 2) + '…' + secret.slice(-2)
   return `${secret.slice(0, 5)}…${secret.slice(-5)}`
-}
-
-function maskKeyForList(key) {
-  if (typeof key !== 'string') return ''
-  return key.length > 12 ? `${key.slice(0, 5)}…${key.slice(-4)}` : `${key.slice(0, 2)}…${key.slice(-2)}`
 }
 
 function validHttpBase(s) {
@@ -324,28 +325,27 @@ export function createLocalControl(options = {}) {
   const dshHome = options.dshHome
   const localGateway = options.localGateway || null
   const accounts = localGateway?.accounts || createAccountRoutes({ modelHome })
-  const buildOrchestratorFallback = async () => {
-    const snap = loadGatewaySnapshot(modelHome, dshHome, accounts)
+  const buildGatewayModelsList = async ({ snapPre = null, cfgPre = null, extraFields = null } = {}) => {
+    const snap = snapPre || loadGatewaySnapshot(modelHome, dshHome, accounts)
     const [cfgDoc, freePoolDoc, apikeyModelsDoc] = await Promise.all([
-      readJsonSafe(fp('config.json'), {}),
+      cfgPre ? Promise.resolve(cfgPre) : readJsonSafe(fp('config.json'), {}),
       readJsonSafe(fp('free-pool.json'), {}),
       readJsonSafe(fp('apikey-models.json'), {}),
     ])
     const paidData = { config: cfgDoc || {}, freePool: freePoolDoc || {}, apikeyModels: apikeyModelsDoc || {} }
+    const hasWbGlobal = snap.entries.some((x) => x.name === 'workbuddy-global')
     const models = []
     const seen = new Set()
     for (const e of snap.entries) {
-      const chMeta = CHANNELS_META.find((c) => c.id === e.name)
-      const catMeta = PROVIDER_CATALOG.find((s) => s.id === e.name)
+      const chMeta = CHANNELS_META_MAP.get(e.name)
+      const catMeta = CATALOG_META_MAP.get(e.name)
       const isChannel = Boolean(chMeta || e.name === 'workbuddy' || e.name === 'workbuddy-global' || e.name === 'trae-global' || e.name === 'qoder-global' || isAccountProvider(e.name))
       const providerKind = isChannel ? 'channel' : 'apikey'
-      const providerLabel = (
-        e.name === 'workbuddy-global'
-          ? 'WorkBuddy 国际站'
-          : (e.name === 'workbuddy'
-            ? (snap.entries.some((x) => x.name === 'workbuddy-global') ? 'WorkBuddy 国内站' : 'WorkBuddy')
-            : (chMeta?.label || catMeta?.label || e.label || e.name))
-      )
+      const providerLabel = e.name === 'workbuddy-global'
+        ? 'WorkBuddy 国际站'
+        : (e.name === 'workbuddy'
+          ? (hasWbGlobal ? 'WorkBuddy 国内站' : 'WorkBuddy')
+          : (chMeta?.label || catMeta?.label || e.label || e.name))
       for (const m of e.models) {
         if (seen.has(m.alias)) continue
         seen.add(m.alias)
@@ -364,6 +364,7 @@ export function createLocalControl(options = {}) {
           provider: e.name,
           providerLabel,
           providerKind,
+          ...(extraFields ? extraFields(m) : {}),
           ...(m.creditDisplay ? { creditDisplay: m.creditDisplay } : {}),
           ...(m.creditMultiplier > 0 ? { creditMultiplier: m.creditMultiplier } : {}),
           ...(billingDisplay ? { billingDisplay } : {}),
@@ -371,8 +372,9 @@ export function createLocalControl(options = {}) {
         })
       }
     }
-    return { models }
+    return models
   }
+  const buildOrchestratorFallback = async () => ({ models: await buildGatewayModelsList() })
   const orchestrator = options.orchestrator || createOrchestrator({
     modelHome,
     dshHome,
@@ -407,55 +409,9 @@ export function createLocalControl(options = {}) {
   try { localGateway?.setVisionBridge?.(visionBridge) } catch { /* ignore */ }
   try { localGateway?.setTokenSaver?.(tokenSaver) } catch { /* ignore */ }
   async function buildVisionModelsCatalog () {
-    const snap = loadGatewaySnapshot(modelHome, dshHome, accounts)
-    const [cfgDoc, freePoolDoc, apikeyModelsDoc] = await Promise.all([
-      readJsonSafe(fp('config.json'), {}),
-      readJsonSafe(fp('free-pool.json'), {}),
-      readJsonSafe(fp('apikey-models.json'), {}),
-    ])
-    const paidData = { config: cfgDoc || {}, freePool: freePoolDoc || {}, apikeyModels: apikeyModelsDoc || {} }
-    const models = []
-    const seen = new Set()
-    for (const e of snap.entries) {
-      const chMeta = CHANNELS_META.find((c) => c.id === e.name)
-      const catMeta = PROVIDER_CATALOG.find((s) => s.id === e.name)
-      const isChannel = Boolean(chMeta || e.name === 'workbuddy' || e.name === 'workbuddy-global' || e.name === 'trae-global' || e.name === 'qoder-global' || isAccountProvider(e.name))
-      const providerKind = isChannel ? 'channel' : 'apikey'
-      const providerLabel = (
-        e.name === 'workbuddy-global'
-          ? 'WorkBuddy 国际站'
-          : (e.name === 'workbuddy'
-            ? (snap.entries.some((x) => x.name === 'workbuddy-global') ? 'WorkBuddy 国内站' : 'WorkBuddy')
-            : (chMeta?.label || catMeta?.label || e.label || e.name))
-      )
-      for (const m of e.models) {
-        if (seen.has(m.alias)) continue
-        seen.add(m.alias)
-        let billingDisplay = ''
-        if (!m.creditDisplay && !(m.creditMultiplier > 0)) {
-          if (providerKind === 'apikey') {
-            const pi = modelPaidInfo(e.name, m.raw, paidData)
-            billingDisplay = !pi.paid ? '免费' : (pi.giftFirst ? '按量/赠额' : '按量计费')
-          } else {
-            billingDisplay = '未标倍率'
-          }
-        }
-        models.push({
-          id: m.alias,
-          model: m.alias,
-          label: m.displayName || m.alias,
-          name: m.displayName || m.alias,
-          provider: e.name,
-          providerLabel,
-          providerKind,
-          multimodal: Boolean(m.multimodal),
-          ...(m.creditDisplay ? { creditDisplay: m.creditDisplay } : {}),
-          ...(m.creditMultiplier > 0 ? { creditMultiplier: m.creditMultiplier } : {}),
-          ...(billingDisplay ? { billingDisplay } : {}),
-          ...(m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
-        })
-      }
-    }
+    const models = await buildGatewayModelsList({
+      extraFields: (m) => ({ model: m.alias, name: m.displayName || m.alias, multimodal: Boolean(m.multimodal) }),
+    })
     models.sort((a, b) => {
       if (a.multimodal !== b.multimodal) return a.multimodal ? -1 : 1
       const ra = a.creditMultiplier > 0 ? a.creditMultiplier : (a.billingDisplay === '免费' ? 0 : 999)
@@ -525,15 +481,18 @@ export function createLocalControl(options = {}) {
     if (Number.isFinite(ctx) && ctx > 0) out.contextWindow = Math.floor(ctx)
     const maxOut = Number(m.maxOutputTokens || m.max_output_tokens || 0)
     if (Number.isFinite(maxOut) && maxOut > 0) out.maxOutputTokens = Math.floor(maxOut)
-    const mult = Number(m.creditMultiplier || m.multiplier || 0)
-    if (Number.isFinite(mult) && mult > 0) out.creditMultiplier = mult
+    const rawMult = m.creditMultiplier !== undefined && m.creditMultiplier !== null && m.creditMultiplier !== ''
+      ? m.creditMultiplier
+      : m.multiplier
+    const mult = rawMult !== undefined && rawMult !== null && rawMult !== '' ? Number(rawMult) : NaN
+    if (Number.isFinite(mult) && mult >= 0) out.creditMultiplier = mult
     const disp = String(m.creditDisplay || '').trim()
     if (disp) out.creditDisplay = disp
-    else if (Number.isFinite(mult) && mult > 0) out.creditDisplay = `${mult}x`
+    else if (Number.isFinite(mult) && mult >= 0) out.creditDisplay = `${mult}x`
     if (m.multimodal || m.vision) out.multimodal = true
     if (m.reasoning || m.thinking) out.reasoning = true
     if (m.name && typeof m.name === 'string') out.name = m.name.trim().slice(0, 120)
-    return (out.contextWindow || out.maxOutputTokens || out.creditDisplay || out.creditMultiplier || out.multimodal || out.reasoning) ? out : null
+    return (out.contextWindow || out.maxOutputTokens || out.creditDisplay || out.creditMultiplier !== undefined || out.multimodal || out.reasoning) ? out : null
   }
   async function mergeChannelModelMeta (sid, list) {
     const id = String(sid || '').toLowerCase().trim()
@@ -574,6 +533,7 @@ export function createLocalControl(options = {}) {
     { id: 'qwenwork', label: '千问办公', stage: 'experimental', network: 'cn_direct', authKind: 'oauth', highlight: '双区官方OAuth', pricing: { tier: 'unknown', zh: '对话需要千问办公应用和用户授权', en: 'Chat requires a QwenWork app and user grant.' } },
     { id: 'lobsterai', label: '网易有道龙虾', stage: 'experimental', network: 'cn_direct', authKind: 'unofficial', highlight: '每日登录积分·高风控', pricing: { tier: 'limited', zh: '本机 LobsterAI 桌面端 / 浏览器抓取 / 手动 Token 多方式接入，含每日登录奖励积分', en: 'Connect via local LobsterAI app, browser capture, or manual token' } },
   ]
+  const CHANNELS_META_MAP = new Map(CHANNELS_META.map((c) => [c.id, c]))
   const CHANNEL_CHECKIN_IDS = new Set(['trae', 'workbuddy', 'codearts', 'qoder', 'officeace', 'doubao', 'lobsterai'])
   const CHANNEL_SSO_HOSTS = {
     trae: ['trae.cn', 'trae.ai'],
@@ -594,6 +554,169 @@ export function createLocalControl(options = {}) {
   let pendingCreditPersist = null
   const LIVE_CREDIT_TTL_MS = 60_000
   const LIVE_CREDIT_FAIL_TTL_MS = 15_000
+
+  function pickFiniteNum (...vals) {
+    for (const v of vals) {
+      if (v === null || v === undefined || v === '') continue
+      const n = Number(v)
+      if (Number.isFinite(n)) return n
+    }
+    return null
+  }
+  function normCreditRegion (r) {
+    const s = String(r || '').toLowerCase()
+    return (s === 'ai' || s === 'global' || s === 'intl') ? 'global' : 'cn'
+  }
+  function parseExpiryIso (...vals) {
+    for (const v of vals) {
+      if (v === null || v === undefined || v === '') continue
+      if (typeof v === 'number' && Number.isFinite(v) && v > 1e12) return new Date(v).toISOString()
+      if (typeof v === 'string') {
+        const t = Date.parse(v)
+        if (Number.isFinite(t)) return new Date(t).toISOString()
+      }
+    }
+    return null
+  }
+  const SAMPLE_INTERVAL_MS = 15 * 60_000
+  const SAMPLE_RETENTION_MS = 72 * 3600_000
+  const persistCreditEntries = (entries) => {
+    if (!entries || !entries.length) return
+    const run = withFileLock(modelHome, async () => {
+      const now = Date.now()
+      const snapPath = fp('credit-waste-snapshot.json')
+      const snapDoc = (await readJsonSafe(snapPath, { version: 1, entries: {} })) || { version: 1, entries: {} }
+      if (!snapDoc.entries || typeof snapDoc.entries !== 'object') snapDoc.entries = {}
+      const sampPath = fp('credit-samples.json')
+      const sampDoc = (await readJsonSafe(sampPath, { samples: {} })) || { samples: {} }
+      if (!sampDoc.samples || typeof sampDoc.samples !== 'object') sampDoc.samples = {}
+      let sampChanged = false
+      for (const e of entries) {
+        if (!e || !e.id) continue
+        const amt = Number(e.amount)
+        if (!Number.isFinite(amt)) continue
+        snapDoc.entries[e.id] = e
+        const list = Array.isArray(sampDoc.samples[e.id])
+          ? sampDoc.samples[e.id].filter((x) => x && typeof x.t === 'number' && (now - x.t) <= SAMPLE_RETENTION_MS)
+          : []
+        const last = list[list.length - 1]
+        if (!last || (now - last.t) >= SAMPLE_INTERVAL_MS || Math.abs(last.v - amt) >= 0.01) {
+          list.push({ t: now, v: amt })
+          if (list.length > 200) list.splice(0, list.length - 200)
+          sampDoc.samples[e.id] = list
+          sampChanged = true
+        }
+      }
+      snapDoc.updatedAt = new Date(now).toISOString()
+      const writes = [[snapPath, snapDoc]]
+      if (sampChanged) writes.push([sampPath, sampDoc])
+      await writeBatchAtomic(modelHome, writes, { keepBak: false })
+    }).catch(() => {})
+    pendingCreditPersist = run
+    run.finally(() => { if (pendingCreditPersist === run) pendingCreditPersist = null })
+    return run
+  }
+  function extractLiveChannelCredit (res, cid, region, providerId) {
+    let node = null
+    if (Array.isArray(res)) {
+      const match = res.find((x) => x && normCreditRegion(x.region) === region) || res.find((x) => x && x.data) || null
+      node = (match && match.data && typeof match.data === 'object') ? match.data : match
+    } else if (res && Array.isArray(res.platforms)) {
+      const match = res.platforms.find((x) => x && normCreditRegion(x.region) === region) || res.platforms[0] || null
+      node = match
+    } else if (res && res.regions && typeof res.regions === 'object') {
+      node = res.regions[region] || res.regions[region === 'global' ? 'ai' : 'cn'] || res.regions.cn || res.regions.global || null
+    } else if (res && typeof res === 'object') {
+      node = res
+    }
+    if (!node || typeof node !== 'object') return { line: null, account: '' }
+    const credits = node.credits && typeof node.credits === 'object' ? node.credits : null
+    const totalObj = credits && credits.total && typeof credits.total === 'object' ? credits.total : null
+    const accounts = Array.isArray(node.accounts) ? node.accounts : []
+    const activeAcc = accounts.find((a) => a && a.primaryActive) || accounts.find((a) => a && a.selected) || accounts.find((a) => a && a.active) || accounts[0] || null
+    const activeAmount = pickFiniteNum(
+      credits && credits.remain,
+      totalObj && totalObj.remain,
+      credits && credits.available,
+      credits && credits.balance,
+      credits && credits.total,
+      credits && credits.credits,
+      activeAcc && activeAcc.remain,
+      activeAcc && activeAcc.available,
+      activeAcc && activeAcc.total,
+      activeAcc && activeAcc.credits && activeAcc.credits.remain,
+    )
+    // 多账号明细与合计（仅合计有效且非负余额，单账号时与 activeAmount 一致）
+    const accRows = accounts.map((a) => {
+      if (!a || typeof a !== 'object') return null
+      const val = pickFiniteNum(a.remain, a.available, a.total, a.credits && a.credits.remain)
+      const nm = String(a.accountName || a.label || a.name || a.id || '').trim()
+      return { name: nm || '账号', amount: val !== null && val >= 0 ? val : null, active: !!(a.primaryActive || a.selected || a.active), ...(a.error ? { error: String(a.error).slice(0, 80) } : {}) }
+    }).filter(Boolean)
+    const validAccVals = accRows.filter((a) => typeof a.amount === 'number' && !a.error)
+    const totalAmount = validAccVals.length > 1
+      ? Math.round(validAccVals.reduce((s, a) => s + a.amount, 0) * 100) / 100
+      : activeAmount
+    const expiring = pickFiniteNum(
+      credits && credits.expiring,
+      totalObj && totalObj.expiring,
+      credits && credits.expiringSoon,
+    )
+    const rawPkgs = Array.isArray(credits?.packages) ? credits.packages : []
+    const packages = rawPkgs.map((p) => {
+      if (!p || typeof p !== 'object') return null
+      const remain = pickFiniteNum(p.remain, p.remaining)
+      const expMs = Number(p.expiresAtMs || 0) || (parseExpiryIso(p.expiry, p.expiresAt) ? Date.parse(parseExpiryIso(p.expiry, p.expiresAt)) : 0)
+      if (remain === null || remain <= 0 || !expMs) return null
+      return { name: String(p.packageName || p.name || '积分包'), remain, size: pickFiniteNum(p.size), monthly: !!p.monthly, expiresAtMs: expMs }
+    }).filter(Boolean).sort((a, b) => a.expiresAtMs - b.expiresAtMs)
+    const expiry = (packages.length ? new Date(packages[0].expiresAtMs).toISOString() : null) ||
+      parseExpiryIso(credits?.periodEnd, credits?.expiresAt, credits?.expiry, node?.periodEnd, node?.expiresAt)
+    const planName = String(credits?.planName || '').trim()
+    const account = String(
+      node.accountName ||
+      (activeAcc && (activeAcc.accountName || activeAcc.label || activeAcc.name)) ||
+      ''
+    ).trim()
+    const sourceId = providerId || (region === 'global' ? `${cid}-global` : cid)
+    const nowIso = new Date().toISOString()
+    return {
+      line: totalAmount !== null ? {
+        id: sourceId,
+        sourceId,
+        amount: totalAmount,
+        remain: activeAmount !== null ? activeAmount : totalAmount,
+        ...(expiring !== null && expiring > 0 ? { expiring } : {}),
+        ...(expiry ? { expiry } : {}),
+        ...(packages.length ? { packages } : {}),
+        ...(accRows.length ? { accounts: accRows } : {}),
+        ...(planName ? { planName } : {}),
+        account,
+        fetchedAt: nowIso,
+        live: true,
+      } : null,
+      account,
+    }
+  }
+  function cacheChannelCreditSnapshot (cid, res) {
+    const id = String(cid || '').toLowerCase()
+    if (!id || !res) return
+    const now = Date.now()
+    const regions = Array.isArray(res) ? ['cn', 'global'] : (res.regions ? Object.keys(res.regions) : ['cn'])
+    const toPersist = []
+    for (const reg of new Set(regions.map(normCreditRegion))) {
+      const key = reg === 'global' ? `${id}-global` : id
+      const extracted = extractLiveChannelCredit(res, id, reg, key)
+      if (extracted.line || extracted.account) {
+        liveCreditCache.set(`${id}:${reg}`, { ...extracted, ok: !!extracted.line, ts: now })
+      }
+      if (extracted.line) toPersist.push(extracted.line)
+    }
+    if (toPersist.length) {
+      persistCreditEntries(toPersist)
+      sharedEventBus.emit('credit', { provider: id })
+    }
+  }
   let copilotDeviceSession = null
 
   function isStrictLoopbackUrl (raw) {
@@ -988,6 +1111,24 @@ export function createLocalControl(options = {}) {
             data = await loadHomeData()
           }
         } catch { /* fallback to cache */ }
+      } else if (sourceId === 'kiro' && (!isIso || forceRefresh)) {
+        try {
+          const credHome = isIso ? modelHome : homedir()
+          const creds = await readKiroCredentials({ modelHome, home: credHome })
+          const baseUrl = creds?.baseUrl || String(data.apikeys?.kiro?.base || '').trim()
+          if (creds?.accessToken && baseUrl) {
+            const fetched = await fetchKiroModels(baseUrl, creds.accessToken, { force: forceRefresh })
+            const modelsToSave = fetched.length
+              ? fetched.map((m) => ({ id: m.raw, name: m.displayName || m.raw }))
+              : (existingPool.length === 0 ? KIRO_DEFAULT_MODELS.map((m) => ({ id: m.raw, name: m.displayName || m.raw })) : [])
+            if (modelsToSave.length) {
+              await syncEngineAndHome(({ apikeyModels }) => {
+                apikeyModels[sourceId] = { updatedAt: new Date().toISOString(), models: modelsToSave }
+              })
+              data = await loadHomeData()
+            }
+          }
+        } catch { /* fallback to cache */ }
       } else if (meta?.kind === 'apikey' && (!isIso || forceRefresh)) {
         const ak = data.apikeys?.[sourceId]
         const baseUrl = String(ak?.base || meta.base || '').trim().replace(/\/+$/, '')
@@ -1379,7 +1520,8 @@ export function createLocalControl(options = {}) {
   }
 
   async function syncEngineAndHome(mutateFn) {
-    return withFileLock(modelHome, async () => {
+    let pendingDshSync = null
+    await withFileLock(modelHome, async () => {
       const data = await loadHomeData()
       const draftConfig = structuredClone(data.config)
       const draftSecrets = structuredClone(data.secrets && typeof data.secrets === 'object' ? data.secrets : { apikeys: {} })
@@ -1608,17 +1750,21 @@ export function createLocalControl(options = {}) {
         if (meta.kind !== 'engine') continue
         await applyOAuthSlotMount(meta, amSources[meta.id])
       }
-      // 若开启了「自动写回 DSH 服务商」，每次变更后强制刷新渠道快照并原子对账写回 cordis.patch.yml
+      // 若开启了「自动写回 DSH 服务商」，释放文件锁后再强制刷新渠道快照并原子对账写回 cordis.patch.yml
       if (draftConfig.autoSyncDsh === true) {
-        await syncDshIfEnabled({
+        pendingDshSync = {
           forceRefresh: true,
           configOverride: draftConfig,
           apikeyModelsOverride: draftApikeyModels,
           healthMaxTokensOverride: data.health?.maxTokens || {},
-        })
+        }
       }
       return { ok: true }
     })
+    if (pendingDshSync) {
+      await syncDshIfEnabled(pendingDshSync)
+    }
+    return { ok: true }
   }
 
   function normalizeSourceId(rawId) {
@@ -2081,51 +2227,7 @@ export function createLocalControl(options = {}) {
       const snap = loadGatewaySnapshot(modelHome, dshHome, accounts)
       const bg = localGateway ? localGateway.status() : null
       const port = bg?.port || snap.port || 9934
-      const [cfgDoc, freePoolDoc, apikeyModelsDoc] = await Promise.all([
-        cfgPre ? Promise.resolve(cfgPre) : readJsonSafe(fp('config.json'), {}),
-        readJsonSafe(fp('free-pool.json'), {}),
-        readJsonSafe(fp('apikey-models.json'), {}),
-      ])
-      const paidData = { config: cfgDoc || {}, freePool: freePoolDoc || {}, apikeyModels: apikeyModelsDoc || {} }
-      const models = []
-      const seen = new Set()
-      for (const e of snap.entries) {
-        const chMeta = CHANNELS_META.find((c) => c.id === e.name)
-        const catMeta = PROVIDER_CATALOG.find((s) => s.id === e.name)
-        const isChannel = Boolean(chMeta || e.name === 'workbuddy' || e.name === 'workbuddy-global' || e.name === 'trae-global' || e.name === 'qoder-global' || isAccountProvider(e.name))
-        const providerKind = isChannel ? 'channel' : 'apikey'
-        const providerLabel = (
-          e.name === 'workbuddy-global'
-            ? 'WorkBuddy 国际站'
-            : (e.name === 'workbuddy'
-              ? (snap.entries.some((x) => x.name === 'workbuddy-global') ? 'WorkBuddy 国内站' : 'WorkBuddy')
-              : (chMeta?.label || catMeta?.label || e.label || e.name))
-        )
-        for (const m of e.models) {
-          if (seen.has(m.alias)) continue
-          seen.add(m.alias)
-          let billingDisplay = ''
-          if (!m.creditDisplay && !(m.creditMultiplier > 0)) {
-            if (providerKind === 'apikey') {
-              const pi = modelPaidInfo(e.name, m.raw, paidData)
-              billingDisplay = !pi.paid ? '免费' : (pi.giftFirst ? '按量/赠额' : '按量计费')
-            } else {
-              billingDisplay = '未标倍率'
-            }
-          }
-          models.push({
-            id: m.alias,
-            label: m.displayName || m.alias,
-            provider: e.name,
-            providerLabel,
-            providerKind,
-            ...(m.creditDisplay ? { creditDisplay: m.creditDisplay } : {}),
-            ...(m.creditMultiplier > 0 ? { creditMultiplier: m.creditMultiplier } : {}),
-            ...(billingDisplay ? { billingDisplay } : {}),
-            ...(m.contextWindow > 0 ? { contextWindow: m.contextWindow } : {}),
-          })
-        }
-      }
+      const models = await buildGatewayModelsList({ snapPre: snap, cfgPre })
       return { baseURL: `http://127.0.0.1:${port}/v1`, port, providers: snap.entries.length, providerNames: snap.entries.map((e) => e.name), models, gatewayKey: snap.gatewayKey, builtinGateway: bg }
     }
     const isCodexIsolated = () => !!(codexHome && resolve(codexHome).toLowerCase().startsWith(resolve(tmpdir()).toLowerCase()))
@@ -2570,7 +2672,7 @@ export function createLocalControl(options = {}) {
       const port = Number(data.config?.port) || 9934
       return ok({
         sources,
-        keys: await buildKeys(),
+        keys: formatManagedKeysList(data.keyItems, data.recs, { statsBucketFn: statsBucket }),
         stats: await buildStats(),
         endpoints: { local: `http://127.0.0.1:${port}/v1` },
       })
@@ -2606,9 +2708,24 @@ export function createLocalControl(options = {}) {
         { id: 'github-copilot', label: 'GitHub Copilot' },
         { id: 'kiro', label: 'Kiro (AWS)' },
         { id: 'doubao', label: '豆包工作' },
+        { id: 'doubao-cdp', label: '豆包工作 CDP 桥' },
       ]
       return ok({
         items: known.map((k) => {
+          if (k.id === 'doubao-cdp') {
+            const hit = byName.get('doubao-cdp')
+            return {
+              id: 'doubao-cdp',
+              label: k.label,
+              direct: !!hit,
+              adapter: hit ? 'doubao-cdp' : '',
+              models: Array.isArray(hit?.models) ? hit.models.length : 0,
+              modelPrefix: hit ? 'doubao-cdp/' : '',
+              hint: hit
+                ? '已通过豆包工作 CDP 桥接管（模型前缀 doubao-cdp/，可跟随界面档位或指定速度档/模型名）'
+                : '未启用：在豆包「诊断 → 直连转发」中点击「打开豆包 CDP 浏览器」开启',
+            }
+          }
           if (k.id === 'doubao') {
             const ready = !!(doubaoAcc && doubaoAcc.enabled)
             return {
@@ -2644,7 +2761,9 @@ export function createLocalControl(options = {}) {
             modelPrefix: hit ? k.id + '/' : '',
             hint: hit
               ? (hit.adapterName ? '已接管：网关会按原生协议代发（支持 /v1/chat/completions 与 /v1/responses）' : '已接管：OpenAI 兼容直连')
-              : '未启用：需要先在「账号」里登录或填凭据',
+              : (k.id === 'kiro'
+                  ? '未启用：需配置凭据及 OpenAI 兼容网关地址（如 kiro2api）'
+                  : '未启用：需要先在「账号」里登录或填凭据'),
           }
         }),
       })
@@ -2666,17 +2785,21 @@ export function createLocalControl(options = {}) {
         hit = snap.find((e) => String(e.name) === 'trae-cdp')
         if (hit) routeId = 'trae-cdp'
       }
+      if (!hit && id === 'doubao') {
+        hit = snap.find((e) => String(e.name) === 'doubao-cdp')
+        if (hit) routeId = 'doubao-cdp'
+      }
       if (!hit || !Array.isArray(hit.models) || !hit.models.length) {
         return ok({ ok: false, code: 'not_ready', message: '这个渠道还没有可用的转发入口（未登录或未填凭据）。' })
       }
       const data = await loadHomeData()
       const port = Number(localGateway?.status()?.port || data.config?.port) || 9934
-      const key = String(data.secrets?.gatewayKey || '')
+      const key = resolveInternalGatewayKey({ secrets: data.secrets, keyItems: data.keyItems })
       if (!key) return ok({ ok: false, code: 'no_gateway_key', message: '本机网关还没有密钥，先在「引擎」里生成。' })
       const model = String(hit.models[0]?.id || hit.models[0])
       const t0 = Date.now()
       const ac = new AbortController()
-      const isCdp = routeId === 'trae-cdp'
+      const isCdp = routeId === 'trae-cdp' || routeId === 'doubao-cdp'
       const timer = setTimeout(() => { try { ac.abort() } catch { /* ignore */ } }, isCdp ? 150000 : 90000)
       try {
         const r = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
@@ -2822,6 +2945,12 @@ export function createLocalControl(options = {}) {
           : '已保存并同步到 DSH 模型选择器。',
       })
     }
+    /* ---- 豆包工作 CDP 桥子路由 ---- */
+    const doubaoCdpOut = await handleDoubaoCdpRoutes({ method, p, body, lang, ok, fail }, {
+      modelHome, fp, readJsonSafe, syncEngineAndHome, refreshDirectProviders, handle,
+      resetProviderRefresh: () => { lastProviderRefreshAt = 0 },
+    })
+    if (doubaoCdpOut) return doubaoCdpOut
     if (method === 'GET' && p === '/overview') {
       const data = await loadHomeData()
       const sources = await getSourcesList(false)
@@ -2978,165 +3107,6 @@ export function createLocalControl(options = {}) {
       if (key === 'officeace') return { cid: 'officeace', region: 'cn' }
       if (key === 'meoo') return { cid: 'meoo', region: 'cn' }
       return null
-    }
-    function pickFiniteNum (...vals) {
-      for (const v of vals) {
-        if (v === null || v === undefined || v === '') continue
-        const n = Number(v)
-        if (Number.isFinite(n)) return n
-      }
-      return null
-    }
-    function normCreditRegion (r) {
-      const s = String(r || '').toLowerCase()
-      return (s === 'ai' || s === 'global' || s === 'intl') ? 'global' : 'cn'
-    }
-    function parseExpiryIso (...vals) {
-      for (const v of vals) {
-        if (v === null || v === undefined || v === '') continue
-        if (typeof v === 'number' && Number.isFinite(v) && v > 1e12) return new Date(v).toISOString()
-        if (typeof v === 'string') {
-          const t = Date.parse(v)
-          if (Number.isFinite(t)) return new Date(t).toISOString()
-        }
-      }
-      return null
-    }
-    const SAMPLE_INTERVAL_MS = 15 * 60_000
-    const SAMPLE_RETENTION_MS = 72 * 3600_000
-    const persistCreditEntries = (entries) => {
-      if (!entries || !entries.length) return
-      const run = withFileLock(modelHome, async () => {
-        const now = Date.now()
-        const snapPath = fp('credit-waste-snapshot.json')
-        const snapDoc = (await readJsonSafe(snapPath, { version: 1, entries: {} })) || { version: 1, entries: {} }
-        if (!snapDoc.entries || typeof snapDoc.entries !== 'object') snapDoc.entries = {}
-        const sampPath = fp('credit-samples.json')
-        const sampDoc = (await readJsonSafe(sampPath, { samples: {} })) || { samples: {} }
-        if (!sampDoc.samples || typeof sampDoc.samples !== 'object') sampDoc.samples = {}
-        let sampChanged = false
-        for (const e of entries) {
-          if (!e || !e.id) continue
-          const amt = Number(e.amount)
-          if (!Number.isFinite(amt)) continue
-          snapDoc.entries[e.id] = e
-          const list = Array.isArray(sampDoc.samples[e.id])
-            ? sampDoc.samples[e.id].filter((x) => x && typeof x.t === 'number' && (now - x.t) <= SAMPLE_RETENTION_MS)
-            : []
-          const last = list[list.length - 1]
-          if (!last || (now - last.t) >= SAMPLE_INTERVAL_MS || Math.abs(last.v - amt) >= 0.01) {
-            list.push({ t: now, v: amt })
-            if (list.length > 200) list.splice(0, list.length - 200)
-            sampDoc.samples[e.id] = list
-            sampChanged = true
-          }
-        }
-        snapDoc.updatedAt = new Date(now).toISOString()
-        const writes = [[snapPath, snapDoc]]
-        if (sampChanged) writes.push([sampPath, sampDoc])
-        await writeBatchAtomic(modelHome, writes, { keepBak: false })
-      }).catch(() => {})
-      pendingCreditPersist = run
-      run.finally(() => { if (pendingCreditPersist === run) pendingCreditPersist = null })
-      return run
-    }
-    function extractLiveChannelCredit (res, cid, region, providerId) {
-      let node = null
-      if (Array.isArray(res)) {
-        const match = res.find((x) => x && normCreditRegion(x.region) === region) || res.find((x) => x && x.data) || null
-        node = (match && match.data && typeof match.data === 'object') ? match.data : match
-      } else if (res && Array.isArray(res.platforms)) {
-        const match = res.platforms.find((x) => x && normCreditRegion(x.region) === region) || res.platforms[0] || null
-        node = match
-      } else if (res && res.regions && typeof res.regions === 'object') {
-        node = res.regions[region] || res.regions[region === 'global' ? 'ai' : 'cn'] || res.regions.cn || res.regions.global || null
-      } else if (res && typeof res === 'object') {
-        node = res
-      }
-      if (!node || typeof node !== 'object') return { line: null, account: '' }
-      const credits = node.credits && typeof node.credits === 'object' ? node.credits : null
-      const totalObj = credits && credits.total && typeof credits.total === 'object' ? credits.total : null
-      const accounts = Array.isArray(node.accounts) ? node.accounts : []
-      const activeAcc = accounts.find((a) => a && a.primaryActive) || accounts.find((a) => a && a.selected) || accounts.find((a) => a && a.active) || accounts[0] || null
-      const activeAmount = pickFiniteNum(
-        credits && credits.remain,
-        totalObj && totalObj.remain,
-        credits && credits.available,
-        credits && credits.balance,
-        credits && credits.total,
-        credits && credits.credits,
-        activeAcc && activeAcc.remain,
-        activeAcc && activeAcc.available,
-        activeAcc && activeAcc.total,
-        activeAcc && activeAcc.credits && activeAcc.credits.remain,
-      )
-      // 多账号明细与合计（仅合计有效且非负余额，单账号时与 activeAmount 一致）
-      const accRows = accounts.map((a) => {
-        if (!a || typeof a !== 'object') return null
-        const val = pickFiniteNum(a.remain, a.available, a.total, a.credits && a.credits.remain)
-        const nm = String(a.accountName || a.label || a.name || a.id || '').trim()
-        return { name: nm || '账号', amount: val !== null && val >= 0 ? val : null, active: !!(a.primaryActive || a.selected || a.active), ...(a.error ? { error: String(a.error).slice(0, 80) } : {}) }
-      }).filter(Boolean)
-      const validAccVals = accRows.filter((a) => typeof a.amount === 'number' && !a.error)
-      const totalAmount = validAccVals.length > 1
-        ? Math.round(validAccVals.reduce((s, a) => s + a.amount, 0) * 100) / 100
-        : activeAmount
-      const expiring = pickFiniteNum(
-        credits && credits.expiring,
-        totalObj && totalObj.expiring,
-        credits && credits.expiringSoon,
-      )
-      const rawPkgs = Array.isArray(credits?.packages) ? credits.packages : []
-      const packages = rawPkgs.map((p) => {
-        if (!p || typeof p !== 'object') return null
-        const remain = pickFiniteNum(p.remain, p.remaining)
-        const expMs = Number(p.expiresAtMs || 0) || (parseExpiryIso(p.expiry, p.expiresAt) ? Date.parse(parseExpiryIso(p.expiry, p.expiresAt)) : 0)
-        if (remain === null || remain <= 0 || !expMs) return null
-        return { name: String(p.packageName || p.name || '积分包'), remain, size: pickFiniteNum(p.size), monthly: !!p.monthly, expiresAtMs: expMs }
-      }).filter(Boolean).sort((a, b) => a.expiresAtMs - b.expiresAtMs)
-      const expiry = (packages.length ? new Date(packages[0].expiresAtMs).toISOString() : null) ||
-        parseExpiryIso(credits?.periodEnd, credits?.expiresAt, credits?.expiry, node?.periodEnd, node?.expiresAt)
-      const planName = String(credits?.planName || '').trim()
-      const account = String(
-        node.accountName ||
-        (activeAcc && (activeAcc.accountName || activeAcc.label || activeAcc.name)) ||
-        ''
-      ).trim()
-      const sourceId = providerId || (region === 'global' ? `${cid}-global` : cid)
-      const nowIso = new Date().toISOString()
-      return {
-        line: totalAmount !== null ? {
-          id: sourceId,
-          sourceId,
-          amount: totalAmount,
-          remain: activeAmount !== null ? activeAmount : totalAmount,
-          ...(expiring !== null && expiring > 0 ? { expiring } : {}),
-          ...(expiry ? { expiry } : {}),
-          ...(packages.length ? { packages } : {}),
-          ...(accRows.length ? { accounts: accRows } : {}),
-          ...(planName ? { planName } : {}),
-          account,
-          fetchedAt: nowIso,
-          live: true,
-        } : null,
-        account,
-      }
-    }
-    function cacheChannelCreditSnapshot (cid, res) {
-      const id = String(cid || '').toLowerCase()
-      if (!id || !res) return
-      const now = Date.now()
-      const regions = Array.isArray(res) ? ['cn', 'global'] : (res.regions ? Object.keys(res.regions) : ['cn'])
-      const toPersist = []
-      for (const reg of new Set(regions.map(normCreditRegion))) {
-        const key = reg === 'global' ? `${id}-global` : id
-        const extracted = extractLiveChannelCredit(res, id, reg, key)
-        if (extracted.line || extracted.account) {
-          liveCreditCache.set(`${id}:${reg}`, { ...extracted, ok: !!extracted.line, ts: now })
-        }
-        if (extracted.line) toPersist.push(extracted.line)
-      }
-      if (toPersist.length) persistCreditEntries(toPersist)
     }
     function buildLiveCreditEntries (snapDoc) {
       const mergedMap = new Map()
@@ -3336,7 +3306,11 @@ export function createLocalControl(options = {}) {
       }))
       return ok(items)
     }
-    if (method === 'GET' && p === '/keys') return ok(await buildKeys())
+    const keyRouteRes = await handleGatewayKeyRoutes({
+      method, p, seg, query: u.searchParams, body, modelHome, loadHomeData,
+      buildStatsBucket: statsBucket, onKeysChanged: () => invalidateGatewaySnapshotCache(), ok, fail,
+    })
+    if (keyRouteRes !== undefined) return keyRouteRes
     if (method === 'GET' && p === '/endpoints') {
       const config = (await readJsonSafe(fp('config.json'), {})) || {}
       const port = Number(config?.port) || 9934
@@ -3935,8 +3909,8 @@ export function createLocalControl(options = {}) {
       if (sidHint === 'doubao') {
         return ok({ ok: false, inferenceVerified: false, quotaVerified: false, via: 'channel-catalog', message: en ? 'Doubao currently supports headless browser check-in only.' : '豆包当前仅支持无头浏览器签到，暂不支持模型直连测试。' })
       }
-      // 0) 直连转发适配器渠道（千问办公 / Trae / Qoder / 小浣熊 / Comate / Copilot / Kiro，含双区）
-      if (sidHint && ['qwenwork', 'qwenwork-global', 'trae', 'trae-global', 'qoder', 'qoder-global', 'xiaohuanxiong', 'comate', 'github-copilot', 'kiro'].includes(sidHint)) {
+      // 0) 直连转发适配器渠道（千问办公 / Trae / Trae CDP / Qoder / 小浣熊 / Comate / Copilot / Kiro，含双区）
+      if (sidHint && ['qwenwork', 'qwenwork-global', 'trae', 'trae-global', 'trae-cdp', 'doubao-cdp', 'qoder', 'qoder-global', 'xiaohuanxiong', 'comate', 'github-copilot', 'kiro'].includes(sidHint)) {
         await refreshDirectProviders({ force: false }).catch(() => {})
         let snapEntries = []
         try {
@@ -3945,26 +3919,57 @@ export function createLocalControl(options = {}) {
         } catch { snapEntries = [] }
         const reg = String(body?.region || '').trim().toLowerCase()
         const wantGlobal = reg === 'global' || reg === 'ai' || reg === 'intl'
-        const targetProv = (wantGlobal && !sidHint.endsWith('-global') && snapEntries.some((e) => e?.name === `${sidHint}-global`))
+        let targetProv = (wantGlobal && !sidHint.endsWith('-global') && snapEntries.some((e) => e?.name === `${sidHint}-global`))
           ? `${sidHint}-global`
           : sidHint
-        const hitEntry = snapEntries.find((e) => e?.name === targetProv)
+        let hitEntry = snapEntries.find((e) => e?.name === targetProv)
+        let effectiveModelId = rawModelId
+        if (!hitEntry && targetProv === 'trae') {
+          const cdpEntry = snapEntries.find((e) => e?.name === 'trae-cdp')
+          if (cdpEntry) {
+            targetProv = 'trae-cdp'
+            hitEntry = cdpEntry
+          }
+        }
         if (!hitEntry) {
           return ok({ ok: false, inferenceVerified: false, via: 'direct-gateway', message: en ? `No active credential for ${targetProv}.` : `未检测到 ${targetProv} 的可用凭据，请先登录或填入令牌。` })
+        }
+        const isCdp = targetProv === 'trae-cdp' || targetProv === 'doubao-cdp'
+        if (isCdp) {
+          const cdpList = (Array.isArray(hitEntry.models) ? hitEntry.models : [])
+            .map((m) => String(typeof m === 'string' ? m : (m?.id || m?.raw || m?.name || '')).trim())
+            .filter(Boolean)
+          const normCdp = (s) => String(s || '').toLowerCase().replace(/^doubao[-_]/, '').replace(/[^a-z0-9.]+/g, '')
+          const wantNorm = normCdp(rawModelId)
+          const matchedCdp = cdpList.find((m) => m.toLowerCase() === rawModelId.toLowerCase())
+            || (targetProv === 'trae-cdp' ? (cdpList.find((m) => normCdp(m) === wantNorm) || '') : '')
+          if (!matchedCdp) {
+            return ok({
+              ok: false,
+              inferenceVerified: false,
+              via: targetProv,
+              message: en
+                ? `Model ${rawModelId} is not in ${targetProv} list (${cdpList.length} models).`
+                : (targetProv === 'doubao-cdp'
+                  ? `豆包 CDP 档位/模型列表中未包含「${rawModelId}」（可选：跟随界面 doubao-work，或速度档/模型名，请在诊断页点「读取档位/模型」刷新列表）。`
+                  : `Trae CDP（SOLO）下拉列表中未包含模型 ${rawModelId}（当前 CDP 仅支持 ${cdpList.length} 个模型，请在诊断页查看或开启直连测试）。`),
+            })
+          }
+          effectiveModelId = matchedCdp
         }
         const bg = localGateway ? await localGateway.start().catch(() => localGateway.status()) : null
         const dataNow = await loadHomeData()
         const port = Number(bg?.port || dataNow.config?.port) || 9934
         const gwKey = String(dataNow.secrets?.gatewayKey || process.env.DSH_MODEL_API_KEY || '').trim()
-        if (!gwKey) return ok({ ok: false, inferenceVerified: false, via: 'direct-gateway', message: en ? 'Gateway key missing.' : '本机网关密钥缺失，请先在设置中生成。' })
+        if (!gwKey) return ok({ ok: false, inferenceVerified: false, via: isCdp ? targetProv : 'direct-gateway', message: en ? 'Gateway key missing.' : '本机网关密钥缺失，请先在设置中生成。' })
         const t0 = Date.now()
         const ac = new AbortController()
-        const timer = setTimeout(() => { try { ac.abort() } catch { /* ignore */ } }, 30000)
+        const timer = setTimeout(() => { try { ac.abort() } catch { /* ignore */ } }, isCdp ? 150000 : 30000)
         try {
           const r = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
             method: 'POST',
             headers: { 'content-type': 'application/json', authorization: 'Bearer ' + gwKey },
-            body: JSON.stringify({ model: `${targetProv}/${rawModelId}`, messages: [{ role: 'user', content: 'hi' }], max_tokens: 8, stream: false }),
+            body: JSON.stringify({ model: `${targetProv}/${effectiveModelId}`, messages: [{ role: 'user', content: 'hi' }], max_tokens: 8, stream: false }),
             signal: ac.signal,
           })
           const ms = Date.now() - t0
@@ -3976,16 +3981,25 @@ export function createLocalControl(options = {}) {
               const h = await readJsonSafe(fp('model-health.json'), { broken: {}, proof: {}, verified: {} })
               if (!h.verified || typeof h.verified !== 'object') h.verified = {}
               const nowIso = new Date().toISOString()
-              h.verified[`${targetProv}/${rawModelId}`] = nowIso
+              h.verified[`${targetProv}/${effectiveModelId}`] = nowIso
               h.verified[`${sidHint}/${rawModelId}`] = nowIso
               await writeBatchAtomic(modelHome, [[fp('model-health.json'), h]], { keepBak: false })
             }).catch(() => {})
-            return ok({ ok: true, inferenceVerified: true, ms, status: r.status, via: 'direct-gateway', message: en ? 'Direct gateway test passed' : '直连转发测试通过' })
+            return ok({
+              ok: true,
+              inferenceVerified: true,
+              ms,
+              status: r.status,
+              via: isCdp ? targetProv : 'direct-gateway',
+              message: isCdp
+                ? (en ? `${targetProv} test passed (${effectiveModelId})` : `${targetProv === 'doubao-cdp' ? '豆包工作 CDP 桥' : 'Trae CDP 桥'}测试通过（${effectiveModelId}）`)
+                : (en ? 'Direct gateway test passed' : '直连转发测试通过'),
+            })
           }
           const errMsg = String(doc?.error?.message || txt || `HTTP ${r.status}`).slice(0, 240)
-          return ok({ ok: false, inferenceVerified: false, ms, status: r.status, via: 'direct-gateway', message: errMsg })
+          return ok({ ok: false, inferenceVerified: false, ms, status: r.status, via: isCdp ? targetProv : 'direct-gateway', message: errMsg })
         } catch (e) {
-          return ok({ ok: false, inferenceVerified: false, ms: Date.now() - t0, via: 'direct-gateway', message: String(e?.message || e) })
+          return ok({ ok: false, inferenceVerified: false, ms: Date.now() - t0, via: isCdp ? targetProv : 'direct-gateway', message: String(e?.message || e) })
         } finally {
           clearTimeout(timer)
         }
@@ -4070,7 +4084,7 @@ export function createLocalControl(options = {}) {
       }
 
       // 3) 回退本机网关（9934 引擎，适用于 OAuth 引擎或已接管网关的来源）
-      const activeKey = data.keyItems.find((k) => k.key && !k.revokedAt)?.key
+      const activeKey = resolveInternalGatewayKey({ secrets: data.secrets, keyItems: data.keyItems })
       if (activeKey) {
         const port = Number(data.config?.port) || 9934
         const t0 = Date.now()
@@ -4110,7 +4124,7 @@ export function createLocalControl(options = {}) {
       const storedBase = String(slot.baseUrl || ak.base || '').replace(/\/+$/, '')
       const officialBase = String(meta.base || ENGINE_BASE_URLS[sid] || '').replace(/\/+$/, '')
       const gatewayPort = Number(data.config?.port) || 9934
-      const engineKey = (data.keyItems.find((k) => k && k.key && !k.revokedAt) || {}).key || ''
+      const engineKey = resolveInternalGatewayKey({ secrets: data.secrets, keyItems: data.keyItems })
       const hasActiveRoute = !!(data.config?.gatewayRoutes && data.config.gatewayRoutes[sid])
       const isChannelLike = meta.kind === 'channel' || sid === 'workbuddy'
       const plan = buildPlan({
@@ -4420,6 +4434,28 @@ export function createLocalControl(options = {}) {
           return fail(400, 'bad_base_url', '接口地址应以 http:// 或 https:// 开头')
         }
         const clean = b === null || String(b).trim() === '' ? null : String(b).trim().replace(/\/+$/, '')
+        if (clean) {
+          const loopbackOk = !!(meta.allowLoopback && isStrictLoopbackUrl(clean))
+          if (!loopbackOk) {
+            const guardB = await guardOutboundUrl(clean, { allowPrivate: meta.kind === 'local' })
+            if (!guardB.ok) return fail(400, guardB.code, guardB.message)
+          }
+          if (meta.kind !== 'local' && meta.id !== 'custom') {
+            const curData = await loadHomeData()
+            const storedAk = curData.secrets?.apikeys?.[sid]
+            const hasStoredKey = !!storedAk?.key
+            if (!loopbackOk && hasStoredKey && new URL(clean).protocol !== 'https:') {
+              return fail(400, 'https_required', '已保存 API Key 的接口地址必须使用 HTTPS')
+            }
+            const expectedBase = storedAk?.base || meta.base || ''
+            if (hasStoredKey && hostOfUrl(clean) !== hostOfUrl(expectedBase)) {
+              return fail(400, 'reenter_key', '接口地址已变更，出于安全考虑不会把已保存的 Key 发往新地址；请重新输入 Key 后再保存')
+            }
+            if (meta.base && meta.kind === 'apikey' && sid !== 'cloudflare' && !meta.allowLoopback && !sid.startsWith('custom-') && hostOfUrl(clean) !== hostOfUrl(meta.base)) {
+              return fail(400, 'base_url_not_allowed', `「${meta.label || sid}」只能使用官方接口地址；如需自建中转，请添加为「自定义兼容服务」并确认其可信`)
+            }
+          }
+        }
         if (meta.kind === 'local' || meta.id === 'custom') {
           await syncEngineAndHome(({ localServers }) => {
             if (clean) localServers[sid] = clean
@@ -4431,6 +4467,8 @@ export function createLocalControl(options = {}) {
           if (secrets.apikeys[sid]) {
             if (clean) secrets.apikeys[sid].base = clean
             else delete secrets.apikeys[sid].base
+          } else if (sid === 'kiro' && clean) {
+            secrets.apikeys[sid] = { base: clean }
           }
         })
         return ok({ base: clean || meta.base || '' })
@@ -4574,6 +4612,11 @@ export function createLocalControl(options = {}) {
         return ok(state)
       }
       if (method === 'DELETE') {
+        const pendingSec = pendingSecondaryOAuth.get(sid)
+        if (pendingSec) {
+          await restoreCaptureDir(pendingSec)
+          pendingSecondaryOAuth.delete(sid)
+        }
         const local = sessions.get(sid)
         if (local) { local.cancelled = true; local.status = 'cancelled' }
         sessions.delete(sid)
@@ -4617,6 +4660,44 @@ export function createLocalControl(options = {}) {
     })
     if (opsOut !== undefined) return opsOut
 
+    // ---- 进阶与新生态子路由（/events/poll, /gateway/budget*, /gateway/kv-inspector*, /gateway/subtask-cache*, /account-pool/*, /ecosystem/*, /arena/*, /web-cdp/*, /gateway/privacy*, /catalog-radar/*, /strategy/*, /hooks/*, /attribution/*, /replay/*, /notifications/*, /lan-gateway/*, /quota-drainer/*） ----
+    const advOut = await handleAdvancedRoutes({ method, p, u, body, en, ok, fail }, {
+      modelHome,
+      dshHome,
+      fp,
+      localGateway,
+      eventBus: sharedEventBus,
+      readJsonSafe,
+      syncEngineAndHome,
+      syncDshIfEnabled,
+      orchestrator,
+      readCreditSamples,
+      buildLiveCreditEntries,
+      getHealthMetrics: () => providerHealth.snapshotMetrics?.() || providerHealth.snapshotAll(),
+      pluginVersion: BACKEND_VERSION,
+      getRecentFailures: async () => {
+        const st = await readJsonSafe(fp('stats.json'), { recs: [] })
+        const recs = Array.isArray(st?.recs) ? st.recs : []
+        return recs.filter((r) => r && r.f === true).slice(-10).map((r) => ({
+          t: Number(r.t) || 0, p: String(r.p || ''), m: String(r.m || ''), l: Number(r.l) || 0, k: String(r.k || ''),
+        }))
+      },
+      getDshDiff: async () => {
+        const engineText = await readEngine(fp('engine.yaml')).catch(() => '')
+        const extraProviders = channelExtraProviders(modelHome, dshHome, accounts)
+        if (!engineText && !extraProviders.length) return { ok: true, empty: true, missing: [], missingModels: 0, needsReconcile: false }
+        const data = await loadHomeData()
+        const modelMetaDoc = await readCombinedMetaDoc(data.apikeyModels)
+        const bg = localGateway ? localGateway.status() : null
+        return syncToDsh({
+          dshHome, profileDir: options.profileDir, engineText: engineText || '', extraProviders,
+          gatewayPort: bg?.running ? bg.port : undefined, apply: false,
+          modelContextMap: data.config?.dshModelContext || {}, modelMetaDoc, healthMaxTokens: data.health?.maxTokens || {},
+        })
+      },
+    })
+    if (advOut !== undefined) return advOut
+
     // ---- 签到与自动化子路由（已抽离至 core/routes/checkin-routes.js） ----
     const ckOut = await handleCheckinRoutes({ method, p, body, en, ok, fail }, {
       modelHome,
@@ -4646,21 +4727,6 @@ export function createLocalControl(options = {}) {
     if (ckOut !== undefined) return ckOut
 
     return fail(404, 'not_found', `接口不存在：${method} ${p}`)
-  }
-
-  async function buildKeys() {
-    const data = await loadHomeData()
-    const validKeys = data.keyItems.filter((k) => k && k.key && !k.revokedAt)
-    const now = Date.now()
-    return validKeys.map((k) => {
-      const recs = data.recs.filter((r) => r.k === k.name)
-      return {
-        name: k.name,
-        key: maskKeyForList(k.key),
-        createdAt: k.createdAt,
-        stats: statsBucket(recs, now),
-      }
-    })
   }
 
   async function buildStats() {
@@ -5089,6 +5155,7 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
   let growthRunning = false
   let renewRunning = false
   let checkinTimer = null
+  let checkinLoop = null
 
   function channelAccess () {
     if (!channelAccessRef) {
@@ -5104,6 +5171,14 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
   const channelBatch = createChannelBatchLoader({
     getChannelAccess: channelAccess,
     onLoaded: (cid, data) => { try { cacheChannelCreditSnapshot(cid, data) } catch { /* ignore */ } },
+  })
+  const credWatcher = createCredentialWatcher({ debounceMs: 400 })
+  credWatcher.watchFiles([
+    fp('channel-auth-methods.json'),
+    ...(dshHome ? [join(dshHome, '.codearts-accounts.json'), join(dshHome, '.huawei-connect', 'accounts.json')] : []),
+  ], () => {
+    try { channelBatch.invalidate() } catch { /* ignore */ }
+    sharedEventBus.emit('credit', { reason: 'cred_watch' })
   })
 
   function mergeCheckinResults (rawResults, providers) {
@@ -5313,6 +5388,7 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
 
   function scheduleAutomations () {
     if (checkinTimer) return
+    let lastHealthAlertAt = 0
     const tick = async () => {
       const today = localDateYMD()
       const hhmm = localTimeHHMM()
@@ -5350,11 +5426,29 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
           }
         }
       } catch { /* 自动续期失败不影响主流程 */ }
+      try {
+        const nowMs = Date.now()
+        if (localGateway?.nativeNotifier && (!lastHealthAlertAt || nowMs - lastHealthAlertAt >= 6 * HOUR_MS)) {
+          lastHealthAlertAt = nowMs
+          const issues = []
+          const [keysDoc, engineText] = await Promise.all([readJsonSafe(fp('keys.json'), { keys: [] }), readEngine(fp('engine.yaml')).catch(() => '')])
+          const revoked = (Array.isArray(keysDoc?.keys) ? keysDoc.keys : []).map(normalizeKeyRecord).filter((r) => r && r.revokedAt)
+          if (engineText && revoked.length) {
+            let accessKeys = []
+            try { const parsed = parseYaml(engineText); if (Array.isArray(parsed?.access?.['api-keys'])) accessKeys = parsed.access['api-keys'].map((x) => String(x || '').trim()).filter(Boolean) } catch { /* ignore */ }
+            const leaked = accessKeys.some((k) => { const h = hashGatewayKey(k); return revoked.some((r) => (r.key && r.key === k) || (r.keyHash && r.keyHash === h)) }) || revoked.some((r) => r.key && engineText.includes(r.key))
+            if (leaked) issues.push('engine.yaml 残留已吊销管理密钥')
+          }
+          const cooling = Object.entries(providerHealth.snapshotAll() || {}).filter(([, v]) => v && Number(v.cooldownSec) > 0).map(([k]) => k)
+          if (cooling.length) issues.push(`${cooling.length} 个服务商冷却中：${cooling.slice(0, 3).join(', ')}`)
+          if (issues.length) localGateway.nativeNotifier.notify({ kind: 'health', dedupeKey: 'health-alert', title: 'DSH Model Providers 健康提醒', body: issues.join('；') }).catch(() => {})
+        }
+      } catch { /* 本地健康巡检失败不影响主流程 */ }
     }
     checkinTimer = setTimeout(tick, 30 * 1000)
     if (checkinTimer && typeof checkinTimer.unref === 'function') checkinTimer.unref()
-    const loop = setInterval(tick, 60 * 1000)
-    if (loop && typeof loop.unref === 'function') loop.unref()
+    checkinLoop = setInterval(tick, 60 * 1000)
+    if (checkinLoop && typeof checkinLoop.unref === 'function') checkinLoop.unref()
   }
   scheduleAutomations()
 
@@ -5372,33 +5466,8 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
       try {
         const id = String(cid || '').toLowerCase()
         if (!id || !res) return
-        const now = Date.now()
         const norm = (r) => { const s = String(r || '').toLowerCase(); return (s === 'ai' || s === 'global' || s === 'intl') ? 'global' : 'cn' }
-        const pickNum = (...vals) => { for (const v of vals) { if (v === null || v === undefined || v === '') continue; const n = Number(v); if (Number.isFinite(n)) return n } return null }
-        const regions = Array.isArray(res) ? ['cn', 'global'] : (res.regions ? Object.keys(res.regions) : ['cn'])
-        for (const reg of new Set(regions.map(norm))) {
-          let node = null
-          if (Array.isArray(res)) {
-            const m = res.find((x) => x && norm(x.region) === reg) || res.find((x) => x && x.data) || null
-            node = (m && m.data && typeof m.data === 'object') ? m.data : m
-          } else if (res && Array.isArray(res.platforms)) {
-            node = res.platforms.find((x) => x && norm(x.region) === reg) || res.platforms[0] || null
-          } else if (res && res.regions && typeof res.regions === 'object') {
-            node = res.regions[reg] || res.regions[reg === 'global' ? 'ai' : 'cn'] || res.regions.cn || res.regions.global || null
-          } else if (res && typeof res === 'object') {
-            node = res
-          }
-          if (!node || typeof node !== 'object') continue
-          const credits = node.credits && typeof node.credits === 'object' ? node.credits : null
-          const totalObj = credits && credits.total && typeof credits.total === 'object' ? credits.total : null
-          const accounts = Array.isArray(node.accounts) ? node.accounts : []
-          const activeAcc = accounts.find((a) => a && a.primaryActive) || accounts.find((a) => a && a.selected) || accounts.find((a) => a && a.active) || accounts[0] || null
-          const amount = pickNum(credits && credits.remain, totalObj && totalObj.remain, credits && credits.available, credits && credits.balance, credits && credits.total, credits && credits.credits, activeAcc && activeAcc.remain, activeAcc && activeAcc.available, activeAcc && activeAcc.total, activeAcc && activeAcc.credits && activeAcc.credits.remain)
-          const expiring = pickNum(credits && credits.expiring, totalObj && totalObj.expiring)
-          const account = String(node.accountName || (activeAcc && (activeAcc.accountName || activeAcc.label || activeAcc.name)) || '').trim()
-          const line = amount !== null ? { id, sourceId: reg === 'global' ? `${id}-global` : id, amount, remain: amount, ...(expiring !== null && expiring > 0 ? { expiring } : {}), account, live: true } : null
-          if (line || account) liveCreditCache.set(`${id}:${reg}`, { line, account, ok: !!line, ts: now })
-        }
+        cacheChannelCreditSnapshot(id, res)
         // 自动缓存渠道最新模型清单（仅用于已登录但尚未手动保存选集时的自动注册兜底）与模型元数据（上下文 / 倍率 / 能力）
         const collected = []
         const collectedMeta = []
@@ -5484,6 +5553,8 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
     syncDshIfEnabled,
     invalidateChannelBatch: (cid) => channelBatch.invalidate(cid),
     checkFailover: (sourceId, info) => triggerAutoFailoverForApi(sourceId, info),
+    attachEventStream: (req, res) => sharedEventBus.attachSse(req, res),
+    eventBus: sharedEventBus,
     async hostInfo() {
       return {
         port: null,
@@ -5495,6 +5566,9 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
       }
     },
     async close() {
+      if (checkinTimer) { clearTimeout(checkinTimer); checkinTimer = null }
+      if (checkinLoop) { clearInterval(checkinLoop); checkinLoop = null }
+      try { credWatcher.dispose() } catch { /* ignore */ }
       try { orchestrator.dispose() } catch { /* ignore */ }
       try { await visionBridge.dispose() } catch { /* ignore */ }
       try { webBridge.dispose() } catch { /* ignore */ }

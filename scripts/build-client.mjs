@@ -322,6 +322,208 @@ function slimClientSource (raw) {
   return out.join('\n') + '\n'
 }
 
+/**
+ * Safely slim CSS text inside `const CSS = \`...\``:
+ * - Strips /* ... *\/ comments outside quotes.
+ * - Preserves '...' and "..." strings verbatim.
+ * - Trims blank lines, newlines, and leading/trailing whitespace on each line.
+ * - Collapses whitespace around `{`, `}`, `;`, `,`, and after `:` (preserving space before `!important`).
+ * - Drops trailing `;` immediately before `}`.
+ */
+function slimCssText (css) {
+  const n = css.length
+  let out = ''
+  let quote = ''
+  let inComment = false
+  let pendingSpace = false
+  for (let i = 0; i < n; i++) {
+    const ch = css[i]
+    const next = i + 1 < n ? css[i + 1] : ''
+    if (inComment) {
+      if (ch === '*' && next === '/') { inComment = false; pendingSpace = true; i += 1 }
+      continue
+    }
+    if (quote) {
+      out += ch
+      if (ch === '\\' && next) { out += next; i += 1; continue }
+      if (ch === quote) quote = ''
+      continue
+    }
+    if (ch === '/' && next === '*') { inComment = true; i += 1; continue }
+    if (ch === "'" || ch === '"') {
+      if (pendingSpace && out) {
+        const last = out[out.length - 1]
+        if (last !== '{' && last !== '}' && last !== ';' && last !== ',' && last !== ':') out += ' '
+      }
+      pendingSpace = false
+      quote = ch
+      out += ch
+      continue
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n') {
+      pendingSpace = true
+      continue
+    }
+    if (ch === '{' || ch === '}' || ch === ';' || ch === ',') {
+      pendingSpace = false
+      if (ch === '}' && out.endsWith(';')) out = out.slice(0, -1)
+      out += ch
+      continue
+    }
+    if (pendingSpace && out) {
+      const last = out[out.length - 1]
+      if (last !== '{' && last !== '}' && last !== ';' && last !== ',' && last !== ':') {
+        out += ' '
+      }
+    }
+    pendingSpace = false
+    out += ch
+  }
+  return out
+}
+
+function slimCssLiteral (code) {
+  const marker = 'const CSS = `'
+  const idx = code.indexOf(marker)
+  if (idx === -1) return code
+  const bodyStart = idx + marker.length
+  const end = code.indexOf('`', bodyStart)
+  if (end === -1) return code
+  const body = code.slice(bodyStart, end)
+  if (body.includes('${') || body.includes('\\`')) return code
+  return code.slice(0, bodyStart) + slimCssText(body) + code.slice(end)
+}
+
+/**
+ * Lexically safe line-joining pass (runs after slimClientSource and slimCssLiteral):
+ * - Never merges lines inside TESTING_PROVIDERS, template literals, multi-line strings,
+ *   comments, or lines containing `//`, backticks, or block-comment markers.
+ * - Only joins consecutive plain JS lines in strictly ASI-free positions
+ *   (prev ends with `,`, `(`, `{`, `[`, or prev ends with `}` / `)` and cur starts with `}`, `)`, `,`)
+ *   when `prev.length + cur.length <= 320`, using `prev + cur` to preserve exact
+ *   intra-line spacing for literal `.includes(...)` assertions.
+ */
+function joinSafeLines (code) {
+  const lines = code.replace(/\r\n/g, '\n').split('\n')
+  const states = []
+  const topState = () => (states.length > 0 ? states[states.length - 1] : null)
+  const inTemplateText = () => topState()?.type === 'template'
+  let inSingle = false
+  let inDouble = false
+  let inBlockComment = false
+  let inTestingSet = false
+  let canStartRegex = true
+
+  function scanLine (line) {
+    const startedUnsafe = states.length > 0 || inSingle || inDouble || inBlockComment
+    let inRegex = false
+    let inRegexClass = false
+    let touchedTemplate = states.length > 0
+    if (!startedUnsafe && line.includes('const TESTING_PROVIDERS = new Set([')) {
+      inTestingSet = true
+    }
+    const isTesting = inTestingSet
+    if (!isTesting) {
+      const n = line.length
+      let i = 0
+      while (i < n) {
+        const ch = line[i]
+        const next = i + 1 < n ? line[i + 1] : ''
+        if (inBlockComment) {
+          if (ch === '*' && next === '/') { inBlockComment = false; i += 2; continue }
+          i += 1; continue
+        }
+        if (inSingle) {
+          if (ch === '\\' && next) { i += 2; continue }
+          if (ch === "'") inSingle = false
+          i += 1; continue
+        }
+        if (inDouble) {
+          if (ch === '\\' && next) { i += 2; continue }
+          if (ch === '"') inDouble = false
+          i += 1; continue
+        }
+        if (inRegex) {
+          if (ch === '\\' && next) { i += 2; continue }
+          if (ch === '[') inRegexClass = true
+          else if (ch === ']') inRegexClass = false
+          else if (ch === '/' && !inRegexClass) { inRegex = false; canStartRegex = false }
+          i += 1; continue
+        }
+        if (inTemplateText()) {
+          touchedTemplate = true
+          if (ch === '\\' && next) { i += 2; continue }
+          if (ch === '`') { states.pop(); canStartRegex = false; i += 1; continue }
+          if (ch === '$' && next === '{') { states.push({ type: 'expr', depth: 1 }); canStartRegex = true; i += 2; continue }
+          i += 1; continue
+        }
+        if (ch === '/' && next === '/') break
+        if (ch === '/' && next === '*') { inBlockComment = true; i += 2; continue }
+        if (ch === "'") { inSingle = true; canStartRegex = false; i += 1; continue }
+        if (ch === '"') { inDouble = true; canStartRegex = false; i += 1; continue }
+        if (ch === '`') { touchedTemplate = true; states.push({ type: 'template' }); canStartRegex = false; i += 1; continue }
+        if (ch === '/' && canStartRegex) { inRegex = true; inRegexClass = false; i += 1; continue }
+        const top = topState()
+        if (top?.type === 'expr') {
+          touchedTemplate = true
+          if (ch === '{') top.depth += 1
+          else if (ch === '}') {
+            top.depth -= 1
+            if (top.depth === 0) { states.pop(); i += 1; continue }
+          }
+        }
+        if (isIdentStart(ch)) {
+          let j = i + 1
+          while (j < n && isIdentPart(line[j])) j += 1
+          canStartRegex = REGEX_PRECEDING_KEYWORDS.has(line.slice(i, j))
+          i = j; continue
+        }
+        if (ch >= '0' && ch <= '9') { canStartRegex = false; i += 1; continue }
+        if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
+          if (ch === ')' || ch === ']' || ch === '}') canStartRegex = false
+          else if ('([{:;,?=!&|~^+-*%<>'.includes(ch)) canStartRegex = true
+        }
+        i += 1
+      }
+    }
+    const endedUnsafe = states.length > 0 || inSingle || inDouble || inBlockComment
+    if (inTestingSet && !startedUnsafe && line.includes('])')) {
+      inTestingSet = false
+    }
+    const joinable = !isTesting &&
+      !startedUnsafe &&
+      !endedUnsafe &&
+      !touchedTemplate &&
+      line.length > 0 &&
+      !line.includes('`') &&
+      !line.includes('//') &&
+      !line.includes('/*') &&
+      !line.endsWith('*/') &&
+      !line.includes('module.exports = {')
+    return joinable
+  }
+
+  const out = []
+  let prevJoinable = false
+  for (const cur of lines) {
+    const curJoinable = scanLine(cur)
+    if (out.length > 0 && prevJoinable && curJoinable) {
+      const prev = out[out.length - 1]
+      const safeJoin = (
+        prev.endsWith(',') || prev.endsWith('(') || prev.endsWith('{') || prev.endsWith('[') ||
+        ((prev.endsWith('}') || prev.endsWith(')')) && (cur.startsWith('}') || cur.startsWith(')') || cur.startsWith(',')))
+      )
+      if (safeJoin && prev.length + cur.length <= 320) {
+        out[out.length - 1] = prev + cur
+        continue
+      }
+    }
+    out.push(cur)
+    prevJoinable = curJoinable
+  }
+  return out.join('\n').replace(/\n*$/, '\n')
+}
+
 function validateBuiltOutput (code) {
   const pkg = JSON.parse(readFileSync(PKG_FILE, 'utf8'))
   const checks = [
@@ -353,7 +555,7 @@ function main () {
   const rawParts = files.map(f => readFileSync(join(SRC_DIR, f), 'utf8'))
   const combined = rawParts.join('')
   const rawBytes = Buffer.byteLength(combined, 'utf8')
-  const built = slimClientSource(combined)
+  const built = joinSafeLines(slimCssLiteral(slimClientSource(combined)))
   const builtBytes = Buffer.byteLength(built, 'utf8')
 
   validateBuiltOutput(built)

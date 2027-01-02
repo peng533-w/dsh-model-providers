@@ -135,7 +135,7 @@ export function createAccountRoutes (options) {
           c: 0,
           f: false,
         })
-        if (recs.length > 2000) recs.splice(0, recs.length - 2000)
+        if (recs.length > 8000) recs.splice(0, recs.length - 8000)
         await writeJsonAtomic(statsFile, { ...doc, recs }, { keepBak: false })
       }).catch(() => {})
       return { ...stats, answer }
@@ -221,7 +221,25 @@ export function createAccountRoutes (options) {
         return { ok: true, exePath }
       } finally { changing.delete(id) }
     } else if (!isCli(id) && action === 'authorize') {
-      return auth.authorize(id, body)
+      changing.add(id)
+      try {
+        if (body?.loopback === true) {
+          return await auth.authorizeLoopback(id, body, {
+            onComplete: async () => {
+              await stop(id, { keepLoopback: true })
+              last.delete(id)
+              catalogs.delete(id)
+              await saveSelection(id, [])
+            },
+          })
+        }
+        return auth.authorize(id, body)
+      } finally { changing.delete(id) }
+    } else if (!isCli(id) && action === 'cancel') {
+      changing.add(id)
+      try {
+        return { ok: true, ...(await auth.cancelLoopback(id)) }
+      } finally { changing.delete(id) }
     } else if (!isCli(id) && ['callback', 'disconnect'].includes(action)) {
       changing.add(id)
       try {
@@ -235,7 +253,12 @@ export function createAccountRoutes (options) {
     return { ok: true }
   }
 
-  async function stop (id) {
+  async function stop (id, opts = {}) {
+    if (opts?.keepLoopback !== true) {
+      for (const k of (id ? [id] : ['qwenwork', 'doubao'])) {
+        if (!isCli(k)) await auth.cancelLoopback(k).catch(() => {})
+      }
+    }
     const waits = []
     for (const [ctrl, task] of pending) {
       if (id && task.id !== id) continue

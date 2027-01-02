@@ -171,6 +171,7 @@ export function normalizeTokenSaverConfig (raw) {
     cachePaybackTurns: clampInt(src.cachePaybackTurns, 4, 1, 30),
     extractiveCompressEnabled: src.extractiveCompressEnabled === true,
     extractiveMaxChars: clampInt(src.extractiveMaxChars, 3200, 800, 20000),
+    fileReadDedupEnabled: src.fileReadDedupEnabled === true,
     toolFilterEnabled,
     toolLazyEnabled,
     toolSlimMode,
@@ -178,6 +179,7 @@ export function normalizeTokenSaverConfig (raw) {
     disabledToolPrefixes: cleanStringList(src.disabledToolPrefixes),
     lazyCoreTools: rawCore.length ? rawCore : DEFAULT_LAZY_CORE_TOOLS.slice(),
     lazyThreshold: clampInt(src.lazyThreshold, 25, 5, 200),
+    pinToolOrder: src.pinToolOrder !== false,
     compactKeepRecentTurns: clampInt(src.compactKeepRecentTurns, 6, 2, 20),
     compactSummaryModel: String(src.compactSummaryModel || '').trim().slice(0, 160),
     compactAutoEnabled: src.compactAutoEnabled === true,
@@ -370,6 +372,101 @@ export function extractiveCompressText (text, query = '', maxChars = 3200) {
   return { text: out, changed: true, savedChars: raw.length - out.length }
 }
 
+/* ───────── 2b) 重复读文件智能去重（零破前缀缓存，仅折叠尾部未改动重复读取） ───────── */
+
+const FILE_READ_TOOL_RE = /^(?:read|read_file|view_file|cat|fs_read)$/i
+const FILE_STAT_TTL_MS = 2000
+const FILE_STAT_CACHE_MAX = 512
+const fileStatCache = new Map()
+
+export function extractReadFilePathsByCallId (messages) {
+  const byCallId = new Map()
+  for (const m of Array.isArray(messages) ? messages : []) {
+    if (m?.role !== 'assistant' || !Array.isArray(m.tool_calls)) continue
+    for (const tc of m.tool_calls) {
+      const id = String(tc?.id || '').trim()
+      const name = String(tc?.function?.name || '').trim()
+      if (!id || !FILE_READ_TOOL_RE.test(name)) continue
+      try {
+        const args = typeof tc.function.arguments === 'string' ? JSON.parse(tc.function.arguments) : (tc.function.arguments || {})
+        const fp = String(args.file_path || args.Path || args.path || args.filepath || '').trim()
+        if (fp) byCallId.set(id, fp)
+      } catch { /* ignore */ }
+    }
+  }
+  return byCallId
+}
+
+export function deduplicateFileReadMessages (messages, { minChars = 600, statFn = statSync, skipBeforeIdx = 0 } = {}) {
+  const list = Array.isArray(messages) ? messages : []
+  if (list.length < 2) return { messages: list, changed: false, savedChars: 0, dedupCount: 0 }
+  const callPaths = extractReadFilePathsByCallId(list)
+  const seen = new Map() // hash -> { idx, path, sig }
+  const seenByPath = new Map() // path -> { idx, hash, sig }
+  let changed = false
+  let savedChars = 0
+  let dedupCount = 0
+
+  const useCache = statFn === statSync
+  const statSigSafe = (fp) => {
+    if (!fp) return ''
+    if (useCache) {
+      const hit = fileStatCache.get(fp)
+      if (hit && (Date.now() - hit.ts) < FILE_STAT_TTL_MS) {
+        fileStatCache.delete(fp)
+        fileStatCache.set(fp, hit)
+        return hit.sig
+      }
+    }
+    let sig = ''
+    try {
+      const st = statFn(fp)
+      sig = `${st.mtimeMs}:${st.size}`
+    } catch {
+      sig = ''
+    }
+    if (useCache) {
+      if (fileStatCache.has(fp)) fileStatCache.delete(fp)
+      else if (fileStatCache.size >= FILE_STAT_CACHE_MAX) {
+        const oldest = fileStatCache.keys().next().value
+        if (oldest !== undefined) fileStatCache.delete(oldest)
+      }
+      fileStatCache.set(fp, { sig, ts: Date.now() })
+    }
+    return sig
+  }
+
+  const out = list.map((m, idx) => {
+    if (!m || m.role !== 'tool') return m
+    const txt = extractMessageText(m.content)
+    if (!txt || txt.length < minChars || txt.startsWith('[与第 ') || txt.startsWith('[已折叠旧工具输出 ·')) return m
+    const hash = sha256Short(txt)
+    const callId = String(m.tool_call_id || '').trim()
+    const filePath = callId ? (callPaths.get(callId) || '') : ''
+    const curSig = filePath ? statSigSafe(filePath) : ''
+    const prevByHash = seen.get(hash)
+    const prevByPath = filePath ? seenByPath.get(filePath) : null
+    // 判定：仅在内容哈希完全一致且（若磁盘路径可 stat）mtime+size 与此前一致时去重
+    const diskUnchanged = !filePath || !curSig || !prevByHash?.sig || curSig === prevByHash.sig
+    const canFold = idx >= skipBeforeIdx && prevByHash && diskUnchanged
+      && (!prevByPath || prevByPath.hash === hash)
+
+    if (canFold) {
+      const placeholder = `[与第 ${prevByHash.idx + 1} 条消息${filePath ? `读取的 ${filePath}` : '工具输出'}内容完全一致，磁盘未修改 · 省 ${txt.length} 字]`
+      if (placeholder.length < txt.length - 40) {
+        savedChars += txt.length - placeholder.length
+        dedupCount += 1
+        changed = true
+        return { ...m, content: placeholder }
+      }
+    }
+    if (!prevByHash) seen.set(hash, { idx, path: filePath, sig: curSig })
+    if (filePath) seenByPath.set(filePath, { idx, hash, sig: curSig })
+    return m
+  })
+  return { messages: changed ? out : list, changed, savedChars, dedupCount }
+}
+
 /* ───────── 3) Observation Masking 旧工具输出折叠 ───────── */
 
 function extractMessageText (content) {
@@ -400,12 +497,30 @@ export function foldOldToolOutputs (messages, {
     return { messages, folded: 0, savedChars: 0, newlyAnchored: [], blockTriggered: false, waitingCount: 0 }
   }
   const toolIndices = []
+  const toolGroups = []
+  let curGroup = null
+  let hasToolCallIds = false
   for (let i = 0; i < messages.length; i++) {
-    if (messages[i]?.role === 'tool') toolIndices.push(i)
+    const role = messages[i]?.role
+    if (role === 'tool') {
+      toolIndices.push(i)
+      if (messages[i]?.tool_call_id) hasToolCallIds = true
+      if (!curGroup) {
+        curGroup = []
+        toolGroups.push(curGroup)
+      }
+      curGroup.push(i)
+    } else if (role === 'user' || role === 'assistant') {
+      curGroup = null
+    }
   }
-  const cutoffIdx = toolIndices.length > keepRecentTurns
-    ? toolIndices[toolIndices.length - keepRecentTurns]
-    : -1
+  let cutoffIdx = -1
+  if (toolGroups.length > keepRecentTurns) {
+    cutoffIdx = toolGroups[toolGroups.length - keepRecentTurns][0]
+  } else if (toolGroups.length === 1 && !hasToolCallIds && toolIndices.length > keepRecentTurns) {
+    // 兼容无 assistant/user 分隔且无 tool_call_id 的平铺测试输入
+    cutoffIdx = toolIndices[toolIndices.length - keepRecentTurns]
+  }
   if (cutoffIdx < 0) {
     return { messages, folded: 0, savedChars: 0, newlyAnchored: [], blockTriggered: false, waitingCount: 0 }
   }
@@ -860,22 +975,27 @@ function getToolNameAndDesc (t) {
   }
 }
 
-export function buildLazyToolProxy (tools, { coreTools = DEFAULT_LAZY_CORE_TOOLS, threshold = 25 } = {}) {
+export function buildLazyToolProxy (tools, { coreTools = DEFAULT_LAZY_CORE_TOOLS, threshold = 25, pinOrder = null, promotedTailNames = null } = {}) {
   const list = Array.isArray(tools) ? tools : []
   if (list.length < threshold) {
     return { active: false, tools: list, deferredMap: new Map(), catalogText: '', savedChars: 0, deferredCount: 0, coreCount: list.length }
   }
   const rawCores = (Array.isArray(coreTools) && coreTools.length ? coreTools : DEFAULT_LAZY_CORE_TOOLS).map((s) => String(s).trim()).filter(Boolean)
-  const cacheKey = `${threshold}|${rawCores.join(',')}|${hashJsonFast(list)}`
-  const cached = lruGet(lazyProxyCache, cacheKey)
-  if (cached) return cached
+  const usePinning = (Array.isArray(pinOrder) && pinOrder.length > 0) || (Array.isArray(promotedTailNames) && promotedTailNames.length > 0)
+  const cacheKey = usePinning ? '' : `${threshold}|${rawCores.join(',')}|${hashJsonFast(list)}`
+  if (cacheKey) {
+    const cached = lruGet(lazyProxyCache, cacheKey)
+    if (cached) return cached
+  }
   const coreSet = new Set(rawCores)
+  const promotedSet = new Set(Array.isArray(promotedTailNames) ? promotedTailNames : [])
   const corePrefixes = []
   for (let i = 0; i < rawCores.length; i++) {
     const p = rawCores[i]
     if (p.endsWith('*')) corePrefixes.push(p.slice(0, -1))
   }
   const coreList = []
+  const promotedMap = new Map()
   const deferredList = []
   const deferredMap = new Map()
   let origChars = 0
@@ -892,6 +1012,8 @@ export function buildLazyToolProxy (tools, { coreTools = DEFAULT_LAZY_CORE_TOOLS
     }
     if (isCore) {
       coreList.push(t)
+    } else if (promotedSet.has(info.name)) {
+      promotedMap.set(info.name, t)
     } else {
       deferredList.push({ info, raw: t })
       deferredMap.set(info.name, {
@@ -904,8 +1026,22 @@ export function buildLazyToolProxy (tools, { coreTools = DEFAULT_LAZY_CORE_TOOLS
   }
   if (deferredList.length < 3) {
     const inactive = { active: false, tools: list, deferredMap: new Map(), catalogText: '', savedChars: 0, deferredCount: 0, coreCount: list.length }
-    lruSet(lazyProxyCache, cacheKey, inactive)
+    if (cacheKey) lruSet(lazyProxyCache, cacheKey, inactive)
     return inactive
+  }
+  if (Array.isArray(pinOrder) && pinOrder.length > 0) {
+    const orderIdx = new Map(pinOrder.map((n, i) => [n, i]))
+    coreList.sort((a, b) => {
+      const ia = orderIdx.has(getToolNameAndDesc(a).name) ? orderIdx.get(getToolNameAndDesc(a).name) : 9999
+      const ib = orderIdx.has(getToolNameAndDesc(b).name) ? orderIdx.get(getToolNameAndDesc(b).name) : 9999
+      return ia - ib
+    })
+  }
+  const promotedTail = []
+  if (Array.isArray(promotedTailNames) && promotedTailNames.length > 0) {
+    for (const nm of promotedTailNames) {
+      if (promotedMap.has(nm)) promotedTail.push(promotedMap.get(nm))
+    }
   }
   deferredList.sort((a, b) => a.info.name.localeCompare(b.info.name))
   const grouped = new Map()
@@ -961,7 +1097,7 @@ export function buildLazyToolProxy (tools, { coreTools = DEFAULT_LAZY_CORE_TOOLS
       },
     },
   }
-  const proxyTools = [...coreList, searchToolDef, callToolDef]
+  const proxyTools = [...coreList, searchToolDef, callToolDef, ...promotedTail]
   let newChars = catalogText.length
   for (let i = 0; i < proxyTools.length; i++) newChars += cachedToolSize(proxyTools[i]) + 1
   const out = {
@@ -972,8 +1108,9 @@ export function buildLazyToolProxy (tools, { coreTools = DEFAULT_LAZY_CORE_TOOLS
     savedChars: Math.max(0, origChars - newChars),
     deferredCount: deferredList.length,
     coreCount: coreList.length,
+    promotedCount: promotedTail.length,
   }
-  lruSet(lazyProxyCache, cacheKey, out)
+  if (cacheKey) lruSet(lazyProxyCache, cacheKey, out)
   return out
 }
 
@@ -1102,6 +1239,7 @@ export function createLazyToolStreamTranslator (deferredMap) {
         try { args = JSON.parse(s.argsBuf || '{}') } catch { args = {} }
         searchCalls.push({ id: s.id || `call_search_${idx}`, args })
         s.buffered = false
+        s.heldChunks.length = 0
         continue
       }
       if (s.name === LAZY_CALL_TOOL) {
@@ -1110,18 +1248,20 @@ export function createLazyToolStreamTranslator (deferredMap) {
           translated += 1
           out.push(`data: ${JSON.stringify({
             ...baseMeta,
-            choices: [{ index: 0, delta: { tool_calls: [{ index: idx, id: s.id, type: 'function', function: { name: real.name, arguments: real.arguments } }] }, finish_reason: null }],
+            choices: [{ index: 0, delta: { tool_calls: [{ index: idx, id: s.id, type: s.type || 'function', function: { name: real.name, arguments: real.arguments } }] }, finish_reason: null }],
           })}\n\n`)
           s.buffered = false
+          s.heldChunks.length = 0
           continue
         }
       }
       // Fallback: flush raw held chunks if unparseable / unknown tool
       out.push(`data: ${JSON.stringify({
         ...baseMeta,
-        choices: [{ index: 0, delta: { tool_calls: [{ index: idx, id: s.id, type: 'function', function: { name: s.name, arguments: s.argsBuf } }] }, finish_reason: null }],
+        choices: [{ index: 0, delta: { tool_calls: [{ index: idx, id: s.id, type: s.type || 'function', function: { name: s.name, arguments: s.argsBuf } }] }, finish_reason: null }],
       })}\n\n`)
       s.buffered = false
+      s.heldChunks.length = 0
     }
     return out
   }
@@ -1142,15 +1282,25 @@ export function createLazyToolStreamTranslator (deferredMap) {
           const idx = Number.isInteger(tc.index) ? tc.index : 0
           let s = slots.get(idx)
           if (!s) {
-            s = { id: '', name: '', argsBuf: '', buffered: false }
+            s = { id: '', type: 'function', name: '', argsBuf: '', buffered: false, heldChunks: [] }
             slots.set(idx, s)
           }
           if (tc.id) s.id = tc.id
+          if (tc.type) s.type = tc.type
           if (tc.function?.name) s.name += tc.function.name
           if (tc.function?.arguments) s.argsBuf += tc.function.arguments
-          if (s.name === LAZY_CALL_TOOL || s.name === LAZY_SEARCH_TOOL) {
+          const couldBeLazy = s.name.length > 0 && (LAZY_CALL_TOOL.startsWith(s.name) || LAZY_SEARCH_TOOL.startsWith(s.name))
+          if (couldBeLazy) {
             s.buffered = true
+            s.heldChunks.push(tc)
           } else {
+            if (s.buffered) {
+              s.buffered = false
+              if (s.heldChunks.length) {
+                keepTcs.push(...s.heldChunks)
+                s.heldChunks.length = 0
+              }
+            }
             keepTcs.push(tc)
           }
         }
@@ -1287,21 +1437,45 @@ const SYMBOL_RES = [
   /^\s*(?:pub\s+)?(?:struct|enum|trait)\s+([A-Za-z0-9_]+)/,
 ]
 
+const repoScanCache = new Map()
+const MAX_REPO_SCAN_CACHE = 2000
+const REL_IMPORT_RE = /(?:from\s+['"](\.[^'"]+)['"]|require\s*\(\s*['"](\.[^'"]+)['"]\s*\))/g
+
+export function clearRepoMapCache () {
+  repoScanCache.clear()
+}
+
+function resolveRelImport (fromRel, spec, relSet) {
+  const clean = String(spec || '').split('?')[0].split('#')[0]
+  if (!clean.startsWith('.')) return ''
+  const parts = fromRel.split('/')
+  parts.pop()
+  for (const seg of clean.split('/')) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') parts.pop()
+    else parts.push(seg)
+  }
+  const base = parts.join('/')
+  const cands = [base, `${base}.js`, `${base}.mjs`, `${base}.ts`, `${base}.tsx`, `${base}.jsx`, `${base}/index.js`, `${base}/index.ts`]
+  for (const c of cands) {
+    if (relSet.has(c)) return c
+  }
+  return ''
+}
+
 export function buildRepoMap (rootDir, { maxFiles = 120, maxSymbolsPerFile = 12, maxChars = 6000 } = {}) {
   const root = resolve(String(rootDir || '.'))
-  if (!existsSync(root)) return { ok: false, error: `目录不存在：${root}`, map: '', files: 0, symbols: 0 }
+  if (!existsSync(root)) return { ok: false, error: `目录不存在：${root}`, map: '', files: 0, symbols: 0, cachedFiles: 0 }
   const limitFiles = Math.max(10, Math.min(MAX_REPO_FILES, Number(maxFiles) || 120))
-  const lines = []
-  let fileCount = 0
-  let symCount = 0
-  let usedChars = 0
+  const collected = []
+  let cachedFiles = 0
 
   const walk = (dir) => {
-    if (fileCount >= limitFiles || usedChars >= maxChars) return
+    if (collected.length >= limitFiles * 2) return
     let entries = []
     try { entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)) } catch { return }
     for (const ent of entries) {
-      if (fileCount >= limitFiles || usedChars >= maxChars) return
+      if (collected.length >= limitFiles * 2) return
       if (ent.name.startsWith('.') && ent.name !== '.env.example') continue
       const full = join(dir, ent.name)
       if (ent.isDirectory()) {
@@ -1315,6 +1489,13 @@ export function buildRepoMap (rootDir, { maxFiles = 120, maxSymbolsPerFile = 12,
       let st
       try { st = statSync(full) } catch { continue }
       if (st.size > MAX_FILE_READ_BYTES) continue
+      const rel = relative(root, full).split(sep).join('/')
+      const cached = repoScanCache.get(full)
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        cachedFiles += 1
+        collected.push({ full, rel, syms: cached.syms, relImports: cached.relImports })
+        continue
+      }
       let text = ''
       try { text = readFileSync(full, 'utf8') } catch { continue }
       const syms = []
@@ -1330,17 +1511,58 @@ export function buildRepoMap (rootDir, { maxFiles = 120, maxSymbolsPerFile = 12,
         }
         if (syms.length >= maxSymbolsPerFile) break
       }
-      const rel = relative(root, full).split(sep).join('/')
-      const entry = syms.length ? `${rel}: ${syms.join(', ')}` : rel
-      if (usedChars + entry.length + 1 > maxChars) break
-      lines.push(entry)
-      usedChars += entry.length + 1
-      fileCount += 1
-      symCount += syms.length
+      const relImports = []
+      const seenImp = new Set()
+      REL_IMPORT_RE.lastIndex = 0
+      let im
+      while ((im = REL_IMPORT_RE.exec(text)) !== null) {
+        const spec = im[1] || im[2] || ''
+        if (spec && !seenImp.has(spec)) {
+          seenImp.add(spec)
+          relImports.push(spec)
+        }
+      }
+      if (repoScanCache.size >= MAX_REPO_SCAN_CACHE) {
+        const oldest = repoScanCache.keys().next().value
+        if (oldest !== undefined) repoScanCache.delete(oldest)
+      }
+      repoScanCache.set(full, { mtimeMs: st.mtimeMs, size: st.size, syms, relImports })
+      collected.push({ full, rel, syms, relImports })
     }
   }
   walk(root)
-  return { ok: true, root, map: lines.join('\n'), files: fileCount, symbols: symCount }
+
+  // 计算 import-graph 被引用中心度（PageRank 轻量近似：in-degree 提权）
+  const relSet = new Set(collected.map((c) => c.rel))
+  const inDegree = new Map()
+  for (const item of collected) {
+    for (const spec of item.relImports) {
+      const target = resolveRelImport(item.rel, spec, relSet)
+      if (target && target !== item.rel) {
+        inDegree.set(target, (inDegree.get(target) || 0) + 1)
+      }
+    }
+  }
+  collected.sort((a, b) => {
+    const da = (inDegree.get(a.rel) || 0) * 10 + (/(?:^|\/)(?:index|main|app|core)\.[a-z]+$/i.test(a.rel) ? 3 : 0) - a.rel.split('/').length
+    const db = (inDegree.get(b.rel) || 0) * 10 + (/(?:^|\/)(?:index|main|app|core)\.[a-z]+$/i.test(b.rel) ? 3 : 0) - b.rel.split('/').length
+    return (db - da) || a.rel.localeCompare(b.rel)
+  })
+
+  const lines = []
+  let fileCount = 0
+  let symCount = 0
+  let usedChars = 0
+  for (const item of collected) {
+    if (fileCount >= limitFiles || usedChars >= maxChars) break
+    const entry = item.syms.length ? `${item.rel}: ${item.syms.join(', ')}` : item.rel
+    if (usedChars + entry.length + 1 > maxChars) break
+    lines.push(entry)
+    usedChars += entry.length + 1
+    fileCount += 1
+    symCount += item.syms.length
+  }
+  return { ok: true, root, map: lines.join('\n'), files: fileCount, symbols: symCount, cachedFiles }
 }
 
 /* ───────── 6) MEMORY.md / 全局规则文件只读审计 ───────── */
@@ -1622,6 +1844,7 @@ export function createTokenSaver ({
     lastCacheDecision: null,
     lastRouteHint: null,
     extractiveCompressed: 0,
+    fileReadDedupCount: 0,
     toolsRemoved: 0,
     schemaSlimSavedChars: 0,
     lazyProxyActiveCount: 0,
@@ -1643,7 +1866,7 @@ export function createTokenSaver ({
   const PERSISTED_STAT_KEYS = [
     'requestsSeen', 'inputTokensBeforeEst', 'savedCharsTotal', 'savedTokensEst',
     'cliCompressed', 'obsFolded', 'blocksFolded', 'cacheGuardBlocked', 'cacheSavedEstTokens',
-    'extractiveCompressed', 'toolsRemoved', 'schemaSlimSavedChars',
+    'extractiveCompressed', 'fileReadDedupCount', 'toolsRemoved', 'schemaSlimSavedChars',
     'lazyProxyActiveCount', 'lazyDeferredCount', 'lazyToolSearches', 'lazyProxyCalls',
     'orchSwitchesSuppressed', 'compactCount', 'lastToolsCount', 'lastToolsTokensEst',
     'lastInputTokensBeforeEst', 'lastSavedTokensEst', 'lastSavedRatioPct',
@@ -1877,10 +2100,13 @@ export function createTokenSaver ({
       lastToolsTokensEst: 0,
       lastEstTokens: 0,
       lastRawMessages: null,
+      lastCheckpointId: '',
       prevMsgHashes: [],
       foldedMap: new Map(),
       compressedCache: new Map(),
       deferredMap: new Map(),
+      pinnedCoreOrder: null,
+      promotedTailTools: [],
       seenToolCallIds: new Set(),
       autoCompactInFlight: false,
       lastAlertAt: { session: 0, prefix: 0, route: 0 },
@@ -1942,10 +2168,31 @@ export function createTokenSaver ({
     return alert
   }
 
+  function buildMessageMetaSuffix (m) {
+    if (!m || typeof m !== 'object') return ''
+    const extras = []
+    if (m.tool_call_id) extras.push(`tcid:${m.tool_call_id}`)
+    if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+      extras.push(`tcs:${JSON.stringify(m.tool_calls)}`)
+    }
+    if (Array.isArray(m.content)) {
+      const nonText = []
+      for (const p of m.content) {
+        if (!p || typeof p !== 'object' || p.type === 'text') continue
+        const u = typeof p.image_url === 'string' ? p.image_url : (p.image_url?.url || p.url || '')
+        const src = p.source?.data ? `b64:${p.source.media_type || ''}:${p.source.data.length}:${sha256Short(p.source.data)}` : ''
+        nonText.push(`${p.type || 'part'}:${u ? sha256Short(u) : src}`)
+      }
+      if (nonText.length) extras.push(`nt:${nonText.join(',')}`)
+    }
+    return extras.length ? `\0${extras.join('|')}` : ''
+  }
+
   function hashMessages (msgs) {
     return (Array.isArray(msgs) ? msgs : []).map((m) => {
       const txt = extractMessageText(m?.content)
-      return { role: String(m?.role || ''), hash: sha256Short(`${m?.role || ''}\0${txt}`), chars: txt.length }
+      const meta = buildMessageMetaSuffix(m)
+      return { role: String(m?.role || ''), hash: sha256Short(`${m?.role || ''}\0${txt}${meta}`), chars: txt.length }
     })
   }
 
@@ -2061,6 +2308,7 @@ export function createTokenSaver ({
         profile.toolGroups[grp].callsCount += 1
       }
     }
+    const prevToolsCount = sess.lastToolsCount
     sess.updatedAt = Date.now()
     sess.lastToolsCount = toolStats.count
     sess.lastToolsTokensEst = toolStats.tokensEst
@@ -2109,8 +2357,8 @@ export function createTokenSaver ({
         stats.prefixChanges += 1
         const reason = sess.lastModel !== modelId
           ? `模型从 ${sess.lastModel} 切至 ${modelId}`
-          : (sess.lastToolsCount !== toolStats.count
-            ? `工具数从 ${sess.lastToolsCount} 变为 ${toolStats.count}`
+          : (prevToolsCount !== toolStats.count
+            ? `工具数从 ${prevToolsCount} 变为 ${toolStats.count}`
             : '系统提示词前缀发生变动')
         const a = pushAlert('prefix', sKey, `前缀变动（${reason}），可能打穿 KV 缓存`, '尽量固定模型与 MCP 工具表，避免中途修改全局规则；若正在使用双模型编排可在编排页确认当前预设。')
         if (a) createdAlerts.push(a)
@@ -2149,6 +2397,8 @@ export function createTokenSaver ({
 
     // 阶段 0：应用已锚定的网关 Compact 检查点（严格校验前缀哈希，零重复摘要）
     const cp = checkpoints.get(sKey)
+    let appliedCpId = ''
+    let cpShrinkDelta = 0
     if (cp && Array.isArray(workingMsgs) && workingMsgs.length > cp.cutCount) {
       const earlySlice = workingMsgs.slice(cp.sysEnd || 0, cp.cutCount)
       const sliceHash = sha256Short(earlySlice.map((m) => `${m?.role || ''}\0${extractMessageText(m?.content)}`).join('\n'))
@@ -2168,10 +2418,15 @@ export function createTokenSaver ({
           ckptAsst,
           ...workingMsgs.slice(cp.cutCount),
         ]
+        appliedCpId = cp.id
+        cpShrinkDelta = earlySlice.length - 2
         savedChars += Math.max(0, beforeChars - cp.summaryText.length)
         modified = true
       }
     }
+    const checkpointInvalidated = sess.lastCheckpointId !== appliedCpId
+    const prevCheckpointId = sess.lastCheckpointId
+    sess.lastCheckpointId = appliedCpId
 
     // 可选：超过阈值自动异步触发 Compact 检查点（不阻塞当前请求）
     if (
@@ -2209,8 +2464,13 @@ export function createTokenSaver ({
         const lz = buildLazyToolProxy(workingTools, {
           coreTools: config.lazyCoreTools,
           threshold: config.lazyThreshold,
+          pinOrder: config.pinToolOrder !== false ? sess.pinnedCoreOrder : null,
+          promotedTailNames: config.pinToolOrder !== false ? sess.promotedTailTools : null,
         })
         if (lz.active) {
+          if (config.pinToolOrder !== false && !sess.pinnedCoreOrder) {
+            sess.pinnedCoreOrder = lz.tools.slice(0, lz.coreCount).map((t) => getToolNameAndDesc(t).name).filter(Boolean)
+          }
           sess.deferredMap = lz.deferredMap
           workingTools = lz.tools
           savedChars += lz.savedChars
@@ -2262,7 +2522,10 @@ export function createTokenSaver ({
     let freshSavedChars = 0
     let freshCliCount = 0
     let freshExtCount = 0
-    const prevLen = sess.prevMsgHashes.length
+    const prevLen = (appliedCpId && prevCheckpointId !== appliedCpId)
+      ? Math.max(0, sess.prevMsgHashes.length - cpShrinkDelta)
+      : (checkpointInvalidated ? 0 : sess.prevMsgHashes.length)
+    const cacheAlreadyBroken = prefixChanged || isColdModelLane || checkpointInvalidated
     if ((config.cliCompressMode === 'smart' || config.extractiveCompressEnabled) && Array.isArray(workingMsgs) && workingMsgs.length) {
       let msgChanged = false
       const mapped = workingMsgs.map((m, idx) => {
@@ -2272,6 +2535,8 @@ export function createTokenSaver ({
         const origHash = sha256Short(txt)
         if (sess.compressedCache.has(origHash)) {
           const cached = sess.compressedCache.get(origHash)
+          sess.compressedCache.delete(origHash)
+          sess.compressedCache.set(origHash, cached)
           if (cached !== txt) {
             freshSavedChars += Math.max(0, txt.length - cached.length)
             msgChanged = true
@@ -2280,7 +2545,7 @@ export function createTokenSaver ({
           return m
         }
         // 已在历史前缀里且未经压缩的旧工具输出：留给阶段 B 的缓存盈亏保护来决策，不偷改前缀
-        if (config.cacheGuardEnabled && idx < prevLen && !prefixChanged && !isColdModelLane) return m
+        if (config.cacheGuardEnabled && idx < prevLen && !cacheAlreadyBroken) return m
         let cur = txt
         let localSaved = 0
         if (config.cliCompressMode === 'smart' && cur.length >= config.cliCompressThresholdChars) {
@@ -2291,7 +2556,12 @@ export function createTokenSaver ({
           const r = extractiveCompressText(cur, '', config.extractiveMaxChars)
           if (r.changed) { cur = r.text; localSaved += r.savedChars; freshExtCount += 1 }
         }
-        if (sess.compressedCache.size < 300) sess.compressedCache.set(origHash, cur)
+        if (sess.compressedCache.has(origHash)) sess.compressedCache.delete(origHash)
+        else if (sess.compressedCache.size >= 300) {
+          const oldest = sess.compressedCache.keys().next().value
+          if (oldest !== undefined) sess.compressedCache.delete(oldest)
+        }
+        sess.compressedCache.set(origHash, cur)
         if (localSaved > 0) {
           freshSavedChars += localSaved
           msgChanged = true
@@ -2304,6 +2574,18 @@ export function createTokenSaver ({
         savedChars += freshSavedChars
         stats.cliCompressed += freshCliCount
         stats.extractiveCompressed += freshExtCount
+        modified = true
+      }
+    }
+
+    // 阶段 A2：重复读文件智能去重（仅对尾部新消息生效，零破前缀缓存）
+    if (config.fileReadDedupEnabled && Array.isArray(workingMsgs) && workingMsgs.length >= 2) {
+      const skipBefore = (config.cacheGuardEnabled && !cacheAlreadyBroken) ? prevLen : 0
+      const dd = deduplicateFileReadMessages(workingMsgs, { skipBeforeIdx: skipBefore })
+      if (dd.changed) {
+        workingMsgs = dd.messages
+        savedChars += dd.savedChars
+        stats.fileReadDedupCount = (Number(stats.fileReadDedupCount) || 0) + dd.dedupCount
         modified = true
       }
     }
@@ -2325,7 +2607,7 @@ export function createTokenSaver ({
           candidateMessages: fm.messages,
           discountRatio: config.cacheHitDiscountRatio,
           maxPaybackTurns: config.cachePaybackTurns,
-          cacheAlreadyBroken: prefixChanged || isColdModelLane,
+          cacheAlreadyBroken,
         })
         stats.lastCacheDecision = {
           action: (config.cacheGuardEnabled && !decision.allow) ? 'block' : 'allow',
@@ -2385,7 +2667,7 @@ export function createTokenSaver ({
     if (nextMessages !== nextPayload.messages) {
       nextPayload = { ...nextPayload, messages: nextMessages }
     }
-    const needMsgHashes = config.obsMaskMode === 'fold-old' || config.cliCompressMode === 'smart' || config.extractiveCompressEnabled
+    const needMsgHashes = config.obsMaskMode === 'fold-old' || config.cliCompressMode === 'smart' || config.extractiveCompressEnabled || config.fileReadDedupEnabled
     if (needMsgHashes) {
       sess.prevMsgHashes = precomputedHashes || hashMessages(nextMessages)
     } else if (sess.prevMsgHashes.length) {
@@ -2843,6 +3125,7 @@ export function createTokenSaver ({
     stats.lastCacheDecision = null
     stats.lastRouteHint = null
     stats.extractiveCompressed = 0
+    stats.fileReadDedupCount = 0
     stats.toolsRemoved = 0
     stats.schemaSlimSavedChars = 0
     stats.lazyProxyActiveCount = 0
@@ -2888,7 +3171,19 @@ export function createTokenSaver ({
     deleteMemo,
     listMemo,
     getDeferredTools,
-    searchDeferredTools: (sessionKey, query, limit) => searchDeferredTools(getDeferredTools(sessionKey), query, limit),
+    searchDeferredTools: (sessionKey, query, limit) => {
+      const res = searchDeferredTools(getDeferredTools(sessionKey), query, limit)
+      if (config.pinToolOrder !== false && Array.isArray(res?.tools) && res.tools.length) {
+        const st = ensureSession(String(sessionKey || 'default').slice(0, 120))
+        for (const t of res.tools) {
+          const nm = String(t?.name || '').trim()
+          if (nm && !st.promotedTailTools.includes(nm) && st.promotedTailTools.length < 12) {
+            st.promotedTailTools.push(nm)
+          }
+        }
+      }
+      return res
+    },
     recordLazyActivity,
     getCompactPreview,
     runCompactCheckpoint,

@@ -781,6 +781,7 @@ export const PROVIDER_CATALOG = [
     "stage": "experimental",
     "network": "proxy",
     "authKind": "gateway",
+    "allowLoopback": true,
     "highlight": "50免费额度/月",
     "subscribeUrl": "https://kiro.dev",
     "pricing": {

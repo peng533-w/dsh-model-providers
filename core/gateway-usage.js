@@ -259,7 +259,11 @@ export function createGatewayUsageRecorder ({
         updatedAt: new Date().toISOString(),
         recs: merged,
       }, { keepBak: false })
-    }).catch(() => {}).finally(() => {
+    }).catch(() => {
+      const retryBatch = batch.length > 500 ? batch.slice(-500) : batch
+      pending = retryBatch.concat(pending)
+      if (pending.length > maxRecs) pending.splice(0, pending.length - maxRecs)
+    }).finally(() => {
       flushing = []
       if (activeFlush === run) activeFlush = null
     })

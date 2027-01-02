@@ -14,10 +14,9 @@
 import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
 import { writeFile, unlink } from 'node:fs/promises'
-import { lookup as dnsLookup } from 'node:dns/promises'
-import { isIP } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { guardOutboundUrl } from './net-guard.js'
 
 const MAX_REMOTE_IMAGE_BYTES = 12 * 1024 * 1024
 const MAX_REDIRECTS = 3
@@ -236,80 +235,14 @@ export const VISION_ENGINE_MAP = Object.freeze(Object.fromEntries(VISION_ENGINE_
 export const DEFAULT_VISION_ENGINE_ORDER = Object.freeze(VISION_ENGINE_DEFS.map((d) => d.id))
 export const VALID_VISION_ROUTING_MODES = new Set(['gateway-first', 'engines-first', 'engines-only'])
 
-/* ───────── SSRF 防护与 IP 判定 ───────── */
-
-function isPrivateIPv4 (ip) {
-  const parts = String(ip).split('.').map((n) => Number(n))
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true
-  const [a, b] = parts
-  if (a === 0 || a === 10 || a === 127) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (a >= 224) return true
-  return false
-}
-
-function isPrivateIPv6 (ip) {
-  const s = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
-  if (!s) return true
-  if (s === '::' || s === '::1') return true
-  const v4m = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(s)
-  if (v4m) return isPrivateIPv4(v4m[1])
-  const v4h = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(s)
-  if (v4h) {
-    const hi = parseInt(v4h[1], 16)
-    const lo = parseInt(v4h[2], 16)
-    return isPrivateIPv4(`${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`)
-  }
-  if (s.startsWith('fc') || s.startsWith('fd')) return true
-  if (/^fe[89ab]/i.test(s)) return true
-  if (s.startsWith('ff')) return true
-  return false
-}
-
-function isPrivateIp (ip) {
-  const fam = isIP(String(ip || '').replace(/^\[|\]$/g, ''))
-  if (fam === 4) return isPrivateIPv4(ip)
-  if (fam === 6) return isPrivateIPv6(ip)
-  return false
-}
+/* ───────── SSRF 防护（复用 core/net-guard.js，DNS 失败默认拒绝） ───────── */
 
 export async function guardOutboundVisionUrl (rawUrl, { allowPrivate = false } = {}) {
-  let u
-  try {
-    u = new URL(String(rawUrl || '').trim())
-  } catch {
-    throw new Error('无效的 URL')
+  const res = await guardOutboundUrl(rawUrl, { allowPrivate })
+  if (!res.ok) {
+    throw new Error(res.message || '已阻止访问不安全的目标地址')
   }
-  if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-    throw new Error(`不允许的协议：${u.protocol}`)
-  }
-  if (u.username || u.password) {
-    throw new Error('URL 不允许包含明文凭据')
-  }
-  if (allowPrivate) return u.toString()
-  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
-    throw new Error('已阻止访问本机/内网地址（如需使用自建服务请打开对应内网开关）')
-  }
-  if (isIP(host)) {
-    if (isPrivateIp(host)) throw new Error('已阻止访问内网/回环/元数据 IP')
-    return u.toString()
-  }
-  let records = []
-  try {
-    records = await dnsLookup(host, { all: true, verbatim: true })
-  } catch {
-    return u.toString()
-  }
-  for (const rec of records) {
-    if (rec?.address && isPrivateIp(rec.address)) {
-      throw new Error(`域名 ${host} 解析到受限内网 IP，已阻止访问`)
-    }
-  }
-  return u.toString()
+  return res.url.toString()
 }
 
 /* ───────── 配置标准化与 Key 复用 ───────── */
@@ -780,6 +713,7 @@ export function createVisionEngines ({ readSecrets = null, fetchImpl = globalThi
             },
           ],
         }),
+        redirect: 'error',
         signal: t.signal,
       })
       const raw = await resp.text().catch(() => '')
@@ -923,6 +857,7 @@ export function createVisionEngines ({ readSecrets = null, fetchImpl = globalThi
               { role: 'user', content: prompt, images: [img.base64] },
             ],
           }),
+          redirect: 'error',
           signal: t.signal,
         })
         const raw = await resp.text().catch(() => '')
@@ -952,6 +887,7 @@ export function createVisionEngines ({ readSecrets = null, fetchImpl = globalThi
             image: img.base64,
             image_base64: img.base64,
           }),
+          redirect: 'error',
           signal: t.signal,
         })
         const raw = await resp.text().catch(() => '')

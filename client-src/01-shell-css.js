@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
     const h = React.createElement
 
-    const PLUGIN_VERSION = '1.24.0'
+    const PLUGIN_VERSION = '1.25.0'
     const isPageHidden = () => typeof document !== 'undefined' && document.hidden === true
 
     /* ───────── 跨组件跳转（积分/编排弹窗 → 设置详情页） ───────── */
@@ -237,6 +237,99 @@ window.__ModuleLoader__.load({
         throw e
       }
       return j
+    }
+
+    /* ───────── 单流 SSE 实时事件总线（VM 安全降级） ───────── */
+    const dmpSseSubs = new Set()
+    let dmpSseAbort = null
+    let dmpSseRunning = false
+    let dmpSseRetryTimer = null
+    let dmpSse403Count = 0
+    function canUseDmpSse () {
+      return typeof window !== 'undefined'
+        && typeof fetch === 'function'
+        && typeof AbortController !== 'undefined'
+        && typeof ReadableStream !== 'undefined'
+        && typeof TextDecoder !== 'undefined'
+        && typeof setInterval === 'function'
+        && !window.__DMP_DISABLE_SSE__
+    }
+    function stopDmpSse () {
+      if (dmpSseRetryTimer) { clearTimeout(dmpSseRetryTimer); dmpSseRetryTimer = null }
+      if (dmpSseAbort) { try { dmpSseAbort.abort() } catch { /* ignore */ } dmpSseAbort = null }
+      dmpSseRunning = false
+      dmpSse403Count = 0
+    }
+    function startDmpSse () {
+      if (!canUseDmpSse() || dmpSseRunning || dmpSseSubs.size === 0) return
+      dmpSseRunning = true
+      let quickRetry = false
+      const ctrl = new AbortController()
+      dmpSseAbort = ctrl
+      fetch('/api-model-providers/events', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-model-providers-token': token },
+        credentials: 'same-origin',
+        body: '{}',
+        signal: ctrl.signal,
+      }).then(async (resp) => {
+        if (resp && resp.status === 403) {
+          if (dmpSse403Count < 3) {
+            dmpSse403Count += 1
+            await refreshToken().catch(() => {})
+            quickRetry = true
+          }
+          return
+        }
+        if (!resp || !resp.ok || !resp.body || typeof resp.body.getReader !== 'function') throw new Error('sse_unavailable')
+        dmpSse403Count = 0
+        const reader = resp.body.getReader()
+        const dec = new TextDecoder()
+        let buf = ''
+        while (dmpSseSubs.size > 0 && !ctrl.signal.aborted) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buf += dec.decode(value, { stream: true })
+          const lines = buf.split(/\r?\n/)
+          buf = lines.pop() || ''
+          for (const line of lines) {
+            const t = line.trim()
+            if (!t.startsWith('data:')) continue
+            const raw = t.slice(5).trim()
+            if (!raw) continue
+            try {
+              const evt = JSON.parse(raw)
+              if (!evt || !evt.topic || evt.topic === 'connected') continue
+              for (const sub of Array.from(dmpSseSubs)) {
+                if (!sub.topics || sub.topics.has(evt.topic)) {
+                  try { sub.handler(evt) } catch { /* ignore */ }
+                }
+              }
+            } catch { /* ignore malformed frame */ }
+          }
+        }
+      }).catch(() => {}).finally(() => {
+        if (dmpSseAbort === ctrl) dmpSseAbort = null
+        dmpSseRunning = false
+        if (dmpSseSubs.size > 0 && canUseDmpSse()) {
+          if (dmpSseRetryTimer) clearTimeout(dmpSseRetryTimer)
+          dmpSseRetryTimer = setTimeout(() => {
+            dmpSseRetryTimer = null
+            if (dmpSseSubs.size > 0) startDmpSse()
+          }, quickRetry ? 250 : 5000)
+        }
+      })
+    }
+    function subscribeDmpEvents (topics, handler) {
+      if (typeof handler !== 'function') return () => {}
+      const topicSet = Array.isArray(topics) && topics.length ? new Set(topics) : null
+      const sub = { topics: topicSet, handler }
+      dmpSseSubs.add(sub)
+      if (canUseDmpSse()) startDmpSse()
+      return () => {
+        dmpSseSubs.delete(sub)
+        if (dmpSseSubs.size === 0) stopDmpSse()
+      }
     }
 
     /* ───────── 样式表 ───────── */

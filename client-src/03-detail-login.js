@@ -384,6 +384,8 @@
       const [session, setSession] = useState(null)
       const [webMode, setWebMode] = useState('')
       const [acct, setAcct] = useState(null)
+      const [quota, setQuota] = useState(null)
+      const [quotaBusy, setQuotaBusy] = useState(false)
       const [pendingConfirm, setPendingConfirm] = useState(null)
       const path = '/' + (kind === 'channel' ? 'channels' : 'sources') + '/' + encodeURIComponent(id) + '/auth-methods'
       const ch = CHANNEL_MAP[id]
@@ -394,9 +396,21 @@
         api('GET', path).then((r) => { if (alive) setAm(r) }).catch((e) => { if (alive) setError(e.message) })
         if (kind === 'channel') {
           api('POST', '/channel/load', { id }).then((r) => { if (alive) setAcct(r) }).catch(() => {})
+        } else {
+          api('GET', '/sources/' + encodeURIComponent(id) + '/quota' + (reloadKey > 0 ? '?refresh=1' : '')).then((r) => { if (alive) setQuota(r) }).catch(() => {})
         }
         return () => { alive = false }
       }, [path, reloadKey, reloadVersion, id, kind])
+
+      const refreshQuota = async () => {
+        if (quotaBusy || kind === 'channel') return
+        setQuotaBusy(true)
+        try {
+          const r = await api('GET', '/sources/' + encodeURIComponent(id) + '/quota?refresh=1')
+          setQuota(r)
+        } catch { /* keep old quota */ }
+        finally { setQuotaBusy(false) }
+      }
 
       // OAuth 会话自动轮询
       useEffect(() => {
@@ -546,19 +560,85 @@
         h('div', { className: 'dmp-section-title' }, h('span', null, title), h('span', { className: 'dmp-grow' }), extra),
         h('div', { className: 'dmp-section-body' }, ...children))
 
+      const creditExpiry = kind === 'channel' ? channelCreditExpiry(acct, info?.credits) : null
+      const expiryColor = creditExpiry?.hoursLeft != null
+        ? (creditExpiry.hoursLeft <= 24 ? 'var(--dmp-bad)' : creditExpiry.hoursLeft <= 168 ? 'var(--dmp-warn)' : undefined)
+        : undefined
+      const fmtMoney = (amt, cur) => {
+        if (amt == null || !Number.isFinite(Number(amt))) return '—'
+        const sym = cur === 'CNY' ? '¥' : cur === 'USD' ? '$' : ''
+        return sym + Number(amt).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + (sym ? '' : (cur ? ' ' + cur : ''))
+      }
+      const statItems = [
+        { lb: L('登录状态', 'Status'), val: statusText },
+        { lb: L('生效槽位', 'Active slot'), val: active === 'secondary' ? L('备用', 'Secondary') : L('主用', 'Primary') },
+        { lb: L('登录方式', 'Method'), val: activeSlot?.methodLabel || '—' },
+        { lb: L('账号数量', 'Accounts'), val: fmt(info?.accounts ?? (accList.length || (activeSlot?.configured ? 1 : 0))) },
+        { lb: L('可用模型', 'Models'), val: fmt(info?.models) },
+        { lb: L('剩余积分', 'Credits'), val: creditNum != null ? fmt(creditNum) : '—' },
+      ]
+      if (creditExpiry && (creditExpiry.amount != null || creditExpiry.expiryMs > 0)) {
+        statItems.push({
+          lb: L('即将到期积分', 'Expiring credits'),
+          val: creditExpiry.amount != null ? fmt(creditExpiry.amount) : '—',
+          color: expiryColor,
+          title: creditExpiry.tooltip || '',
+        })
+        statItems.push({
+          lb: L('到期时间', 'Expires at'),
+          val: creditExpiry.expiryMs > 0 ? formatExpiryShort(creditExpiry.expiryMs) : '—',
+          color: expiryColor,
+          title: creditExpiry.tooltip || '',
+        })
+      }
+      if (kind !== 'channel' && quota) {
+        if (quota.balance != null) {
+          const tipParts = []
+          if (quota.cashBalance != null) tipParts.push(L(`充值余额 ${fmtMoney(quota.cashBalance, quota.currency)}`, `Cash ${fmtMoney(quota.cashBalance, quota.currency)}`))
+          if (quota.voucherBalance != null) tipParts.push(L(`赠送/代金券 ${fmtMoney(quota.voucherBalance, quota.currency)}`, `Grant ${fmtMoney(quota.voucherBalance, quota.currency)}`))
+          if (quota.limit != null) tipParts.push(L(`上限 ${fmtMoney(quota.limit, quota.currency)}`, `Limit ${fmtMoney(quota.limit, quota.currency)}`))
+          if (quota.used != null) tipParts.push(L(`已用 ${fmtMoney(quota.used, quota.currency)}`, `Used ${fmtMoney(quota.used, quota.currency)}`))
+          statItems.push({
+            lb: L('账户余额', 'Balance'),
+            val: fmtMoney(quota.balance, quota.currency),
+            title: tipParts.join(' · ') || quota.note || '',
+          })
+        } else if (quota.isFreeTier) {
+          statItems.push({
+            lb: L('套餐层级', 'Tier'),
+            val: L('免费层级', 'Free tier'),
+            title: quota.note || '',
+          })
+        }
+        const rl = quota.rateLimit
+        if (rl?.remainingRequests != null) {
+          statItems.push({
+            lb: L('剩余请求次数', 'Remaining reqs'),
+            val: `${fmt(rl.remainingRequests)}${rl.limitRequests != null ? ' / ' + fmt(rl.limitRequests) : ''}${rl.resetRequests ? `（${rl.resetRequests} 后重置）` : ''}`,
+            title: rl.updatedAt ? L(`捕获于 ${new Date(rl.updatedAt).toLocaleTimeString()}`, `Captured ${new Date(rl.updatedAt).toLocaleTimeString()}`) : '',
+          })
+        }
+        if (rl?.remainingTokens != null) {
+          statItems.push({
+            lb: L('剩余 Token 额度', 'Remaining tokens'),
+            val: `${fmt(rl.remainingTokens)}${rl.limitTokens != null ? ' / ' + fmt(rl.limitTokens) : ''}${rl.resetTokens ? `（${rl.resetTokens} 后重置）` : ''}`,
+            title: rl.updatedAt ? L(`捕获于 ${new Date(rl.updatedAt).toLocaleTimeString()}`, `Captured ${new Date(rl.updatedAt).toLocaleTimeString()}`) : '',
+          })
+        }
+      }
+      const quotaNote = (kind !== 'channel' && quota)
+        ? (quota.error ? L(`余额查询失败：${quota.error}`, `Balance error: ${quota.error}`) : (quota.note || ''))
+        : ''
+
       return h('div', { className: 'dmp-account-page' },
         section(L('状态与用量', 'Status & usage'),
-          h(Tag, { text: active === 'secondary' ? L('当前：备用', 'Active: Secondary') : L('当前：主用', 'Active: Primary'), tone: 'accent' }),
-          h('div', { className: 'dmp-feat-grid' }, [
-            [L('登录状态', 'Status'), statusText],
-            [L('生效槽位', 'Active slot'), active === 'secondary' ? L('备用', 'Secondary') : L('主用', 'Primary')],
-            [L('登录方式', 'Method'), activeSlot?.methodLabel || '—'],
-            [L('账号数量', 'Accounts'), fmt(info?.accounts ?? (accList.length || (activeSlot?.configured ? 1 : 0)))],
-            [L('可用模型', 'Models'), fmt(info?.models)],
-            [L('剩余积分', 'Credits'), creditNum != null ? fmt(creditNum) : '—'],
-          ].map(([lb, val]) => h('div', { key: lb, className: 'dmp-feat-item' },
-            h('span', { className: 'dmp-feat-label' }, lb),
-            h('span', { className: 'dmp-feat-value' }, val)))),
+          h('div', { className: 'dmp-inline', style: { gap: 6 } },
+            kind !== 'channel' && quota?.supported ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: quotaBusy, onClick: () => void refreshQuota() }, quotaBusy ? L('查询中…', 'Checking…') : L('查余额', 'Check balance')) : null,
+            h(Tag, { text: active === 'secondary' ? L('当前：备用', 'Active: Secondary') : L('当前：主用', 'Active: Primary'), tone: 'accent' })),
+          h('div', { className: 'dmp-feat-grid' }, statItems.map((it) => h('div', { key: it.lb, className: 'dmp-feat-item', title: it.title || undefined },
+            h('span', { className: 'dmp-feat-label' }, it.lb),
+            h('span', { className: 'dmp-feat-value', style: it.color ? { color: it.color } : undefined }, it.val)))),
+          quotaNote ? h('p', { className: 'dmp-note', style: { marginTop: 8, marginBottom: 0, color: quota?.error ? 'var(--dmp-bad)' : undefined } }, quotaNote) : null,
           info?.pricing?.text ? h('p', { className: 'dmp-note', style: { marginTop: 8, marginBottom: 0 } }, info.pricing.text) : null),
 
         kind === 'channel' ? section(L('账号与登录', 'Accounts & sign-in'),
@@ -1117,11 +1197,15 @@
     /* 豆包工作（Doubao Work）官方 OpenAPI OAuth 对话面板（与网页 Cookie 签到互不干扰） */
     function DoubaoWorkCard ({ onChanged }) {
       const STORE_KEY = 'dmp-doubao-work-form'
+      const DEFAULT_LOOPBACK_URI = 'http://127.0.0.1:19836/oauth/doubao/callback'
+      const OPEN_PLATFORM_URL = 'https://open.doubao.com/'
+      const OPENAPI_DOC_URL = 'https://open.doubao.com/document/doubao-developer-guide/openapi-call-flow'
       const savedForm = (() => { try { return JSON.parse(localStorage.getItem(STORE_KEY) || '{}') || {} } catch { return {} } })()
       const [src, setSrc] = useState(null)
       const [appId, setAppId] = useState(savedForm.appId || '')
       const [appSecret, setAppSecret] = useState('')
       const [redirectUri, setRedirectUri] = useState(savedForm.redirectUri || '')
+      const [autoLoopback, setAutoLoopback] = useState(savedForm.autoLoopback !== false)
       const [catalog, setCatalog] = useState(true)
       const [offline, setOffline] = useState(false)
       const [authUrl, setAuthUrl] = useState('')
@@ -1134,19 +1218,33 @@
       const [busy, setBusy] = useState('')
       const [err, setErr] = useState('')
       const [msg, setMsg] = useState('')
+      const prevConfiguredRef = useRef(false)
+      const onChangedRef = useRef(onChanged)
+      onChangedRef.current = onChanged
 
       const load = useCallback(async () => {
         try {
           const st = await api('GET', '/original-accounts/status')
           const row = (st?.sources || []).find((s) => s.id === 'doubao') || null
+          if (row?.configured && !prevConfiguredRef.current && row?.loopback?.phase === 'done') {
+            setAppSecret(''); setCallbackUrl(''); setAuthUrl(''); setCatalogModels(null); setTestRes(null)
+            setMsg(L('官方 OAuth 授权已自动完成，现在可以刷新模型目录或测试默认助手了。', 'Doubao Work authorized automatically.'))
+            onChangedRef.current?.()
+          }
+          prevConfiguredRef.current = Boolean(row?.configured)
           setSrc(row)
           setChosen((row?.selected || []).map((m) => m.id))
         } catch (e) { setErr(e.message || String(e)) }
       }, [])
       useEffect(() => { void load() }, [load])
       useEffect(() => {
-        try { localStorage.setItem(STORE_KEY, JSON.stringify({ appId, redirectUri })) } catch { /* ignore */ }
-      }, [appId, redirectUri])
+        try { localStorage.setItem(STORE_KEY, JSON.stringify({ appId, redirectUri, autoLoopback })) } catch { /* ignore */ }
+      }, [appId, redirectUri, autoLoopback])
+      useEffect(() => {
+        if (!src?.loopback?.running || typeof setInterval !== 'function') return undefined
+        const id = setInterval(() => { void load() }, 1800)
+        return () => { if (typeof clearInterval === 'function') clearInterval(id) }
+      }, [src?.loopback?.running, load])
 
       const run = async (name, fn) => {
         setBusy(name); setErr(''); setMsg('')
@@ -1154,11 +1252,21 @@
       }
       const doAuthorize = () => run('authorize', async () => {
         if (!appId.trim() || !appSecret.trim() || !redirectUri.trim()) throw new Error(L('请先填写 App ID、App Secret 和已登记的回调地址', 'Fill App ID, App Secret and redirect URI first'))
-        const r = await api('POST', '/original-accounts/doubao/authorize', { appId: appId.trim(), appSecret: appSecret.trim(), redirectUri: redirectUri.trim(), catalog, offline })
+        const r = await api('POST', '/original-accounts/doubao/authorize', { appId: appId.trim(), appSecret: appSecret.trim(), redirectUri: redirectUri.trim(), catalog, offline, loopback: autoLoopback })
         if (!r?.url) throw new Error(L('未返回授权链接', 'No authorize URL returned'))
+        if (r.redirectUri && r.redirectUri !== redirectUri.trim()) setRedirectUri(r.redirectUri)
         setAuthUrl(r.url)
         try { openSafeUrl(r.url) } catch { /* ignore */ }
-        setMsg(L('已生成授权链接并尝试打开授权页；若未自动打开，请点击下方链接。授权后请把浏览器地址栏完整网址粘贴回来。', 'Authorize URL generated. After authorizing, paste the full redirected URL below.'))
+        await load()
+        setMsg(r.loopback
+          ? L('已在本机监听回调并打开官方授权页，在浏览器点同意后将自动完成换票（无需手工粘贴跳转网址）。', 'Listening locally and opened auth page; token exchange completes automatically.')
+          : (r.loopbackError || L('已生成授权链接并尝试打开授权页；若未自动打开，请点击下方链接。授权后请把浏览器地址栏完整网址粘贴回来。', 'Authorize URL generated. After authorizing, paste the full redirected URL below.')))
+      })
+      const doCancelLoopback = () => run('cancel', async () => {
+        await api('POST', '/original-accounts/doubao/cancel', {})
+        setAuthUrl('')
+        await load()
+        setMsg(L('已取消等待本机授权回调。', 'Loopback listener cancelled.'))
       })
       const doCallback = () => run('callback', async () => {
         if (!callbackUrl.trim()) throw new Error(L('请粘贴浏览器跳转后的完整回调网址（含 code 和 state）', 'Paste the full callback URL'))
@@ -1205,11 +1313,13 @@
         ...((src?.selected || []).map((m) => ({ id: m.id, name: (m.name || m.id) + '（' + m.id + '）' })))]
 
       return h('section', { className: 'dmp-section', style: { marginBottom: 12, border: '1px solid var(--dmp-line)' }, 'data-doubao-work': '1' },
-        h('div', { className: 'dmp-row', style: { alignItems: 'center' } },
+        h('div', { className: 'dmp-row', style: { alignItems: 'center', flexWrap: 'wrap', gap: 6 } },
           h('strong', null, L('豆包工作（官方 OpenAPI）', 'Doubao Work (Official OpenAPI)')),
           src ? h(Tag, { text: src.configured ? L('已授权', 'Authorized') : L('未授权', 'Not authorized'), tone: src.configured ? 'ok' : '' }) : null,
           src?.renewable ? h('span', { className: 'dmp-row-meta' }, L('可自动刷新令牌', 'Refreshable')) : null,
           h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', title: L('打开豆包开放平台创建应用、获取 App ID / App Secret、登记回调地址与权限', 'Open Doubao Open Platform console'), onClick: () => { try { openSafeUrl(OPEN_PLATFORM_URL) } catch (e) { setErr(e?.message || String(e)) } } }, L('打开开放平台', 'Open platform')),
+          h('button', { type: 'button', className: 'dmp-btn sm', title: L('查看豆包开放平台 OpenAPI 接入流程文档', 'Open Doubao OpenAPI guide'), onClick: () => { try { openSafeUrl(OPENAPI_DOC_URL) } catch (e) { setErr(e?.message || String(e)) } } }, L('接入文档', 'Docs')),
           h('button', { type: 'button', className: 'dmp-btn sm', disabled: !!busy, onClick: () => void run('load', load) }, L('刷新状态', 'Refresh'))),
         h('p', { className: 'dmp-note', style: { marginTop: 6 } },
           L('走豆包开放平台官方 Agent OpenAPI，与上方网页 Cookie 签到完全独立（授权存于 ~/.dsh/dsh-model/account-oauth/doubao/）。每次对话会在你的豆包工作里创建可见会话。', 'Uses official Doubao Open Platform Agent OpenAPI, independent of web-cookie check-in above.')),
@@ -1230,14 +1340,24 @@
           ? h('div', { style: { marginTop: 8, display: 'grid', gap: 8 } },
             h('div', { className: 'dmp-row', style: { gap: 8, flexWrap: 'wrap' } },
               h('input', { placeholder: 'App ID（client_id）', value: appId, onChange: (e) => setAppId(e.target.value), style: { minWidth: 200, flex: 1 } }),
-              h('input', { type: 'password', placeholder: 'App Secret（仅内存使用，不保存）', value: appSecret, onChange: (e) => setAppSecret(e.target.value), style: { minWidth: 220, flex: 1 }, autoComplete: 'off' })),
-            h('input', { placeholder: L('已登记的回调地址（HTTPS 或本机 http://127.0.0.1，不含查询参数）', 'Registered redirect URI (no query / hash)'), value: redirectUri, onChange: (e) => setRedirectUri(e.target.value) }),
+              h('input', { type: 'password', placeholder: offline ? L('App Secret（勾选自动刷新时随令牌存本机）', 'App Secret (saved locally for offline refresh)') : L('App Secret（仅内存换票使用，不保存）', 'App Secret (in-memory only, not saved)'), value: appSecret, onChange: (e) => setAppSecret(e.target.value), style: { minWidth: 220, flex: 1 }, autoComplete: 'off' })),
+            h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+              h('input', { placeholder: L('已登记的回调地址（HTTPS 或本机 http://127.0.0.1，不含查询参数）', 'Registered redirect URI (no query / hash)'), value: redirectUri, onChange: (e) => setRedirectUri(e.target.value), style: { flex: 1, minWidth: 240 } }),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: !!busy, onClick: () => setRedirectUri(DEFAULT_LOOPBACK_URI) }, L('填入默认本机回调', 'Use default localhost callback')),
+              h(CopyBtn, { text: redirectUri.trim() || DEFAULT_LOOPBACK_URI, label: L('复制回调地址', 'Copy redirect URI') })),
             h('div', { className: 'dmp-inline', style: { flexWrap: 'wrap', fontSize: 12 } },
               h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
                 h('input', { type: 'checkbox', checked: catalog, onChange: (e) => setCatalog(e.target.checked) }), L('包含模型目录读取权限 doubao:model:read', 'Request model catalog scope')),
               h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
                 h('input', { type: 'checkbox', checked: offline, onChange: (e) => setOffline(e.target.checked) }), L('申请自动刷新权限 offline_access（需应用已开通）', 'Request offline_access')),
+              h('label', { className: 'dmp-inline', style: { gap: 4, cursor: 'pointer' } },
+                h('input', { type: 'checkbox', checked: autoLoopback, onChange: (e) => setAutoLoopback(e.target.checked) }), L('本机自动接收授权回调（127.0.0.1 临时监听，免手工粘贴跳转网址）', 'Auto-receive localhost callback')),
               h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: !!busy, onClick: () => void doAuthorize() }, busy === 'authorize' ? L('生成中…', 'Generating…') : L('生成并打开官方授权页', 'Generate & open authorization'))),
+            src?.loopback?.running
+              ? h('div', { className: 'dmp-alert ok', style: { margin: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                h('span', null, src.loopback.message || L('正在等待本机授权回调…', 'Waiting for localhost callback…')),
+                h('button', { type: 'button', className: 'dmp-btn danger sm', disabled: !!busy, onClick: () => void doCancelLoopback() }, L('取消等待', 'Cancel')))
+              : null,
             authUrl
               ? h('div', { className: 'dmp-inline', style: { gap: 6, fontSize: 12 } },
                 h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { try { openSafeUrl(authUrl) } catch { /* ignore */ } } }, L('打开授权链接', 'Open auth link')),
@@ -1287,6 +1407,158 @@
         }) : null)
     }
 
+    /* 豆包工作 CDP 桥面板（纯 CDP 驱动网页工作模式，无需桌面端设备签名） */
+    function DoubaoCdpPanel () {
+      const [st, setSt] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [busyLabel, setBusyLabel] = useState('')
+      const [msg, setMsg] = useState('')
+      const [sel, setSel] = useState([])
+      const [pick, setPick] = useState('')
+      const [testBusy, setTestBusy] = useState(false)
+      const [testRes, setTestRes] = useState(null)
+
+      const apply = (doc) => {
+        if (!doc) return
+        setSt(doc)
+        if (Array.isArray(doc.models)) setSel(doc.models.filter((m) => m.selectedForDsh).map((m) => m.name))
+      }
+      useEffect(() => {
+        let alive = true
+        api('GET', '/providers/doubao-cdp/status')
+          .then((doc) => { if (alive) apply(doc) })
+          .catch(() => {})
+        return () => { alive = false }
+      }, [])
+      const refreshStatus = async () => {
+        const s = await api('GET', '/providers/doubao-cdp/status').catch(() => null)
+        if (s) apply(s)
+        return s
+      }
+      const openBrowser = async (opts) => {
+        const wantHeadless = typeof opts?.headless === 'boolean' ? opts.headless : Boolean(st?.headless)
+        const relaunch = opts?.relaunch === true
+        setBusy(true); setBusyLabel(relaunch ? (wantHeadless ? '切到无头模式…' : '切回有头窗口…') : '正在打开浏览器…'); setMsg('')
+        try {
+          const r = await api('POST', '/providers/doubao-cdp/open', { headless: wantHeadless, relaunch })
+          setMsg(r?.message || (r?.ok ? '已打开。' : '打开失败。'))
+          if (r?.ok && r?.already) {
+            const mr = await api('POST', '/providers/doubao-cdp/models/refresh', {}).catch(() => null)
+            if (mr) apply(mr)
+          }
+          await refreshStatus()
+        } catch (e) { setMsg(e.message) } finally { setBusy(false); setBusyLabel('') }
+      }
+      const toggleHeadless = async (checked) => {
+        setBusy(true); setBusyLabel('保存无头设置…'); setMsg('')
+        try {
+          const r = await api('POST', '/providers/doubao-cdp/config', { headless: checked })
+          apply(r)
+          setMsg(r?.message || '已保存无头设置')
+        } catch (e) { setMsg(e.message) } finally { setBusy(false); setBusyLabel('') }
+        if (st?.running) await openBrowser({ headless: checked, relaunch: true })
+      }
+      const refreshModels = async () => {
+        setBusy(true); setBusyLabel('读取档位/模型…'); setMsg('')
+        try {
+          const r = await api('POST', '/providers/doubao-cdp/models/refresh', {})
+          apply(r)
+          setMsg(r?.message || '')
+        } catch (e) { setMsg(e.message) } finally { setBusy(false); setBusyLabel('') }
+      }
+      const switchModel = async () => {
+        if (!pick) return
+        setBusy(true); setBusyLabel('切换中…'); setMsg('')
+        try {
+          const r = await api('POST', '/providers/doubao-cdp/model', { model: pick })
+          setMsg(r?.message || (r?.ok ? '已切换' : '切换失败'))
+          await refreshStatus()
+        } catch (e) { setMsg(e.message) } finally { setBusy(false); setBusyLabel('') }
+      }
+      const saveConfig = async (patch) => {
+        setBusy(true); setBusyLabel('保存并同步…'); setMsg('')
+        try {
+          const r = await api('POST', '/providers/doubao-cdp/config', { models: sel, ...(patch || {}) })
+          apply(r)
+          setMsg(r?.message || '已保存')
+        } catch (e) { setMsg(e.message) } finally { setBusy(false); setBusyLabel('') }
+      }
+      const toggleModel = (name, checked) => {
+        setSel((prev) => {
+          const s = new Set(prev)
+          if (checked) s.add(name)
+          else s.delete(name)
+          return [...s]
+        })
+      }
+      const runSelftest = async () => {
+        setTestBusy(true); setTestRes(null)
+        try { setTestRes(await api('POST', '/providers/selftest', { id: 'doubao-cdp' })) }
+        catch (e) { setTestRes({ ok: false, message: e.message }) } finally { setTestBusy(false) }
+      }
+      const modeText = st?.running
+        ? (st.headlessRunning ? '无头静默运行中 · ' : '有头窗口运行中 · ')
+        : ''
+      const liveText = st?.live
+        ? ('已登录' + (st.live.loggedIn ? '' : '（未登录）') + ' · 界面当前：' + (st.live.speedChip || st.current || '未知') + (st.live.busy ? ' · 生成中' : ''))
+        : (st?.current ? ('缓存档位：' + st.current) : '')
+      return h('div', { style: { marginTop: 12, paddingTop: 12, borderTop: '1px dashed var(--dmp-line)' } },
+        h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+          h('span', { className: 'dmp-note' },
+            st == null ? '正在读取豆包 CDP 状态…' : (st.running
+              ? ('豆包浏览器 CDP 端口 ' + st.port + ' 在线' + (st.served ? '，通道已注册' : '') + '。' + modeText + liveText)
+              : '豆包 CDP 浏览器未运行（可点击下方按钮拉起，独立 profile，不影响日常浏览器）')),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => openBrowser({}) },
+            busy && busyLabel.includes('浏览器') ? busyLabel : '打开豆包 CDP 浏览器'),
+          (st?.headless || st?.headlessRunning || st?.live?.loggedIn === false)
+            ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => openBrowser({ headless: false, relaunch: true }) },
+              busy && busyLabel.includes('有头') ? busyLabel : '切回有头窗口登录/验证')
+            : null,
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || testBusy, onClick: runSelftest },
+            testBusy ? '测试中…' : '真发一次试试'),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: refreshModels },
+            busy && busyLabel.includes('读取') ? busyLabel : '读取档位/模型')),
+        testRes ? h('p', { className: testRes.ok ? 'dmp-note' : 'dmp-alert warn', style: { marginTop: 6 } },
+          (testRes.ok ? '成功' : '失败') + (testRes.ms ? ' · ' + testRes.ms + 'ms' : '') + '：' + String(testRes.message || testRes.reply || '')) : null,
+        h('label', { className: 'dmp-note', style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 10, cursor: 'pointer' } },
+          h('input', { type: 'checkbox', checked: st ? st.enabled !== false : true, disabled: busy || !st, onChange: (e) => saveConfig({ enabled: e.target.checked }) }),
+          h('span', null, '启用豆包工作 CDP 桥通道（关闭后网关不再挂载 doubao-cdp）')),
+        h('label', { className: 'dmp-note', style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, cursor: 'pointer' } },
+          h('input', { type: 'checkbox', checked: Boolean(st?.headless), disabled: busy || !st, onChange: (e) => void toggleHeadless(e.target.checked) }),
+          h('span', null, '静默无头模式（--headless=new，首次有头登录豆包后可开启，后台零窗口运行）')),
+        h('label', { className: 'dmp-note', style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 6, cursor: 'pointer' } },
+          h('input', { type: 'checkbox', checked: st ? st.emulateTools !== false : true, disabled: busy || !st, onChange: (e) => saveConfig({ emulateTools: e.target.checked }) }),
+          h('span', null, '启用 Prompt 级工具调用仿真（tools-over-text，将 OpenAI tools 编译为 <tool_call> 协议）')),
+        h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center', marginTop: 10 } },
+          h('span', { className: 'dmp-note' }, '豆包当前档位/模型：'),
+          h('select', {
+            className: 'dmp-input dmp-select',
+            style: { maxWidth: 260 },
+            value: pick,
+            disabled: busy,
+            onChange: (e) => setPick(e.target.value),
+          },
+            h('option', { value: '' }, '选择要切换到的档位或模型…'),
+            (st?.models || []).filter((m) => m.name !== 'doubao-work').map((m) => h('option', { key: m.name, value: m.name }, m.name + (m.rate ? '（' + m.rate + '）' : '')))),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !pick, onClick: switchModel }, '切换')),
+        h('div', { style: { marginTop: 10 } },
+          h('div', { className: 'dmp-note', style: { marginBottom: 4 } }, '同步到 DSH 模型选择器的模型/档位（已选 ' + sel.length + ' 个）：'),
+          h('div', { style: { maxHeight: 200, overflowY: 'auto', border: '1px solid var(--dmp-line)', borderRadius: 6, padding: '4px 10px' } },
+            (st?.models || []).map((m) => h('label', {
+              key: m.name,
+              style: { display: 'flex', alignItems: 'center', gap: 6, padding: '3px 0', fontSize: 13, cursor: 'pointer' },
+            },
+              h('input', { type: 'checkbox', checked: sel.includes(m.name), disabled: busy, onChange: (e) => toggleModel(m.name, e.target.checked) }),
+              h('span', null, m.name === 'doubao-work' ? 'doubao-work（跟随界面当前档位）' : m.name),
+              m.rate ? h('span', { className: 'dmp-note' }, m.rate) : null,
+              m.badge ? h('span', { className: 'dmp-note' }, '· ' + m.badge) : null))),
+          h('div', { className: 'dmp-inline', style: { gap: 8, marginTop: 8, flexWrap: 'wrap' } },
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => saveConfig(null) },
+              busy && busyLabel.includes('同步') ? busyLabel : '保存勾选并同步到 DSH'))),
+        h('p', { className: 'dmp-note', style: { marginTop: 6 } },
+          '用法：DSH 里选 doubao-cdp/doubao-work 跟随豆包界面当前档位；选 doubao-cdp/较快 或其他具体模型会先自动切到该档位/模型再提问。已支持 tools-over-text 工具仿真、多模态图片/附件自动注入（DOM.setFileInputFiles）、多标签页并发与可选 --headless=new 静默无头模式。若无头模式提示未登录或安全验证，点击「切回有头窗口登录/验证」完成即可。' + (msg ? ' ' + msg : '')))
+    }
+
     /* 直连转发：是否已接管 + 一键真发一次请求自测 */
     function DirectForwardCard ({ id }) {
       const [info, setInfo] = useState(null)
@@ -1298,7 +1570,7 @@
       const [cdpMsg, setCdpMsg] = useState('')
       const [cdpSel, setCdpSel] = useState([])
       const [cdpPick, setCdpPick] = useState('')
-      const relevant = ['qwenwork', 'trae', 'qoder'].includes(id)
+      const relevant = ['qwenwork', 'trae', 'qoder', 'doubao'].includes(id)
       useEffect(() => {
         if (!relevant) return
         let alive = true
@@ -1307,13 +1579,8 @@
           .catch(() => {})
         return () => { alive = false }
       }, [id, relevant])
-      if (!relevant) return null
-      const test = async () => {
-        setBusy(true); setRes(null)
-        try { setRes(await api('POST', '/providers/selftest', { id })) } catch (e) { setRes({ ok: false, message: e.message }) } finally { setBusy(false) }
-      }
       useEffect(() => {
-        if (id !== 'trae') return
+        if (!relevant || id !== 'trae') return
         let alive = true
         api('GET', '/providers/trae-cdp/status')
           .then((doc) => {
@@ -1323,7 +1590,12 @@
           })
           .catch(() => {})
         return () => { alive = false }
-      }, [id])
+      }, [id, relevant])
+      if (!relevant) return null
+      const test = async () => {
+        setBusy(true); setRes(null)
+        try { setRes(await api('POST', '/providers/selftest', { id })) } catch (e) { setRes({ ok: false, message: e.message }) } finally { setBusy(false) }
+      }
       const applyCdpPayload = (doc) => {
         if (!doc) return
         setCdp(doc)
@@ -1399,6 +1671,7 @@
             ? h('p', { className: res.ok ? 'dmp-note' : 'dmp-alert warn' },
               (res.ok ? L('成功', 'OK') : L('失败', 'Failed')) + (res.status ? ' HTTP ' + res.status : '') + (res.ms ? ' · ' + res.ms + 'ms' : '') + '：' + String(res.message || res.reply || ''))
             : null,
+          id === 'doubao' ? h(DoubaoCdpPanel) : null,
           id === 'trae' ? h('div', { style: { marginTop: 10, paddingTop: 10, borderTop: '1px dashed var(--dmp-line)' } },
             h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
               h('span', { className: 'dmp-note' },
@@ -1599,7 +1872,15 @@
               const st = await api('POST', '/channel/load', { id })
               const ms = modelsFromChannel(st)
               channelFacts = channelAccountFacts(st, ms)
-              if (!gone) { setModels(ms); setInfo((old) => ({ ...(old || {}), ...channelFacts, region: old?.region || 'cn' })) }
+              if (!gone) {
+                setModels(ms)
+                setInfo((old) => ({
+                  ...(old || {}),
+                  ...channelFacts,
+                  ...((old?.credits || channelFacts.credits) ? { credits: { ...(old?.credits && typeof old.credits === 'object' ? old.credits : {}), ...(channelFacts.credits && typeof channelFacts.credits === 'object' ? channelFacts.credits : {}) } } : {}),
+                  region: old?.region || 'cn',
+                }))
+              }
             } else if (kind === 'source') {
               const r = await api('GET', '/sources/' + encodeURIComponent(id) + '/models')
               if (!gone) {
@@ -1613,7 +1894,12 @@
             const ov = await api('GET', '/overview')
             const row = ov && Array.isArray(ov.rows) ? ov.rows.find((x) => x.id === id) : null
             if (!gone) {
-              setInfo(channelFacts ? { region: 'cn', ...(row || {}), ...channelFacts } : (row || null))
+              setInfo(channelFacts ? {
+                region: 'cn',
+                ...(row || {}),
+                ...channelFacts,
+                ...((row?.credits || channelFacts.credits) ? { credits: { ...(row?.credits && typeof row.credits === 'object' ? row.credits : {}), ...(channelFacts.credits && typeof channelFacts.credits === 'object' ? channelFacts.credits : {}) } } : {}),
+              } : (row || null))
               if (kind === 'channel') setSelected((row && row.selectedIds) || [])
               if (ov?.dshModelContext && typeof ov.dshModelContext === 'object') setContextOverrides((prev) => ({ ...ov.dshModelContext, ...(prev || {}) }))
             }

@@ -218,12 +218,14 @@ export function buildCopilotHeaders (copilotJwt, extraHeaders = {}) {
 async function readLocalHostsJson (home, isolated) {
   const candidates = []
   const isHostHome = resolve(home).toLowerCase() === resolve(homedir()).toLowerCase()
-  if (!isolated && isHostHome && process.env.LOCALAPPDATA) {
-    candidates.push(join(process.env.LOCALAPPDATA, 'github-copilot', 'hosts.json'))
-    candidates.push(join(process.env.LOCALAPPDATA, 'github-copilot', 'apps.json'))
+  if (!isolated && isHostHome) {
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(join(process.env.LOCALAPPDATA, 'github-copilot', 'hosts.json'))
+      candidates.push(join(process.env.LOCALAPPDATA, 'github-copilot', 'apps.json'))
+    }
+    candidates.push(join(home, '.config', 'github-copilot', 'hosts.json'))
+    candidates.push(join(home, '.config', 'github-copilot', 'apps.json'))
   }
-  candidates.push(join(home, '.config', 'github-copilot', 'hosts.json'))
-  candidates.push(join(home, '.config', 'github-copilot', 'apps.json'))
 
   for (const p of candidates) {
     if (!existsSync(p)) continue
@@ -344,6 +346,9 @@ export async function serveCopilotChat ({ payload, entry, res, writeJson, signal
   } catch (e) {
     clearTimeout(timer)
     signal?.removeEventListener?.('abort', onAbort)
+    if (signal?.aborted) {
+      return write(res, 499, { error: { message: '请求已取消', type: 'aborted' } })
+    }
     const msg = sanitizeErrorText(e)
     providerHealth.markFailure('github-copilot', { status: 401, kind: 'authentication', message: msg })
     logFn('copilot 换票失败：' + msg)
@@ -351,7 +356,9 @@ export async function serveCopilotChat ({ payload, entry, res, writeJson, signal
   }
 
   const doPost = (tokInfo) => {
-    const base = String(entry?.baseUrl || tokInfo.apiBase || COPILOT_CHAT_BASE_URL).replace(/\/+$/, '')
+    const entryBase = String(entry?.baseUrl || '').replace(/\/+$/, '')
+    const customBase = entryBase && entryBase !== COPILOT_CHAT_BASE_URL ? entryBase : ''
+    const base = customBase || String(tokInfo.apiBase || COPILOT_CHAT_BASE_URL).replace(/\/+$/, '')
     return fetchImpl(`${base}/chat/completions`, {
       method: 'POST',
       headers: buildCopilotHeaders(tokInfo.token, entry?.extraHeaders || {}),
@@ -371,6 +378,9 @@ export async function serveCopilotChat ({ payload, entry, res, writeJson, signal
   } catch (e) {
     clearTimeout(timer)
     signal?.removeEventListener?.('abort', onAbort)
+    if (signal?.aborted) {
+      return write(res, 499, { error: { message: '请求已取消', type: 'aborted' } })
+    }
     const msg = sanitizeErrorText(e)
     providerHealth.markFailure('github-copilot', { status: 502, kind: 'server', message: msg })
     logFn('copilot 上游请求失败：' + msg)
@@ -404,16 +414,18 @@ export async function serveCopilotChat ({ payload, entry, res, writeJson, signal
         'X-Accel-Buffering': 'no',
       })
       const reader = upstream.body.getReader()
+      let reachedEof = false
       try {
-        while (true) {
+        while (!res.writableEnded && !res.destroyed) {
           const r = await reader.read()
-          if (r.done) break
-          res.write(Buffer.from(r.value))
+          if (r.done) { reachedEof = true; break }
+          if (!res.writableEnded && !res.destroyed) res.write(Buffer.from(r.value))
         }
       } finally {
+        if (!reachedEof) { try { reader.cancel().catch(() => {}) } catch { /* ignore */ } }
         try { reader.releaseLock?.() } catch { /* ignore */ }
       }
-      res.end()
+      if (!res.writableEnded && !res.destroyed) res.end()
     } else {
       const json = await upstream.json()
       write(res, 200, json)

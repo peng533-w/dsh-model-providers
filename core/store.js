@@ -33,25 +33,27 @@ export async function withFileLock(home, fn, options = {}) {
       } catch (err) {
         if (err && err.code !== 'EEXIST') throw err
         try {
-          const txt = await readFile(lockPath, 'utf8').catch(() => '')
+          const st1 = await stat(lockPath).catch(() => null)
+          if (!st1) continue
+          const txt = await readFile(lockPath, 'utf8').catch(() => null)
+          if (txt === null) continue
           const ownerPid = Number(String(txt).trim())
           let stale = false
           if (ownerPid && ownerPid !== process.pid) {
             stale = !pidAlive(ownerPid)
           } else if (!txt) {
-            const st = await stat(lockPath).catch(() => null)
-            stale = !!st && Date.now() - st.mtimeMs > 30000
+            stale = Date.now() - st1.mtimeMs > 30000
           }
           if (stale) {
-            // 仅当锁文件内容与状态未变时才清理陈旧锁，避免误删刚被新持有者创建的锁
-            const again = await readFile(lockPath, 'utf8').catch(() => null)
-            if (again !== null && again === txt) {
+            // 仅当锁文件内容与 inode/mtime 均未变时才清理陈旧锁，避免误删刚被新持有者创建的锁
+            const st2 = await stat(lockPath).catch(() => null)
+            const again = st2 ? await readFile(lockPath, 'utf8').catch(() => null) : null
+            if (st2 && st2.ino === st1.ino && st2.mtimeMs === st1.mtimeMs && again !== null && again === txt) {
               await unlink(lockPath).catch(() => {})
               continue
             }
           }
         } catch {
-          await unlink(lockPath).catch(() => {})
           continue
         }
         if (Date.now() > deadline) {
@@ -178,7 +180,7 @@ export async function readJsonSafe(filePath, fallback) {
   }
 }
 
-/** 原子写入单个文件：写 .tmp → fsync → 备份原文件到 .bak → rename（可跨设备回退 copy+unlink） */
+/** 原子写入单个文件：写同目录 .tmp → fsync → 备份原文件到 .bak → rename */
 export async function writeFileAtomic(filePath, content, options = {}) {
   const keepBak = options.keepBak !== false
   const suffix = `.tmp-${process.pid}-${Math.random().toString(36).slice(2, 9)}`
@@ -265,8 +267,13 @@ export async function writeBatchAtomic(home, entries, options = {}) {
     for (const item of prepared.slice().reverse()) {
       if (item.replaced) {
         try {
-          if (item.existed) await writeFile(item.filePath, item.previous, 'utf8')
-          else await unlink(item.filePath).catch(() => {})
+          if (item.existed) {
+            await writeFile(item.filePath, item.previous, { encoding: 'utf8', mode: 0o600 })
+            await chmod(item.filePath, 0o600).catch(() => {})
+          } else {
+            await unlink(item.filePath).catch(() => {})
+          }
+          invalidateJsonCache(item.filePath)
         } catch { /* best effort */ }
       }
       await unlink(item.tmpPath).catch(() => {})

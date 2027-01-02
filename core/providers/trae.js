@@ -111,10 +111,7 @@ export function mapTraeMessages (messages) {
         if (!isObject(call)) return call
         const next = { ...call }
         // Trae 需要 function_call 字段名
-        if (isObject(next.function) && next.function_call === undefined) {
-          next.function_call = next.function
-          delete next.function
-        } else if (isObject(next.function)) {
+        if (isObject(next.function)) {
           next.function_call = next.function
           delete next.function
         }
@@ -403,6 +400,11 @@ export function buildTraeHeaders ({ token, userId, region = 'cn', extraHeaders =
   }
 }
 
+function isIsolatedPath (p) {
+  const low = String(p || '').replace(/\\/g, '/').toLowerCase()
+  return low.includes('/temp/') || low.includes('/tmp/') || low.includes('/appdata/local/temp') || low.includes('dmp-test-')
+}
+
 /** 读取 Trae 凭据：插件手动覆盖 > 桌面端 storage.json > .trae-auth.<region>.json > 桌面端 JWT。 */
 export async function readTraeCredentials (ctx = {}, targetRegion = '') {
   const home = String(ctx.home || homedir())
@@ -410,6 +412,9 @@ export async function readTraeCredentials (ctx = {}, targetRegion = '') {
   const want = targetRegion ? normalizeRegion(targetRegion) : ''
   const override = await readPluginOverride(modelHome, want)
   if (override) return override
+  const isHostHome = resolve(home).toLowerCase() === resolve(homedir()).toLowerCase()
+  const isIsolated = isIsolatedPath(modelHome) || isIsolatedPath(home)
+  if (isIsolated && isHostHome) return null
   const storage = await readTraeStorageAuth(home, want)
   if (storage) return storage
   const local = await readLocalAuthFile(home, want)
@@ -426,31 +431,41 @@ export async function readTraeCredentials (ctx = {}, targetRegion = '') {
 }
 
 // ---------------------------------------------------------------------------
-// Token 自动刷新（当持有 refreshToken 且临期或遇到 401）
+// Token 自动刷新（当持有 refreshToken 且临期或遇到 401，单飞合并并发请求）
 // ---------------------------------------------------------------------------
+const refreshInflight = new Map()
+
 async function refreshTraeToken (cred, fetchImpl = globalThis.fetch, signal) {
   const rt = String(cred?.refreshToken || '').trim()
   if (!rt || typeof fetchImpl !== 'function') return null
   const region = normalizeRegion(cred?.region)
   const host = String(cred?.host || (region === 'ai' ? 'https://api.trae.ai' : 'https://api.trae.cn')).replace(/\/+$/, '')
+  const inflightKey = `${host}|${rt.slice(-16)}`
+  if (refreshInflight.has(inflightKey)) return refreshInflight.get(inflightKey)
   const url = `${host}/cloudide/api/v3/common/ExchangeToken`
-  try {
-    const res = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ ClientID: '', RefreshToken: rt }),
-      signal,
-    })
-    if (!res || !res.ok) return null
-    const doc = await res.json().catch(() => null)
-    const tok = String(doc?.Result?.Token || doc?.Result?.AccessToken || doc?.token || doc?.accessToken || '').trim()
-    if (!tok) return null
-    const nextRt = String(doc?.Result?.RefreshToken || doc?.refreshToken || rt).trim()
-    const exp = Number(doc?.Result?.TokenExpireAt || doc?.expiredAt || 0) || (Date.now() + 3600 * 1000)
-    return { token: tok, refreshToken: nextRt, expiredAt: exp > 1e12 ? exp : exp * 1000 }
-  } catch {
-    return null
-  }
+  const p = (async () => {
+    try {
+      const res = await fetchImpl(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ ClientID: '', RefreshToken: rt }),
+        signal,
+      })
+      if (!res || !res.ok) return null
+      const doc = await res.json().catch(() => null)
+      const tok = String(doc?.Result?.Token || doc?.Result?.AccessToken || doc?.token || doc?.accessToken || '').trim()
+      if (!tok) return null
+      const nextRt = String(doc?.Result?.RefreshToken || doc?.refreshToken || rt).trim()
+      const exp = Number(doc?.Result?.TokenExpireAt || doc?.expiredAt || 0) || (Date.now() + 3600 * 1000)
+      return { token: tok, refreshToken: nextRt, expiredAt: exp > 1e12 ? exp : exp * 1000 }
+    } catch {
+      return null
+    } finally {
+      if (refreshInflight.get(inflightKey) === p) refreshInflight.delete(inflightKey)
+    }
+  })()
+  refreshInflight.set(inflightKey, p)
+  return p
 }
 
 // ---------------------------------------------------------------------------
@@ -829,10 +844,7 @@ async function buildSingleTraeEntry (ctx = {}, region = 'cn') {
   models = Array.isArray(models) ? models.filter(Boolean) : []
 
   // 在线刷新目录（仅显式要求刷新或国际站缺缓存且非隔离测试时尝试）
-  const isIso = (() => {
-    const low = String(ctx?.modelHome || ctx?.home || '').replace(/\\/g, '/').toLowerCase()
-    return low.includes('/temp/') || low.includes('/tmp/') || low.includes('/appdata/local/temp')
-  })()
+  const isIso = isIsolatedPath(ctx?.modelHome) || isIsolatedPath(ctx?.home)
   if (!models.length && (ctx?.refreshModels === true || (region === 'ai' && !isIso))) {
     const refreshed = await refreshTraeModels(creds, {
       baseUrl: gatewayBase,
@@ -1138,7 +1150,11 @@ async function streamUpstreamToClient (upstream, res, ctx, opts = {}) {
   const decoder = new TextDecoder()
   let buffer = ''
   let done = false
-  const writeRaw = (s) => { try { res.write(s) } catch { /* ignore */ } }
+  let reachedEof = false
+  const writeRaw = (s) => {
+    if (res.writableEnded || res.destroyed) return
+    try { res.write(s) } catch { /* ignore */ }
+  }
   const handle = (block) => {
     const { event, data } = parseSseBlock(block)
     if (!data) return
@@ -1153,27 +1169,28 @@ async function streamUpstreamToClient (upstream, res, ctx, opts = {}) {
     if (chunk) writeRaw(`data: ${JSON.stringify(chunk)}\n\n`)
   }
   try {
-    while (!done) {
+    while (!done && !res.writableEnded && !res.destroyed) {
       const r = await reader.read()
-      if (r.done) break
+      if (r.done) { reachedEof = true; break }
       buffer += decoder.decode(r.value, { stream: true })
       let b
       while ((b = findBlockEnd(buffer))) {
         handle(buffer.slice(0, b.blockEnd))
         buffer = buffer.slice(b.next)
-        if (done) break
+        if (done || res.writableEnded || res.destroyed) break
       }
     }
-    if (!done) {
+    if (!done && !res.writableEnded && !res.destroyed) {
       buffer += decoder.decode()
       if (buffer.trim()) handle(buffer)
     }
-    if (!done) writeRaw('data: [DONE]\n\n')
-    res.end()
+    if (!done && !res.writableEnded && !res.destroyed) writeRaw('data: [DONE]\n\n')
+    if (!res.writableEnded && !res.destroyed) res.end()
   } catch (e) {
-    try { res.end() } catch { /* ignore */ }
+    if (!res.writableEnded && !res.destroyed) { try { res.end() } catch { /* ignore */ } }
     throw e
   } finally {
+    if (!reachedEof) { try { reader.cancel().catch(() => {}) } catch { /* ignore */ } }
     try { reader.releaseLock?.() } catch { /* ignore */ }
   }
 }
@@ -1283,6 +1300,10 @@ export async function serveTraeChat ({ payload, entry, res, writeJson, signal, l
     }
   } catch (e) {
     combined.cleanup()
+    if (signal?.aborted) {
+      if (res?.headersSent) { try { res.end() } catch { /* ignore */ } return }
+      return write(res, 499, { error: { message: '请求已取消', type: 'aborted' } })
+    }
     const msg = sanitizeErrorText(e)
     providerHealth.markFailure(healthId, { status: 502, kind: 'server', message: msg })
     logFn('trae 上游请求失败：' + msg)

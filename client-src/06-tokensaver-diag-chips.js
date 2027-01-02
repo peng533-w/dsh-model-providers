@@ -22,6 +22,11 @@
       const [tipState, setTipState] = useState(null)
       const tipTimerRef = useRef(null)
       const tipCardRef = useRef(null)
+      const aliveRef = useRef(true)
+      useEffect(() => {
+        aliveRef.current = true
+        return () => { aliveRef.current = false }
+      }, [])
       const glossary = useMemo(() => getTokenSaverGlossary(), [])
       const occMeta = useMemo(() => ({
         tools: { label: L('工具 Schema', 'Tools schema'), color: '#3b82f6' },
@@ -138,6 +143,7 @@
         try {
           const qs = sessKey ? `?session=${encodeURIComponent(sessKey)}` : ''
           const pv = await api('GET', '/token-saver/compact/preview' + qs)
+          if (!aliveRef.current) return
           setCompactPreview(pv)
           if (pv?.sessionKey && !sessKey) setCompactSession(pv.sessionKey)
         } catch { /* ignore */ }
@@ -152,6 +158,7 @@
             api('GET', '/token-saver/compact/preview').catch(() => null),
             api('GET', '/web-bridge/models').catch(() => ({ models: [] })),
           ])
+          if (!aliveRef.current) return
           applyLoaded(st)
           setMemos(Array.isArray(memoRes?.items) ? memoRes.items : [])
           if (pvRes) {
@@ -160,6 +167,7 @@
           }
           setGwModels(Array.isArray(modRes?.models) ? modRes.models.slice(0, 120) : [])
         } catch (e) {
+          if (!aliveRef.current) return
           setErr(e?.message || L('加载 Token 节省配置失败', 'Failed to load Token Saver config'))
         }
       }, [])
@@ -179,15 +187,17 @@
           const disabledToolPrefixes = prefixText.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean)
           const lazyCoreTools = coreToolsText.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean)
           const res = await api('POST', '/token-saver/config', { ...draft, disabledToolPrefixes, lazyCoreTools })
+          if (!aliveRef.current) return
           applyLoaded(res)
           if (typeof window.__dmpSetTokenSaverEnabled === 'function') window.__dmpSetTokenSaverEnabled(res?.config?.enabled === true)
           else notifyTokenSaverChanged(res?.config?.enabled === true)
           setSavedAt(Date.now())
           setMsg(L('已保存 Token 节省配置。', 'Token Saver config saved.'))
         } catch (e) {
+          if (!aliveRef.current) return
           setErr(e?.message || L('保存失败', 'Save failed'))
         } finally {
-          setBusy(false)
+          if (aliveRef.current) setBusy(false)
         }
       }
 
@@ -199,8 +209,10 @@
             summaryModel: draft?.compactSummaryModel || '',
             keepRecentTurns: draft?.compactKeepRecentTurns || 6,
           })
+          if (!aliveRef.current) return
           if (res?.preview) setCompactPreview(res.preview)
           const st = await api('GET', '/token-saver/config').catch(() => null)
+          if (!aliveRef.current) return
           if (st) setStatus(st)
           setShowCompactSummary(true)
           const cp = res?.checkpoint
@@ -209,9 +221,10 @@
                 `Compact checkpoint created (~${fmtTokens(cp.beforeTokens)} → ~${fmtTokens(cp.afterTokens)}). Replays next turn; undoable anytime.`)
             : L('已生成 Compact 检查点。', 'Compact checkpoint created.'))
         } catch (e) {
+          if (!aliveRef.current) return
           setErr(e?.message || L('执行 Compact 压缩失败', 'Compact failed'))
         } finally {
-          setCompactBusy(false)
+          if (aliveRef.current) setCompactBusy(false)
         }
       }
 
@@ -238,32 +251,39 @@
         setCompactBusy(true); setErr(''); setMsg('')
         try {
           const res = await api('POST', '/token-saver/compact/clear', { sessionKey: compactSession || compactPreview?.sessionKey || '' })
+          if (!aliveRef.current) return
           if (res?.preview) setCompactPreview(res.preview)
           const st = await api('GET', '/token-saver/config').catch(() => null)
+          if (!aliveRef.current) return
           if (st) setStatus(st)
           setShowCompactSummary(false)
           setMsg(L('已撤销 Compact 检查点，下轮请求将恢复完整原文。', 'Compact checkpoint removed; full history restored next turn.'))
         } catch (e) {
+          if (!aliveRef.current) return
           setErr(e?.message || L('撤销失败', 'Undo failed'))
         } finally {
-          setCompactBusy(false)
+          if (aliveRef.current) setCompactBusy(false)
         }
       }
 
       const runAudit = async () => {
         setBusy(true); setErr('')
         try {
-          setAudit(await api('GET', '/token-saver/audit'))
+          const res = await api('GET', '/token-saver/audit')
+          if (!aliveRef.current) return
+          setAudit(res)
         } catch (e) {
+          if (!aliveRef.current) return
           setErr(e?.message || L('审计失败', 'Audit failed'))
         } finally {
-          setBusy(false)
+          if (aliveRef.current) setBusy(false)
         }
       }
 
       const dismissAlerts = async (id = 'all') => {
         try {
           const res = await api('POST', '/token-saver/alert/dismiss', { id })
+          if (!aliveRef.current) return
           setStatus(res)
           notifyTokenSaverChanged(res?.config?.enabled === true)
         } catch { /* ignore */ }
@@ -272,6 +292,7 @@
       const resetCounters = async () => {
         try {
           const res = await api('POST', '/token-saver/stats/reset', {})
+          if (!aliveRef.current) return
           setStatus(res)
           setMsg(L('已清零统计计数。', 'Counters reset.'))
         } catch { /* ignore */ }
@@ -280,6 +301,7 @@
       const clearProfileData = async () => {
         try {
           const res = await api('POST', '/token-saver/profile/clear', {})
+          if (!aliveRef.current) return
           setStatus(res)
           setMsg(L('已清空历史占用率画像（节省统计已保留）。', 'Occupancy profile cleared (savings stats kept).'))
         } catch { /* ignore */ }
@@ -328,19 +350,23 @@
         setBusy(true); setErr('')
         try {
           await api('POST', '/token-saver/memo', { action: 'save', key: newMemoKey.trim(), value: newMemoVal.trim() })
+          if (!aliveRef.current) return
           setNewMemoKey(''); setNewMemoVal('')
           const m = await api('GET', '/token-saver/memo')
+          if (!aliveRef.current) return
           setMemos(Array.isArray(m?.items) ? m.items : [])
         } catch (e) {
+          if (!aliveRef.current) return
           setErr(e?.message || L('保存记忆失败', 'Failed to save memo'))
         } finally {
-          setBusy(false)
+          if (aliveRef.current) setBusy(false)
         }
       }
 
       const delMemo = async (key) => {
         try {
           await api('POST', '/token-saver/memo', { action: 'delete', key })
+          if (!aliveRef.current) return
           setMemos((prev) => prev.filter((x) => x.key !== key))
         } catch { /* ignore */ }
       }
@@ -606,6 +632,11 @@
               h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('去 ANSI、合并重复行、保留报错与测试摘要；阈值(字)：', 'Threshold:')),
               h('input', { type: 'number', min: 600, max: 40000, className: 'dmp-input', style: { width: 92 }, value: draft.cliCompressThresholdChars ?? 2500, onChange: (e) => patchDraft({ cliCompressThresholdChars: Number(e.target.value) || 2500 }) })),
             h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
+              h(Switch, { on: draft.fileReadDedupEnabled === true, onClick: () => patchDraft({ fileReadDedupEnabled: draft.fileReadDedupEnabled !== true }) }),
+              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('重复读文件智能去重（磁盘未改动自动折叠）', 'File-read deduplication (fold unchanged re-reads)')),
+              h('span', { className: 'dmp-tag ok' }, L('零破缓存', '0-break')),
+              h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L(`已去重 ${st.fileReadDedupCount || 0} 次`, `Deduped ${st.fileReadDedupCount || 0}`))),
+            h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
               h(Switch, {
                 on: draft.obsMaskMode === 'fold-old',
                 onClick: () => {
@@ -701,6 +732,9 @@
                   h('span', { className: 'dmp-tag ok' }, L(`当前休眠 ${st.lazyDeferredCount || 0} 个工具`, `${st.lazyDeferredCount || 0} hibernated`)),
                   h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('仅在工具总数 ≥ 阈值时启用：', 'Enable when tools ≥')),
                   h('input', { type: 'number', min: 5, max: 200, className: 'dmp-input', style: { width: 72 }, value: draft.lazyThreshold ?? 25, onChange: (e) => patchDraft({ lazyThreshold: Number(e.target.value) || 25 }) })),
+                h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                  h(Switch, { on: draft.pinToolOrder !== false, onClick: () => patchDraft({ pinToolOrder: draft.pinToolOrder === false }) }),
+                  h('span', { style: { fontSize: 12 } }, L('锁定工具前缀顺序 + 激活工具尾部追加（防 MCP 抖动打穿 KV 缓存）', 'Pin core tool prefix & append promoted tools at tail'))),
                 h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
                   h('span', { className: 'dmp-sub' }, L('常驻核心工具白名单（逗号分隔，支持 xxx* 前缀；dmp_* 始终保留）：', 'Core tools always kept in full schema (comma-separated, * prefix allowed):')),
                   h('textarea', { className: 'dmp-input', rows: 2, value: coreToolsText, onChange: (e) => { setCoreToolsText(e.target.value); setDirty(true) } })),
@@ -814,6 +848,7 @@
         } catch { /* ignore */ }
       }, [])
       useEffect(() => { void load() }, [load])
+      useEffect(() => subscribeDmpEvents(['trace'], () => { if (!isPageHidden()) void load() }), [load])
       const clear = async () => {
         setBusy(true)
         try { await api('POST', '/gateway/traces/clear', {}); await load() }
@@ -916,7 +951,38 @@
               L('无临期压力优先 0x 免费模型', 'Prefer 0x/free when safe')),
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h('input', { type: 'checkbox', checked: draft.anthropicCacheBreakpoints === true, onChange: (e) => setDraft({ ...draft, anthropicCacheBreakpoints: e.target.checked }) }),
-              L('兼容源注入显式 cache_control 断点', 'Inject cache_control breakpoints'))),
+              L('兼容源注入显式 cache_control 断点', 'Inject cache_control breakpoints')),
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+              h('input', { type: 'checkbox', checked: draft.subTaskCacheEnabled === true, onChange: (e) => setDraft({ ...draft, subTaskCacheEnabled: e.target.checked }) }),
+              L('temperature=0 确定性子任务本地秒回缓存', 'Deterministic temp=0 local cache')),
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+              h('input', { type: 'checkbox', checked: draft.qualityGuardEnabled === true, onChange: (e) => setDraft({ ...draft, qualityGuardEnabled: e.target.checked }) }),
+              L('输出质量守卫（空回复/复读/坏 JSON 自动重跑）', 'Output quality gate (auto-retry bad responses)')),
+            h('label', { className: 'dmp-inline', style: { gap: 6, fontSize: 12 } },
+              L('首包超时切流 (ms)', 'TTFT stall failover (ms)'),
+              h('input', {
+                type: 'number', min: 0, max: 120000, step: 1000,
+                className: 'dmp-input', style: { width: 92 },
+                value: draft.ttftTimeoutMs ?? 15000,
+                onChange: (e) => setDraft({ ...draft, ttftTimeoutMs: Math.max(0, Math.min(120000, Number(e.target.value) || 0)) }),
+              }))),
+          h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+            h('span', { className: 'dmp-sub', style: { fontSize: 12 } }, L('帕累托一键策略档位：', 'Strategy profile:')),
+            [['saver', L('极度省钱', 'Saver')], ['balanced', L('均衡推荐', 'Balanced')], ['quality', L('极致质量', 'Quality')]].map(([sid, lbl]) =>
+              h('button', {
+                key: sid, type: 'button',
+                className: 'dmp-btn sm' + ((draft.strategyProfile || 'balanced') === sid ? ' primary' : ''),
+                disabled: busy,
+                onClick: async () => {
+                  setBusy(true); setMsg('')
+                  try {
+                    await api('POST', '/strategy/apply', { strategy: sid })
+                    setMsg(L(`已应用「${lbl}」全局策略档位。`, `Applied ${lbl} strategy.`))
+                    await load()
+                  } catch (e) { setMsg(e.message) }
+                  finally { setBusy(false) }
+                },
+              }, lbl))),
           syn?.recommendedModel ? h('div', { className: 'dmp-alert ok', style: { margin: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             h('span', null, syn.reason),
             h('span', { className: 'dmp-grow' }),
@@ -937,18 +1003,81 @@
     }
 
     function ConfigBackupCard () {
+      const MAX_BACKUP_BYTES = 2 * 1024 * 1024
       const [mode, setMode] = useState('settings_only')
       const [passphrase, setPassphrase] = useState('')
       const [rawJson, setRawJson] = useState('')
+      const [fileName, setFileName] = useState('')
+      const [dragging, setDragging] = useState(false)
       const [msg, setMsg] = useState('')
       const [err, setErr] = useState('')
       const [busy, setBusy] = useState(false)
+      const fileRef = useRef(null)
+      const byteSize = (txt) => (typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(txt).length : txt.length)
+      const applyBackupText = (txt, pickedName = '') => {
+        setErr(''); setMsg('')
+        if (byteSize(txt) > MAX_BACKUP_BYTES) {
+          setErr(L('备份文件超出 2 MB 上限。', 'Backup file exceeds 2 MB limit.'))
+          return
+        }
+        setRawJson(txt)
+        setFileName(pickedName)
+        let parsed = null
+        try { parsed = txt.trim() ? JSON.parse(txt) : null } catch { parsed = null }
+        if (parsed && typeof parsed === 'object' && parsed.format === 'dmp-backup-v1') {
+          if (parsed.mode === 'encrypted_full') {
+            setMode('encrypted_full')
+            if (pickedName) setMsg(L(`已加载加密备份「${pickedName}」，请输入口令后点击「校验预览」或「导入恢复」。`, `Loaded encrypted backup "${pickedName}". Enter passphrase to preview or restore.`))
+            return
+          }
+          if (parsed.mode === 'settings_only') {
+            setMode('settings_only')
+            if (pickedName) setMsg(L(`已加载纯设置备份「${pickedName}」，可点击「校验预览」或「导入恢复」。`, `Loaded settings backup "${pickedName}". Ready to preview or restore.`))
+            return
+          }
+        }
+        if (pickedName) {
+          if (!parsed || typeof parsed !== 'object') {
+            setErr(L(`文件「${pickedName}」不是有效的 JSON。`, `"${pickedName}" is not valid JSON.`))
+          } else {
+            setMsg(L(`已读取文件「${pickedName}」，可点击「校验预览」校验格式。`, `Loaded "${pickedName}". Click Preview to validate.`))
+          }
+        }
+      }
+      const readBackupFile = (file) => {
+        if (!file) return
+        setErr(''); setMsg('')
+        if (file.size > MAX_BACKUP_BYTES) {
+          setErr(L(`文件「${file.name}」超过 2 MB 上限（当前 ${(file.size / 1024 / 1024).toFixed(2)} MB）。`, `File "${file.name}" exceeds 2 MB limit.`))
+          return
+        }
+        try {
+          const reader = new FileReader()
+          reader.onload = () => applyBackupText(String(reader.result || ''), file.name || 'backup.json')
+          reader.onerror = () => setErr(L('读取备份文件失败，请重试。', 'Failed to read backup file.'))
+          reader.readAsText(file, 'utf-8')
+        } catch (e) {
+          setErr(e?.message || L('当前环境不支持读取本地文件。', 'Local file reading is not supported here.'))
+        }
+      }
+      const onPickFile = (e) => {
+        const file = e?.target?.files?.[0]
+        if (e?.target) e.target.value = ''
+        readBackupFile(file)
+      }
+      const onDropFile = (e) => {
+        e.preventDefault(); e.stopPropagation()
+        setDragging(false)
+        const file = e?.dataTransfer?.files?.[0]
+        readBackupFile(file)
+      }
       const doExport = async () => {
         setBusy(true); setErr(''); setMsg('')
         try {
           const bundle = await api('POST', '/backup/export', { mode, passphrase })
           const txt = JSON.stringify(bundle, null, 2)
           setRawJson(txt)
+          setFileName('')
           try {
             const blob = new Blob([txt], { type: 'application/json' })
             const url = URL.createObjectURL(blob)
@@ -965,7 +1094,17 @@
       const doImport = async (dryRun) => {
         setBusy(true); setErr(''); setMsg('')
         try {
-          const bundle = JSON.parse(rawJson || '{}')
+          if (byteSize(rawJson || '') > MAX_BACKUP_BYTES) {
+            setErr(L('备份内容超出 2 MB 上限。', 'Backup payload exceeds 2 MB limit.'))
+            return
+          }
+          let bundle
+          try {
+            bundle = JSON.parse(rawJson || '{}')
+          } catch {
+            setErr(L('备份 JSON 格式不正确，请检查内容或重新选择文件。', 'Invalid JSON format.'))
+            return
+          }
           const res = await api('POST', '/backup/import', { bundle, passphrase, dryRun })
           const s = res?.summary || {}
           setMsg(dryRun
@@ -986,18 +1125,725 @@
               placeholder: L('输入口令（至少 8 位）', 'Passphrase (min 8 chars)'),
               value: passphrase, onChange: (e) => setPassphrase(e.target.value),
             }) : null,
+            h('input', { ref: fileRef, type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: onPickFile }),
             h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: () => void doExport() }, L('导出 JSON', 'Export JSON')),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => fileRef.current && fileRef.current.click() }, L('选择 JSON 文件', 'Choose JSON file')),
             h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !rawJson.trim(), onClick: () => void doImport(true) }, L('校验预览', 'Preview')),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !rawJson.trim(), onClick: () => void doImport(false) }, L('导入恢复', 'Restore'))),
-          h('textarea', {
-            className: 'dmp-input',
-            rows: 3,
-            placeholder: L('粘贴备份 JSON 内容，或点击「导出 JSON」生成…', 'Paste backup JSON or click Export…'),
-            value: rawJson,
-            onChange: (e) => setRawJson(e.target.value),
-          }),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !rawJson.trim(), onClick: () => void doImport(false) }, L('导入恢复', 'Restore')),
+            fileName ? h('span', { className: 'dmp-sub', style: { fontSize: 12 } }, L(`已选文件：${fileName}`, `File: ${fileName}`)) : null),
+          h('div', {
+            onDragOver: (e) => { e.preventDefault(); e.stopPropagation(); if (!dragging) setDragging(true) },
+            onDragLeave: (e) => { e.preventDefault(); e.stopPropagation(); setDragging(false) },
+            onDrop: onDropFile,
+            style: dragging ? { borderRadius: 8, outline: '2px dashed var(--dmp-accent, #2563eb)', outlineOffset: 2 } : undefined,
+          },
+            h('textarea', {
+              className: 'dmp-input',
+              rows: 3,
+              placeholder: L('拖拽或选择 .json 备份文件，粘贴 JSON 内容，或点击「导出 JSON」生成（上限 2 MB）…', 'Drop/choose a .json backup file, paste JSON, or click Export (max 2 MB)…'),
+              value: rawJson,
+              onChange: (e) => applyBackupText(e.target.value, ''),
+            })),
           msg ? h('div', { className: 'dmp-alert ok', style: { margin: 0 } }, msg) : null,
           err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null))
+    }
+
+    function BudgetGuardCard () {
+      const [open, setOpen] = useState(false)
+      const [st, setSt] = useState(null)
+      const [draft, setDraft] = useState(null)
+      const [msg, setMsg] = useState('')
+      const [busy, setBusy] = useState(false)
+      const load = useCallback(async () => {
+        try {
+          const r = await api('GET', '/gateway/budget')
+          setSt(r); setDraft(r?.config || null)
+        } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const save = async (patch) => {
+        if (!draft) return
+        setBusy(true); setMsg('')
+        try {
+          const r = await api('POST', '/gateway/budget/config', { ...draft, ...(patch || {}) })
+          setDraft(r?.config || draft)
+          setMsg(L('预算护栏配置已保存。', 'Budget guard saved.'))
+          await load()
+        } catch (e) { setMsg(e.message) }
+        finally { setBusy(false) }
+      }
+      const reset = async () => {
+        setBusy(true)
+        try { await api('POST', '/gateway/budget/reset', {}); await load(); setMsg(L('今日与会话计数已清零。', 'Counters reset.')) }
+        finally { setBusy(false) }
+      }
+      const u = st?.usage || {}
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('预算护栏与异常烧钱自动熔断（Budget Guard）', 'Budget guard & burn-rate breaker')),
+          st?.config?.enabled ? h(Tag, { text: L('已开启', 'ON'), tone: 'ok' }) : h(Tag, { text: L('默认关', 'OFF') }),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
+        open && draft ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap' } },
+            h(Switch, { on: draft.enabled === true, disabled: busy, onClick: () => void save({ enabled: draft.enabled !== true }) }),
+            h('span', { className: 'dmp-sub' }, L(`今日估算：${u.dailyCredits || 0} · 分钟速率：${u.burnLastMin || 0}/min · 活跃会话：${u.activeSessions || 0}`, `Today: ${u.dailyCredits || 0} · Rate: ${u.burnLastMin || 0}/min`))),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 } },
+            h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } }, L('日上限', 'Daily limit'),
+              h('input', { type: 'number', className: 'dmp-input', value: draft.dailyLimitCredits ?? 500, onChange: (e) => setDraft({ ...draft, dailyLimitCredits: Number(e.target.value) || 500 }) })),
+            h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } }, L('单会话上限', 'Session limit'),
+              h('input', { type: 'number', className: 'dmp-input', value: draft.sessionLimitCredits ?? 100, onChange: (e) => setDraft({ ...draft, sessionLimitCredits: Number(e.target.value) || 100 }) })),
+            h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } }, L('分钟速率阈值', 'Burn/min'),
+              h('input', { type: 'number', className: 'dmp-input', value: draft.burnRatePerMinCredits ?? 60, onChange: (e) => setDraft({ ...draft, burnRatePerMinCredits: Number(e.target.value) || 60 }) })),
+            h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } }, L('死循环重试次数', 'Loop storm N'),
+              h('input', { type: 'number', className: 'dmp-input', value: draft.loopStormThreshold ?? 5, onChange: (e) => setDraft({ ...draft, loopStormThreshold: Number(e.target.value) || 5 }) })),
+            h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } }, L('超限动作', 'Action'),
+              h('select', { className: 'dmp-select', value: draft.actionOnExceed || 'downgrade_free', onChange: (e) => setDraft({ ...draft, actionOnExceed: e.target.value }) },
+                h('option', { value: 'downgrade_free' }, L('自动降级 0x 免费模型', 'Downgrade to free')),
+                h('option', { value: 'block' }, L('直接拦截并返回 429', 'Block with 429')))),
+            h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } }, L('降级目标模型', 'Fallback model'),
+              h('input', { className: 'dmp-input', value: draft.fallbackModel || 'smart/free', onChange: (e) => setDraft({ ...draft, fallbackModel: e.target.value }) }))),
+          h('div', { className: 'dmp-inline', style: { gap: 8 } },
+            h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: () => void save() }, L('保存护栏', 'Save')),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void reset() }, L('清零计数', 'Reset counters')),
+            msg ? h('span', { className: 'dmp-row-meta' }, msg) : null),
+          (st?.alerts || []).length ? h('div', { className: 'dmp-note', style: { margin: 0 } },
+            (st.alerts || []).slice(0, 3).map((a, i) => h('div', { key: i }, `${fmtTime(a.ts)} · ${a.action} · ${a.reason}`))) : null) : null)
+    }
+
+    function KvCacheInspectorCard () {
+      const [open, setOpen] = useState(false)
+      const [data, setData] = useState(null)
+      const load = useCallback(async () => {
+        try { setData(await api('GET', '/gateway/kv-inspector?limit=20')) } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const items = Array.isArray(data?.items) ? data.items : []
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('KV 缓存打穿定位器（零正文分段哈希）', 'KV cache breakpoint inspector')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开诊断', 'Inspect'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 8 } },
+            h('span', { className: 'dmp-sub' }, L(`跟踪会话轨道：${data?.trackedSessions || 0} · 打穿记录：${items.length}`, `Tracked: ${data?.trackedSessions || 0} · Events: ${items.length}`)),
+            h('span', { className: 'dmp-grow' }),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void load() }, L('刷新', 'Refresh')),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/gateway/kv-inspector/clear', {}).then(load) }, L('清空', 'Clear'))),
+          items.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('thead', null, h('tr', null, h('th', null, L('时间', 'Time')), h('th', null, L('模型', 'Model')), h('th', null, L('打穿位置与诊断', 'Diagnosis')), h('th', null, L('修复建议', 'Fix tip')))),
+            h('tbody', null, items.map((x, i) => h('tr', { key: i },
+              h('td', null, fmtTime(x.ts)),
+              h('td', null, x.model || ''),
+              h('td', null, x.diagnosis || ''),
+              h('td', { className: 'dmp-sub' }, x.fixTip || ''))))))
+            : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂未检测到 KV 缓存前缀打穿事件。', 'No KV cache break events recorded.'))) : null)
+    }
+
+    function ModelArenaCard () {
+      const [open, setOpen] = useState(false)
+      const [presets, setPresets] = useState([])
+      const [presetId, setPresetId] = useState('bugfix-js')
+      const [modelsText, setModelsText] = useState('')
+      const [prompt, setPrompt] = useState('')
+      const [res, setRes] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [msg, setMsg] = useState('')
+      const [err, setErr] = useState('')
+      useEffect(() => {
+        if (!open) return
+        api('GET', '/arena/presets').then((r) => {
+          const list = Array.isArray(r?.presets) ? r.presets : []
+          setPresets(list)
+          if (list.length && !prompt) setPrompt(list[0].prompt)
+        }).catch(() => {})
+      }, [open])
+      const runBench = async () => {
+        setBusy(true); setErr(''); setMsg('')
+        try {
+          const models = String(modelsText || '').split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
+          const r = await api('POST', '/arena/run', { models, presetId, prompt })
+          setRes(r)
+        } catch (e) { setErr(e.message) }
+        finally { setBusy(false) }
+      }
+      const applyWinner = async (model, target) => {
+        try {
+          await api('POST', '/arena/apply', { model, target })
+          setMsg(L(`已将 ${model} 应用到 ${target}。`, `Applied ${model} to ${target}.`))
+        } catch (e) { setErr(e.message) }
+      }
+      const rows = Array.isArray(res?.results) ? res.results : []
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('本机模型赛马场 / 同屏基准测试台（Model Arena）', 'Side-by-side model arena')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开对比', 'Open arena'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+            h('select', {
+              className: 'dmp-select', style: { width: 'auto' }, value: presetId,
+              onChange: (e) => {
+                const id = e.target.value; setPresetId(id)
+                const hit = presets.find((p) => p.id === id)
+                if (hit) setPrompt(hit.prompt)
+              },
+            }, presets.map((p) => h('option', { key: p.id, value: p.id }, p.label))),
+            h('input', {
+              className: 'dmp-input', style: { flex: 1, minWidth: 220 },
+              placeholder: L('填入 2–4 个已接入模型别名（逗号分隔）', 'Enter 2-4 model aliases, comma-separated'),
+              value: modelsText, onChange: (e) => setModelsText(e.target.value),
+            }),
+            h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: () => void runBench() }, busy ? L('并发测速中…', 'Running…') : L('开始同屏测试', 'Run benchmark'))),
+          h('textarea', { className: 'dmp-input', rows: 2, value: prompt, onChange: (e) => setPrompt(e.target.value), placeholder: L('输入测试题目…', 'Benchmark prompt…') }),
+          rows.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('thead', null, h('tr', null, h('th', null, L('模型', 'Model')), h('th', null, 'TTFT'), h('th', null, L('速度', 'Speed')), h('th', null, L('总耗时', 'Total')), h('th', null, L('预览', 'Preview')), h('th', null, L('应用', 'Apply')))),
+            h('tbody', null, rows.map((r) => h('tr', { key: r.model },
+              h('td', null, h('div', { style: { fontWeight: 500 } }, r.model), r.ok ? null : h('div', { className: 'dmp-row-meta' }, r.error)),
+              h('td', null, `${r.ttftMs}ms`),
+              h('td', null, `${r.tokPerSec} tok/s`),
+              h('td', null, `${r.totalMs}ms`),
+              h('td', { className: 'dmp-sub', style: { maxWidth: 240, whiteSpace: 'pre-wrap' } }, String(r.preview || '').slice(0, 140)),
+              h('td', null, r.ok ? h('div', { className: 'dmp-inline', style: { gap: 4 } },
+                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void applyWinner(r.model, 'smart-coding') }, 'smart/coding'),
+                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void applyWinner(r.model, 'orchestrator-executor') }, L('编排执行', 'Exec'))) : '—')))))) : null,
+          msg ? h('div', { className: 'dmp-alert ok', style: { margin: 0 } }, msg) : null,
+          err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null) : null)
+    }
+
+    function AccountPoolCard () {
+      const [open, setOpen] = useState(false)
+      const [st, setSt] = useState(null)
+      const [provider, setProvider] = useState('')
+      const [label, setLabel] = useState('')
+      const [keyVal, setKeyVal] = useState('')
+      const [expiring, setExpiring] = useState('')
+      const [expiry, setExpiry] = useState('')
+      const [msg, setMsg] = useState('')
+      const [err, setErr] = useState('')
+      const load = useCallback(async () => {
+        try { setSt(await api('GET', '/account-pool/status')) } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const add = async () => {
+        setErr(''); setMsg('')
+        try {
+          await api('POST', '/account-pool/upsert', { providerId: provider, label, key: keyVal, expiring: Number(expiring) || 0, expiry })
+          setKeyVal(''); setLabel(''); setExpiring(''); setExpiry('')
+          setMsg(L('已加入多账号临期轮询池。', 'Added to account pool.'))
+          await load()
+        } catch (e) { setErr(e.message) }
+      }
+      const remove = async (pid, id) => {
+        await api('POST', '/account-pool/remove', { providerId: pid, id }).catch(() => {})
+        await load()
+      }
+      const rows = []
+      for (const [pid, list] of Object.entries(st?.providers || {})) {
+        for (const a of (Array.isArray(list) ? list : [])) rows.push({ pid, ...a })
+      }
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('多账号临期优先轮询池（Account Pool）', 'Multi-account rotation pool')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开管理', 'Manage pool'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+            h('input', { className: 'dmp-input', style: { width: 120 }, placeholder: 'provider (如 deepseek)', value: provider, onChange: (e) => setProvider(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { width: 110 }, placeholder: L('别名', 'Label'), value: label, onChange: (e) => setLabel(e.target.value) }),
+            h('input', { type: 'password', className: 'dmp-input', style: { flex: 1, minWidth: 160 }, placeholder: 'API Key', value: keyVal, onChange: (e) => setKeyVal(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { width: 85 }, placeholder: L('临期分', 'Expiring'), value: expiring, onChange: (e) => setExpiring(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { width: 120 }, placeholder: 'YYYY-MM-DD', value: expiry, onChange: (e) => setExpiry(e.target.value) }),
+            h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => void add() }, L('添加', 'Add')),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/account-pool/cooldown/clear', {}).then(load) }, L('清冷却', 'Clear cooldown'))),
+          rows.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('thead', null, h('tr', null, h('th', null, L('渠道', 'Provider')), h('th', null, L('账号', 'Account')), h('th', null, L('凭据(脱敏)', 'Masked')), h('th', null, L('临期 / 状态', 'Expiry / State')), h('th', null, ''))),
+            h('tbody', null, rows.map((r) => h('tr', { key: r.pid + ':' + r.id },
+              h('td', null, r.pid),
+              h('td', null, r.label),
+              h('td', { className: 'dmp-sub' }, r.keyMasked || r.akMasked || (r.hasToken ? 'token' : '—')),
+              h('td', null, r.cooling ? h(Tag, { text: L(`冷却 ${r.cooldownSec}s`, `Cool ${r.cooldownSec}s`), tone: 'warn' }) : (r.expiring > 0 ? `${r.expiring} (${r.expiry || ''})` : h(Tag, { text: L('健康', 'OK'), tone: 'ok' }))),
+              h('td', null, h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void remove(r.pid, r.id) }, L('移除', 'Remove'))))))))
+            : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('尚未添加额外轮询账号；主账号限流 429 时会自动切池内下一个健康账号。', 'No extra pool accounts yet.')),
+          msg ? h('div', { className: 'dmp-alert ok', style: { margin: 0 } }, msg) : null,
+          err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null) : null)
+    }
+
+    function WebCdpProfilesCard () {
+      const [open, setOpen] = useState(false)
+      const [profiles, setProfiles] = useState([])
+      const [msg, setMsg] = useState('')
+      const [err, setErr] = useState('')
+      const load = useCallback(async () => {
+        try {
+          const r = await api('GET', '/web-cdp/profiles')
+          setProfiles(Array.isArray(r?.profiles) ? r.profiles : [])
+        } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const toggle = async (prof) => {
+        setErr(''); setMsg('')
+        try {
+          await api('POST', '/web-cdp/profiles/upsert', { ...prof, enabled: !prof.enabled })
+          setMsg(L(`已${prof.enabled ? '停用' : '启用'} ${prof.label}。`, `Updated ${prof.label}.`))
+          await load()
+        } catch (e) { setErr(e.message) }
+      }
+      const probe = async (port) => {
+        setErr(''); setMsg('')
+        try {
+          const r = await api('POST', '/web-cdp/profiles/test', { port })
+          if (r?.ok) setMsg(L(`端口 ${port} 已就绪：${r.browser || 'CDP OK'}`, `Port ${port} ready: ${r.browser || 'OK'}`))
+          else setErr(L(`端口 ${port} 未检测到 CDP：${r?.error || ''}`, `Port ${port} unreachable: ${r?.error || ''}`))
+        } catch (e) { setErr(e.message) }
+      }
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('声明式通用网页 CDP 模板（Declarative Web-CDP Profiles）', 'Declarative Web-CDP profiles')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开模板', 'View profiles'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-note', style: { margin: 0 } }, L('仅允许 CSS 选择器（零任意脚本注入）并严格连接 127.0.0.1 回环端口；默认全关，启用后注册为 webcdp-<id>/<model>。', 'CSS selectors only over loopback CDP; disabled by default.')),
+          profiles.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('thead', null, h('tr', null, h('th', null, L('名称', 'Label')), h('th', null, L('端口 / 域名', 'Port / Origin')), h('th', null, L('模型', 'Models')), h('th', null, L('操作', 'Action')))),
+            h('tbody', null, profiles.map((p) => h('tr', { key: p.id },
+              h('td', null, p.label),
+              h('td', { className: 'dmp-sub' }, `${p.port} · ${p.urlOrigin}`),
+              h('td', { className: 'dmp-sub' }, (p.models || []).join(', ')),
+              h('td', null, h('div', { className: 'dmp-inline', style: { gap: 6 } },
+                h(Switch, { on: p.enabled === true, onClick: () => void toggle(p) }),
+                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void probe(p.port) }, L('测端口', 'Probe'))))))))) : null,
+          msg ? h('div', { className: 'dmp-alert ok', style: { margin: 0 } }, msg) : null,
+          err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null) : null)
+    }
+
+    function PrivacyGuardCard () {
+      const [open, setOpen] = useState(false)
+      const [st, setSt] = useState(null)
+      const [draft, setDraft] = useState(null)
+      const [msg, setMsg] = useState('')
+      const load = useCallback(async () => {
+        try { const r = await api('GET', '/gateway/privacy'); setSt(r); setDraft(r?.config || null) } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const save = async (patch) => {
+        try {
+          const r = await api('POST', '/gateway/privacy/config', { ...(draft || {}), ...(patch || {}) })
+          setDraft(r?.config || draft); setMsg(L('隐私脱敏配置已保存。', 'Saved.')); await load()
+        } catch (e) { setMsg(e.message) }
+      }
+      const stats = st?.stats || {}
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('出站隐私脱敏护栏（Secret / PII Redaction）', 'Outbound secret / PII redaction')),
+          st?.config?.enabled ? h(Tag, { text: L('已开启', 'ON'), tone: 'ok' }) : h(Tag, { text: L('默认关', 'OFF') }),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
+        open && draft ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap' } },
+            h(Switch, { on: draft.enabled === true, onClick: () => void save({ enabled: draft.enabled !== true }) }),
+            h('span', { className: 'dmp-sub' }, L(`累计脱敏 ${stats.totalRedacted || 0} 处 · 覆盖 ${stats.requestsTouched || 0} 请求 · 仅本机内存可逆还原，绝不落盘原文`, `Redacted ${stats.totalRedacted || 0} items across ${stats.requestsTouched || 0} requests`))),
+          h('div', { className: 'dmp-inline', style: { gap: 12, flexWrap: 'wrap', fontSize: 12 } },
+            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactApiKeys !== false, onChange: (e) => void save({ redactApiKeys: e.target.checked }) }), 'API Key / JWT'),
+            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactPrivateKeys !== false, onChange: (e) => void save({ redactPrivateKeys: e.target.checked }) }), L('PEM 私钥', 'Private keys')),
+            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactConnectionStrings !== false, onChange: (e) => void save({ redactConnectionStrings: e.target.checked }) }), L('数据库连接串', 'DB URLs')),
+            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactPii === true, onChange: (e) => void save({ redactPii: e.target.checked }) }), L('手机/身份证号', 'CN PII')),
+            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.skipLocalHosts !== false, onChange: (e) => void save({ skipLocalHosts: e.target.checked }) }), L('跳过本机模型', 'Skip localhost'))),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
+    }
+
+    function CatalogRadarCard () {
+      const [open, setOpen] = useState(false)
+      const [st, setSt] = useState(null)
+      const [msg, setMsg] = useState('')
+      const load = useCallback(async () => {
+        try { setSt(await api('GET', '/catalog-radar/status')) } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const scan = async () => {
+        const r = await api('POST', '/catalog-radar/scan', {})
+        setMsg(r?.baselineInitialized ? L(`已建立基线（${r.modelCount} 个模型）。`, 'Baseline initialized.') : L(`巡检完成：发现 ${r?.changes?.length || 0} 项变动。`, `Found ${r?.changes?.length || 0} changes.`))
+        await load()
+      }
+      const events = Array.isArray(st?.events) ? st.events : []
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('模型倍率 / 上下架变更雷达（Catalog Radar）', 'Rate drift & catalog radar')),
+          (st?.demotedFromFree?.length || 0) > 0 ? h(Tag, { text: L(`拦截变收费 ${st.demotedFromFree.length}`, `Demoted ${st.demotedFromFree.length}`), tone: 'bad' }) : null,
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开巡检', 'Inspect'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 8 } },
+            h('span', { className: 'dmp-sub' }, L(`基线模型数：${st?.baselineModels || 0} · 变收费自动剔除：${(st?.demotedFromFree || []).join(', ') || '无'}`, `Baseline: ${st?.baselineModels || 0}`)),
+            h('span', { className: 'dmp-grow' }),
+            h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => void scan() }, L('立即对比巡检', 'Scan now')),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/catalog-radar/clear', {}).then(load) }, L('清空告警', 'Clear'))),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null,
+          events.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('tbody', null, events.slice(0, 15).map((e, i) => h('tr', { key: i },
+              h('td', null, fmtTime(e.ts)),
+              h('td', null, h(Tag, { text: e.kind, tone: e.severity === 'critical' ? 'bad' : (e.severity === 'warn' ? 'warn' : 'ok') })),
+              h('td', null, e.detail)))))) : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无倍率或上下架变动记录。', 'No drift events.'))) : null)
+    }
+
+    function HooksRulesCard () {
+      const [open, setOpen] = useState(false)
+      const [data, setData] = useState(null)
+      const [matchModel, setMatchModel] = useState('')
+      const [rewriteModel, setRewriteModel] = useState('')
+      const [dropCsv, setDropCsv] = useState('')
+      const [msg, setMsg] = useState('')
+      const load = useCallback(async () => {
+        try { setData(await api('GET', '/hooks/rules')) } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const add = async () => {
+        if (!matchModel.trim()) return
+        await api('POST', '/hooks/upsert', {
+          matchModel: matchModel.trim(),
+          rewriteModel: rewriteModel.trim(),
+          dropFields: dropCsv.split(',').map((s) => s.trim()).filter(Boolean),
+        })
+        setMatchModel(''); setRewriteModel(''); setDropCsv('')
+        setMsg(L('规则已保存。', 'Rule saved.'))
+        await load()
+      }
+      const rules = Array.isArray(data?.rules) ? data.rules : []
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('轻量化声明式规则中间件钩子（hooks/rules.json）', 'Declarative middleware hooks')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开规则', 'Manage rules'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+            h('input', { className: 'dmp-input', style: { width: 160 }, placeholder: L('匹配模型(支持*)', 'Match model (*)'), value: matchModel, onChange: (e) => setMatchModel(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { width: 160 }, placeholder: L('重定向模型(可选)', 'Rewrite model'), value: rewriteModel, onChange: (e) => setRewriteModel(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 160 }, placeholder: L('剔除字段(如 reasoning_effort)', 'Drop fields'), value: dropCsv, onChange: (e) => setDropCsv(e.target.value) }),
+            h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => void add() }, L('添加', 'Add'))),
+          rules.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('tbody', null, rules.map((r) => h('tr', { key: r.id },
+              h('td', null, r.matchModel || r.matchProvider || '*'),
+              h('td', null, [r.rewriteModel ? `→ ${r.rewriteModel}` : '', (r.dropFields || []).length ? `drop:${r.dropFields.join(',')}` : ''].filter(Boolean).join(' · ')),
+              h('td', null, h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/hooks/delete', { id: r.id }).then(load) }, L('删', 'Del'))))))))
+            : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无自定义钩子规则；零 eval 安全执行。', 'No rules yet.')),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
+    }
+
+    function CostAttributionCard () {
+      const [open, setOpen] = useState(false)
+      const [data, setData] = useState(null)
+      const load = useCallback(async () => {
+        try { setData(await api('GET', '/attribution/report')) } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const bySrc = Array.isArray(data?.bySource) ? data.bySource : []
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('按来源 / 工作区成本归因账单（Cost Attribution）', 'Source & workspace attribution')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开账单', 'View report'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 8 } },
+            h('span', { className: 'dmp-grow' }),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void load() }, L('刷新', 'Refresh')),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/attribution/clear', {}).then(load) }, L('清零', 'Clear'))),
+          bySrc.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('thead', null, h('tr', null, h('th', null, L('来源', 'Source')), h('th', null, L('请求', 'Req')), h('th', null, L('入/缓/出 Token', 'Tokens')), h('th', null, L('估算消耗', 'Est.')))),
+            h('tbody', null, bySrc.map((r) => h('tr', { key: r.key },
+              h('td', null, r.key),
+              h('td', null, `${r.requests}`),
+              h('td', null, `${r.promptTokens} / ${r.cachedTokens} / ${r.outputTokens}`),
+              h('td', null, `${r.estCredits}`)))))) : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无归因统计数据。', 'No attribution data yet.'))) : null)
+    }
+
+    function TraceReplayCard () {
+      const [open, setOpen] = useState(false)
+      const [st, setSt] = useState(null)
+      const [replayOut, setReplayOut] = useState(null)
+      const [overrideModels, setOverrideModels] = useState('')
+      const load = useCallback(async () => {
+        try { setSt(await api('GET', '/replay/status')) } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const toggle = async () => {
+        await api('POST', '/replay/config', { enabled: !(st?.enabled === true) })
+        await load()
+      }
+      const runReplay = async (id) => {
+        const models = overrideModels.split(',').map((s) => s.trim()).filter(Boolean)
+        try { setReplayOut(await api('POST', '/replay/run', { id, models })) } catch (e) { setReplayOut({ error: e.message }) }
+      }
+      const items = Array.isArray(st?.items) ? st.items : []
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('临时内存请求回放沙盒（默认关 · 最多 5 条 · 重启即清）', 'In-memory trace replay sandbox')),
+          st?.enabled ? h(Tag, { text: L('录制中', 'REC'), tone: 'warn' }) : h(Tag, { text: L('默认关', 'OFF') }),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开沙盒', 'Open sandbox'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+            h(Switch, { on: st?.enabled === true, onClick: () => void toggle() }),
+            h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 180 }, placeholder: L('回放对比模型(逗号分隔，留空用原模型)', 'Replay models (comma-separated)'), value: overrideModels, onChange: (e) => setOverrideModels(e.target.value) }),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void load() }, L('刷新', 'Refresh')),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/replay/clear', {}).then(load) }, L('清空', 'Clear'))),
+          items.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('tbody', null, items.map((x) => h('tr', { key: x.id },
+              h('td', null, fmtTime(x.ts)),
+              h('td', null, `${x.model} (${x.status})`),
+              h('td', null, h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void runReplay(x.id) }, L('回放', 'Replay'))))))))
+            : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('当前无临时回放样本（仅在开关开启期间于纯内存记录）。', 'No replay samples.')),
+          replayOut ? h('div', { className: 'dmp-pre' }, JSON.stringify(replayOut, null, 2).slice(0, 1500)) : null) : null)
+    }
+
+    function NotificationsCard () {
+      const [open, setOpen] = useState(false)
+      const [st, setSt] = useState(null)
+      const [msg, setMsg] = useState('')
+      const load = useCallback(async () => {
+        try { setSt(await api('GET', '/notifications/status')) } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const cfg = st?.config || {}
+      const save = async (patch) => {
+        await api('POST', '/notifications/config', patch)
+        await load()
+      }
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('Windows 原生低打扰通知（Toast Alerts）', 'Native Toast alerts')),
+          cfg.enabled ? h(Tag, { text: L('已开启', 'ON'), tone: 'ok' }) : h(Tag, { text: L('默认关', 'OFF') }),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap' } },
+            h(Switch, { on: cfg.enabled === true, onClick: () => void save({ enabled: cfg.enabled !== true }) }),
+            h('span', { className: 'dmp-sub' }, L('临期积分 <24h、预算熔断、免费变收费、验证提醒（按冷却限频）', 'Throttled alerts for expiry, budget, drift & verify')),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: async () => { const r = await api('POST', '/notifications/test', {}); setMsg(r?.sent ? L('已发送测试通知。', 'Test sent.') : String(r?.error || r?.reason || '')) } }, L('发测试通知', 'Send test'))),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
+    }
+
+    function LanGatewayCard () {
+      const [open, setOpen] = useState(false)
+      const [st, setSt] = useState(null)
+      const [label, setLabel] = useState('')
+      const [newToken, setNewToken] = useState('')
+      const [err, setErr] = useState('')
+      const load = useCallback(async () => {
+        try { setSt(await api('GET', '/lan-gateway/status')) } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const toggle = async () => {
+        setErr('')
+        try { await api('POST', '/lan-gateway/config', { enabled: !(st?.enabled === true) }); await load() }
+        catch (e) { setErr(e.message) }
+      }
+      const createTok = async () => {
+        setErr('')
+        try {
+          const r = await api('POST', '/lan-gateway/token/create', { label: label || 'LAN Device' })
+          setNewToken(r?.token || ''); setLabel(''); await load()
+        } catch (e) { setErr(e.message) }
+      }
+      const tokens = Array.isArray(st?.tokens) ? st.tokens : []
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('受控局域网共享网关（独立端口 · 默认严格关）', 'Controlled LAN gateway')),
+          st?.running ? h(Tag, { text: L(`监听 :${st.port}`, `:${st.port}`), tone: 'warn' }) : h(Tag, { text: L('已关闭', 'OFF') }),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+            h(Switch, { on: st?.enabled === true, onClick: () => void toggle() }),
+            h('span', { className: 'dmp-sub' }, L('仅转发 /v1/* 推理端点，绝不暴露管理后台；每设备独立哈希令牌 + IP 白名单 + RPM 限流', 'Proxies /v1/* only with scoped hashed tokens, IP allowlist & RPM caps'))),
+          h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+            h('input', { className: 'dmp-input', style: { width: 180 }, placeholder: L('设备名（如 Laptop）', 'Device label'), value: label, onChange: (e) => setLabel(e.target.value) }),
+            h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => void createTok() }, L('签发设备令牌', 'Issue token'))),
+          newToken ? h('div', { className: 'dmp-alert ok', style: { margin: 0, wordBreak: 'break-all' } }, L('仅显示一次，请立即复制保存：', 'Shown once — copy now: ') + newToken) : null,
+          tokens.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('tbody', null, tokens.map((t) => h('tr', { key: t.id },
+              h('td', null, t.label),
+              h('td', { className: 'dmp-sub' }, `${t.tokenPrefix} · ${t.rpmLimit}/m · ${t.dailyRequestLimit}/d`),
+              h('td', null, h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/lan-gateway/token/revoke', { id: t.id }).then(load) }, L('吊销', 'Revoke')))))))) : null,
+          err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null) : null)
+    }
+
+    function QuotaDrainerCard () {
+      const [open, setOpen] = useState(false)
+      const [st, setSt] = useState(null)
+      const [label, setLabel] = useState('')
+      const [model, setModel] = useState('smart/coding')
+      const [prompt, setPrompt] = useState('')
+      const [msg, setMsg] = useState('')
+      const load = useCallback(async () => {
+        try { setSt(await api('GET', '/quota-drainer/status')) } catch { /* ignore */ }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const enqueue = async () => {
+        if (!prompt.trim()) return
+        await api('POST', '/quota-drainer/enqueue', { label, model, prompt })
+        setLabel(''); setPrompt(''); setMsg(L('已加入闲时队列。', 'Queued.')); await load()
+      }
+      const runNow = async () => {
+        const r = await api('POST', '/quota-drainer/run', { force: true })
+        setMsg(r?.ran ? L(`执行完成：${r.job?.status}`, `Done: ${r.job?.status}`) : String(r?.reason || ''))
+        await load()
+      }
+      const jobs = Array.isArray(st?.jobs) ? st.jobs : []
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('临期额度闲时批处理排空器（Quota Drainer）', 'Idle-time quota drainer')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开队列', 'Open queue'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+            h('input', { className: 'dmp-input', style: { width: 130 }, placeholder: L('任务名称', 'Label'), value: label, onChange: (e) => setLabel(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { width: 150 }, placeholder: 'smart/coding', value: model, onChange: (e) => setModel(e.target.value) }),
+            h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => void enqueue() }, L('入队', 'Enqueue')),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void runNow() }, L('立即跑一条', 'Run next'))),
+          h('textarea', { className: 'dmp-input', rows: 2, placeholder: L('低优先级批处理提示词…', 'Low-priority batch prompt…'), value: prompt, onChange: (e) => setPrompt(e.target.value) }),
+          jobs.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
+            h('tbody', null, jobs.slice(0, 10).map((j) => h('tr', { key: j.id },
+              h('td', null, j.label),
+              h('td', null, h(Tag, { text: j.status, tone: j.status === 'done' ? 'ok' : (j.status === 'failed' ? 'bad' : '') })),
+              h('td', { className: 'dmp-sub' }, String(j.resultPreview || j.error || '').slice(0, 80)),
+              h('td', null, h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/quota-drainer/remove', { id: j.id }).then(load) }, L('删', 'Del')))))))) : null,
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
+    }
+
+    function HealthCheckCard () {
+      const [open, setOpen] = useState(false)
+      const [data, setData] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [msg, setMsg] = useState('')
+      const [probeModel, setProbeModel] = useState('')
+      const [probeBusy, setProbeBusy] = useState(false)
+      const [probeRes, setProbeRes] = useState(null)
+      const run = useCallback(async () => {
+        setOpen(true); setBusy(true); setMsg('')
+        try { setData(await api('GET', '/diagnostics/health-check')) }
+        catch (e) { setMsg(e?.message || L('体检失败', 'Check failed')) }
+        finally { setBusy(false) }
+      }, [])
+      const cleanRevoked = async () => {
+        setBusy(true); setMsg('')
+        try {
+          const r = await api('POST', '/diagnostics/health-check/clean-revoked', {})
+          setMsg(L(`已清理 ${r?.cleaned ?? r?.removed ?? 0} 条残留`, `Cleaned ${r?.cleaned ?? r?.removed ?? 0}`))
+          setData(await api('GET', '/diagnostics/health-check'))
+        } catch (e) { setMsg(e?.message || L('清理失败', 'Clean failed')) }
+        finally { setBusy(false) }
+      }
+      const copyBundle = async () => {
+        setOpen(true); setBusy(true); setMsg('')
+        try {
+          const txt = JSON.stringify(await api('GET', '/diagnostics/bundle'), null, 2)
+          if (navigator.clipboard?.writeText) {
+            try { await navigator.clipboard.writeText(txt); setMsg(L(`已复制脱敏诊断报告（${txt.length} B）`, `Copied (${txt.length} B)`)) }
+            catch { setMsg(L('剪贴板写入失败，请手动调用 GET /diagnostics/bundle', 'Clipboard unavailable')) }
+          } else {
+            setMsg(L('当前环境剪贴板不可用，请调用 GET /diagnostics/bundle', 'Clipboard unavailable'))
+          }
+        } catch (e) { setMsg(e?.message || L('导出失败', 'Export failed')) }
+        finally { setBusy(false) }
+      }
+      const probeCap = async () => {
+        const m = probeModel.trim()
+        if (!m) return
+        setProbeBusy(true); setProbeRes(null); setMsg('')
+        try { setProbeRes(await api('POST', '/models/probe-capabilities', { model: m })) }
+        catch (e) { setMsg(e?.message || L('探针失败', 'Probe failed')) }
+        finally { setProbeBusy(false) }
+      }
+      const sc = data?.score
+      const scTone = sc >= 80 ? 'ok' : (sc >= 50 ? 'warn' : 'bad')
+      const checks = Array.isArray(data?.checks) ? data.checks : []
+      const cap = probeRes?.capabilities || probeRes
+      const capTone = (v) => (v === true ? 'ok' : (v === false ? 'bad' : ''))
+      const ttft = probeRes?.ttftMs ?? cap?.ttftMs ?? probeRes?.ttft
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('健康体检', 'Health Check')),
+          sc != null ? h(Tag, { text: `${sc}/100`, tone: scTone }) : null,
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void copyBundle() }, L('复制脱敏诊断报告', 'Copy report')),
+          h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: busy, onClick: () => void run() }, L('立即体检', 'Check now')),
+          data ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Hide') : L('展开', 'Show')) : null),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 6 } },
+          busy && !checks.length ? h('div', { className: 'dmp-sub' }, L('体检中…', 'Checking…')) : null,
+          checks.map((c) => h('div', { key: c.id, className: 'dmp-inline', style: { gap: 8, fontSize: 12, flexWrap: 'wrap' } },
+            h(Tag, { text: c.status, tone: c.status === 'fail' ? 'bad' : c.status }),
+            h('strong', null, c.label),
+            h('span', { className: 'dmp-sub' }, c.message),
+            c.id === 'revoked_keys_in_engine' && c.status === 'fail'
+              ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void cleanRevoked() }, L('一键清理残留', 'Clean leftovers'))
+              : null)),
+          h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px solid var(--dmp-line)' } },
+            h('span', { className: 'dmp-sub', style: { fontSize: 12 } }, L('模型能力实测探针', 'Capability Probe')),
+            h('input', { className: 'dmp-input', style: { width: 180 }, placeholder: 'provider/model', value: probeModel, onChange: (e) => setProbeModel(e.target.value) }),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: probeBusy || !probeModel.trim(), onClick: () => void probeCap() }, probeBusy ? L('实测中…', 'Probing…') : L('实测能力', 'Probe')),
+            cap ? h('span', { className: 'dmp-inline', style: { gap: 4, flexWrap: 'wrap' } },
+              h(Tag, { text: 'Tools', tone: capTone(cap.tools ?? cap.toolCalling) }),
+              h(Tag, { text: 'JSON', tone: capTone(cap.json ?? cap.jsonMode) }),
+              h(Tag, { text: 'StreamUsage', tone: capTone(cap.streamUsage) }),
+              h(Tag, { text: 'Reasoning', tone: capTone(cap.reasoning ?? cap.thinking) }),
+              ttft != null ? h(Tag, { text: `TTFT:${Math.round(Number(ttft))}ms` }) : null) : null),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
+    }
+
+    function ModelAliasesCard () {
+      const [open, setOpen] = useState(false)
+      const [items, setItems] = useState([])
+      const [alias, setAlias] = useState('')
+      const [targetsInput, setTargetsInput] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [msg, setMsg] = useState('')
+      const load = useCallback(async () => {
+        try {
+          const r = await api('GET', '/aliases')
+          setItems(Array.isArray(r?.aliases) ? r.aliases : (Array.isArray(r?.items) ? r.items : (Array.isArray(r) ? r : [])))
+        } catch (e) { setMsg(e?.message || L('加载别名失败', 'Failed to load aliases')) }
+      }, [])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const save = async () => {
+        const a = alias.trim()
+        const targets = targetsInput.split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean)
+        if (!a || !targets.length) return
+        setBusy(true); setMsg('')
+        try {
+          await api('POST', '/aliases/upsert', { alias: a, targets })
+          setAlias(''); setTargetsInput(''); setMsg(L('已保存别名。', 'Alias saved.')); await load()
+        } catch (e) { setMsg(e?.message || L('保存失败', 'Save failed')) }
+        finally { setBusy(false) }
+      }
+      const del = async (a) => {
+        setBusy(true); setMsg('')
+        try {
+          await api('POST', '/aliases/delete', { alias: a })
+          await load()
+        } catch (e) { setMsg(e?.message || L('删除失败', 'Delete failed')) }
+        finally { setBusy(false) }
+      }
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('模型别名与通配映射', 'Model Aliases')),
+          items.length ? h(Tag, { text: String(items.length) }) : null,
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Hide') : L('展开配置', 'Configure'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 6 } },
+          h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+            h('input', { className: 'dmp-input', style: { width: 140 }, placeholder: 'gpt-4o* / alias/daily', value: alias, onChange: (e) => setAlias(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 160 }, placeholder: 'p1/m1,p2/m2', value: targetsInput, onChange: (e) => setTargetsInput(e.target.value) }),
+            h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: busy || !alias.trim() || !targetsInput.trim(), onClick: () => void save() }, L('保存', 'Save'))),
+          items.length ? items.map((x) => {
+            const tg = Array.isArray(x?.targets) ? x.targets : (x?.target ? [x.target] : [])
+            return h('div', { key: x.alias, className: 'dmp-inline', style: { gap: 6, fontSize: 12, flexWrap: 'wrap' } },
+              h('strong', null, x.alias),
+              x.isWildcard ? h(Tag, { text: L('通配', 'wildcard'), tone: 'warn' }) : null,
+              h('span', { className: 'dmp-sub' }, `-> ${tg.join(' → ')}`),
+              h('span', { className: 'dmp-grow' }),
+              h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void del(x.alias) }, L('删除', 'Delete')))
+          }) : h('div', { className: 'dmp-sub', style: { fontSize: 12 } }, L('暂无别名映射。', 'No aliases configured.')),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
     }
 
     function DiagTab () {
@@ -1012,17 +1858,20 @@
       const [showTokenSaver, setShowTokenSaver] = useState(true)
       const [showRawHealth, setShowRawHealth] = useState(false)
       useEffect(() => {
-        api('GET', '/failures?limit=50').then(setF).catch(() => setF(null))
-        api('GET', '/models/health').then(setHl).catch(() => setHl(null))
-        api('GET', '/endpoints').then(setEp).catch(() => setEp(null))
+        let alive = true
+        api('GET', '/failures?limit=50').then((r) => { if (alive) setF(r) }).catch(() => { if (alive) setF(null) })
+        api('GET', '/models/health').then((r) => { if (alive) setHl(r) }).catch(() => { if (alive) setHl(null) })
+        api('GET', '/endpoints').then((r) => { if (alive) setEp(r) }).catch(() => { if (alive) setEp(null) })
         api('GET', '/credit/current').then((r) => {
+          if (!alive) return
           setShowWaste(!r || r.showWasteTab !== false)
           setShowCodex(r?.showCodexTab === true)
         }).catch(() => {})
-        api('GET', '/orchestrator/config').then((r) => setShowOrch(r?.config?.enabled === true)).catch(() => {})
-        api('GET', '/vision-bridge/config').then((r) => setShowVision(r?.config?.enabled === true)).catch(() => {})
-        api('GET', '/web-bridge/config').then((r) => setShowWeb(r?.config?.enabled === true)).catch(() => {})
-        api('GET', '/token-saver/config').then((r) => setShowTokenSaver(r?.config?.enabled !== false)).catch(() => {})
+        api('GET', '/orchestrator/config').then((r) => { if (alive) setShowOrch(r?.config?.enabled === true) }).catch(() => {})
+        api('GET', '/vision-bridge/config').then((r) => { if (alive) setShowVision(r?.config?.enabled === true) }).catch(() => {})
+        api('GET', '/web-bridge/config').then((r) => { if (alive) setShowWeb(r?.config?.enabled === true) }).catch(() => {})
+        api('GET', '/token-saver/config').then((r) => { if (alive) setShowTokenSaver(r?.config?.enabled !== false) }).catch(() => {})
+        return () => { alive = false }
       }, [])
       const toggleWaste = async (on) => {
         setShowWaste(on)
@@ -1087,8 +1936,23 @@
           h('div', { className: 'dmp-stat' }, h('b', null, String(items.length)), h('span', null, L('最近失败', 'Recent failures'))),
           h('div', { className: 'dmp-stat' }, h('b', null, String(brokenCount)), h('span', null, L('异常模型', 'Broken models'))),
           h('div', { className: 'dmp-stat' }, h('b', null, String(proofCount)), h('span', null, L('健康记录', 'Health records')))),
+        h(HealthCheckCard),
+        h(ModelAliasesCard),
         h(GatewayTraceCard),
         h(SmartRouterCard),
+        h(BudgetGuardCard),
+        h(PrivacyGuardCard),
+        h(CatalogRadarCard),
+        h(KvCacheInspectorCard),
+        h(ModelArenaCard),
+        h(HooksRulesCard),
+        h(CostAttributionCard),
+        h(TraceReplayCard),
+        h(AccountPoolCard),
+        h(WebCdpProfilesCard),
+        h(NotificationsCard),
+        h(LanGatewayCard),
+        h(QuotaDrainerCard),
         h(ConfigBackupCard),
         h('section', { className: 'dmp-section' },
           h('div', { className: 'dmp-section-title' }, h('span', null, L('最近失败请求', 'Recent failures'))),
@@ -1516,6 +2380,9 @@
 
       useEffect(() => {
         void load()
+        const unsubSse = typeof subscribeDmpEvents === 'function'
+          ? subscribeDmpEvents(['trace'], () => { if (!isPageHidden()) void load() })
+          : () => {}
         const onChanged = () => { void load() }
         const onVis = () => { if (!isPageHidden()) void load() }
         window.addEventListener('dmp:orchestrator-changed', onChanged)
@@ -1524,6 +2391,7 @@
           document.addEventListener('visibilitychange', onVis)
         }
         return () => {
+          unsubSse()
           window.removeEventListener('dmp:orchestrator-changed', onChanged)
           window.removeEventListener('focus', onChanged)
           if (typeof document !== 'undefined' && document.removeEventListener) {
@@ -1538,9 +2406,9 @@
       const slotMatch = !slot || wantPos === slot
 
       useEffect(() => {
-        // 未启用、隐藏胶囊或非当前激活槽位时不启动后台轮询定时器；启用时每 2.5s 轮询以更快反映阶段颜色切换
+        // 未启用、隐藏胶囊或非当前激活槽位时不启动后台轮询定时器；启用后经 SSE 实时驱动，仅保留 10s 兜底轮询
         if (!status || status.enabled !== true || !showChip || !slotMatch) return undefined
-        const timer = setInterval(() => { if (!isPageHidden()) void load() }, 2500)
+        const timer = setInterval(() => { if (!isPageHidden()) void load() }, 10000)
         return () => clearInterval(timer)
       }, [status && status.enabled === true, showChip, slotMatch, load])
 
@@ -2022,12 +2890,23 @@
       }, [])
       useEffect(() => {
         void load()
+        const unsubSse = typeof subscribeDmpEvents === 'function'
+          ? subscribeDmpEvents(['trace', 'kv-cache'], () => { if (!isPageHidden()) void load() })
+          : () => {}
         const onChanged = () => { void load() }
+        const onVis = () => { if (!isPageHidden()) void load() }
         window.addEventListener('dmp:token-saver-changed', onChanged)
         window.addEventListener('focus', onChanged)
+        if (typeof document !== 'undefined' && document.addEventListener) {
+          document.addEventListener('visibilitychange', onVis)
+        }
         return () => {
+          unsubSse()
           window.removeEventListener('dmp:token-saver-changed', onChanged)
           window.removeEventListener('focus', onChanged)
+          if (typeof document !== 'undefined' && document.removeEventListener) {
+            document.removeEventListener('visibilitychange', onVis)
+          }
         }
       }, [load])
       const cfg = status?.config || null
@@ -2036,7 +2915,7 @@
       const slotMatch = !slot || wantPos === slot
       useEffect(() => {
         if (!cfg || cfg.enabled !== true || !showChip || !slotMatch) return undefined
-        const timer = setInterval(() => { if (!isPageHidden()) void load() }, 15000)
+        const timer = setInterval(() => { if (!isPageHidden()) void load() }, 60000)
         return () => clearInterval(timer)
       }, [cfg && cfg.enabled === true, showChip, slotMatch, load])
       useEffect(() => {
@@ -2199,6 +3078,9 @@
 
       useEffect(() => {
         void load(false)
+        const unsubSse = subscribeDmpEvents(['credit', 'usage'], () => {
+          if (!isPageHidden()) void load(false)
+        })
         let lastModel = readModelText()
         const pendingTimers = new Set()
         const scheduleReload = (ms) => {
@@ -2233,9 +3115,9 @@
           }
         }
         const onFocus = () => { if (!isPageHidden()) void load(false) }
-        // 模型切换已由 dmp:active-model-changed / 点击 / storage 事件即时驱动，降低兜底轮询与 DOM 扫描频率
-        const t = setInterval(() => { if (!isPageHidden()) { if (!liveProviderProp) tick(); void load(false) } }, 15000)
-        const t2 = !liveProviderProp ? setInterval(tick, 4000) : null
+        // 模型切换已由 dmp:active-model-changed / 点击 / storage / SSE 事件即时驱动，降低兜底轮询与 DOM 扫描频率
+        const t = setInterval(() => { if (!isPageHidden()) { if (!liveProviderProp) tick(); void load(false) } }, 60000)
+        const t2 = !liveProviderProp ? setInterval(tick, 10000) : null
         window.addEventListener('dmp:active-model-changed', onActiveModel)
         window.addEventListener('storage', onStorage)
         window.addEventListener('focus', onFocus)
@@ -2244,6 +3126,7 @@
           document.addEventListener('click', onDocClick, true)
         }
         return () => {
+          unsubSse()
           clearInterval(t)
           if (t2) clearInterval(t2)
           for (const id of pendingTimers) clearTimeout(id)

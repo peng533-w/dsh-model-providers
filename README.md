@@ -2,7 +2,7 @@
 
 **DSH 模型提供中心** — 零依赖、一站式管理可接入 DSH 的全部模型提供商：开关来源、账号登录、API Key 管理、模型与上下文挑选、倍率与实时积分展示、双模型编排、视觉桥接（3 层 13 引擎）、联网搜索（4 层 77 引擎）、全链路 Token 节省（含前缀缓存盈亏保护与 CoD 档位）、Codex 单 API 聚合导入、用量统计与每日签到。
 
-- **当前版本**：`v1.24.0`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.24.0)）
+- **当前版本**：`v1.25.0`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.25.0)）
 - **依赖**：零 npm 运行依赖（Node.js `>= 20`，DSH `>= 0.2.3`，仅用内置模块与纯 JS 实现）
 - **覆盖规模**：53 家模型提供商、10 大本地/网页渠道、7 家引擎直连 OAuth 登录、**3 层 13 视觉/OCR 引擎**、**4 层 77 联网搜索引擎**
 - **质量验证**：10 套核心回归测试全部通过（`token-saver` 25/0、`web-bridge` 12/0、`vision-bridge` 28/0、`vision-engines` 11/0、`orchestrator` 54/0、`providers-qoder` 17/0、`gateway-route` 10/0、`usage-realtime` 20/0、`security` 22/0、`smoke` 70/0）+ 基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查 **382 大类 / 2,368 小类 / 1,212,601 项通过（0 失败）**
@@ -75,10 +75,10 @@
 
 ### 方式一：从 GitHub Release 安装（推荐）
 
-前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.24.0) 下载 `dsh-model-providers-1.24.0.tgz`，在你的 DSH profile 中执行安装：
+前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.25.0) 下载 `dsh-model-providers-1.25.0.tgz`，在你的 DSH profile 中执行安装：
 
 ```bash
-npm install ./dsh-model-providers-1.24.0.tgz
+npm install ./dsh-model-providers-1.25.0.tgz
 ```
 
 然后在 profile 的 `package.json` → `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`，完全退出并重启 DSH。
@@ -135,9 +135,36 @@ npm install ./dsh-model-providers-1.24.0.tgz
 | `tests/` | 单元测试、安全回归与大规模模糊审计套件 |
 | `cordis.patch.yml` | Bundle patch（`insert: id dsh-model-providers`） |
 
+## 测试
+
+测试由 `tests/run.mjs` 统一调度：显式清单、串行子进程、每项独立超时，只以退出码判定成败；未在清单中分类的 `tests/*.mjs` 会直接拒绝运行。
+
+```bash
+npm test                 # 默认：29 项隔离离线回归（不读本机凭据、不访问外网）
+npm run test:live        # 追加 4 项真机/真实凭据用例（本机 Trae、签到、连通性等）
+npm run test:stress      # 追加大规模审计与性能基准
+npm run test:one -- smoke   # 只跑匹配的用例（--live / --stress 可叠加）
+node tests/run.mjs --list   # 查看完整清单与分层
+```
+
+约定：
+
+- 离线用例在临时 `DSH_HOME` / 模型目录中运行，并清除 `*_API_KEY`、`*_TOKEN`、`*_SECRET` 等真实凭据；
+- live 用例保留真实环境，且需要本机应用或账号，CI/无头环境应当跳过；
+- 任一选中用例非 0 退出、信号终止或超时，runner 汇总后退出 1。
+
 ---
 
 ## 版本更新记录
+
+### 1.25.0
+- **模型别名与通配符回退链**（`core/model-aliases.js`）：支持虚拟别名与 glob 匹配（如 `claude-3-5-*`、`gpt-4o*`）、多目标故障回退链，覆盖 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/embeddings`、`/v1/rerank`，暴露于 `/v1/models` 并在响应头返回 `X-Dmp-Model-Alias`。
+- **响应结构自动修复护盾**（`core/response-repair.js`）：上游不兼容 `response_format` / `json_schema` 报 400 时自动降级重试，并自动清理 Markdown 围栏 JSON 与残缺 `tool_calls.function.arguments`（`X-Dmp-Repaired`，合法 JSON 零改动）。
+- **按需能力探测与并发请求合并**（`core/capability-probe.js`、`core/gateway-enhancements.js`）：新增 `POST /models/probe-capabilities` 实测 `chat`/`tools`/`jsonMode`/`streamUsage`/`reasoning`/`vision`/`ttftMs` 并接入智能路由；`subTaskCache` 新增同键在途并发合并（`X-Dmp-Subtask-Coalesced: 1`）。
+- **豆包网页版 CDP 通道与统一 CDP 层**（`core/providers/doubao-cdp.js`、`core/providers/doubao-dom.js`、`core/providers/doubao-attachments.js`、`core/cdp-ws.js`）：新增零依赖纯 Node RFC 6455 回环 WebSocket 兼容层（真正满足 `engines.node >= 20`），统一 CDP JSON-RPC 与 `sessionId` 会话管理。
+- **多 Key 限额、全量审计修复与体检诊断**（`core/gateway-keys.js`、`core/control.js`）：统一多 Key SHA-256 哈希存储、按供应商 `scopes` 与 RPM/日请求/日 Token 限额、热轮换与吊销同步清理 `engine.yaml`；新增一键深度体检（`GET /diagnostics/health-check`）、零密钥脱敏诊断包（`GET /diagnostics/bundle`）及两轮全仓库深度审计修复。
+- **前端安全瘦身构建**：`scripts/build-client.mjs` 新增保守 CSS 压缩与安全拼行，`client.js` 由 `807,466 B` 瘦身至 `678,950 B`（`-15.9%`）。
+- **验证**：全量离线测试套件 33 组全部通过（`33 passed, 0 failed`，含 `audit-fixes-v125` 19/0、`doubao-cdp` 23/0、`next-wave-11`、`next-gen-enhancements` 等），全仓库 0 BOM / 0 NUL。
 
 ### 1.24.0
 - **智能兜底模型组（`smart/*`）**：内置 `smart/coding`、`smart/daily`、`smart/free` 虚拟路由组，支持首包前 429/401/402/5xx 无感故障转移、会话粘性保 KV 缓存（仅存 SHA-256 指纹），以及临期积分优先 / `0x` 免费兜底与编排/视觉一键联动（`POST /smart-router/apply-synergy`）。

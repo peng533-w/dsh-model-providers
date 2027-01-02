@@ -24,6 +24,7 @@ t('normalizeUsageProvider 仅剥离 dsh-model- 前缀',
   normalizeUsageProvider('dsh-model-meoo') === 'meoo' &&
   normalizeUsageProvider('dsh-model-workbuddy-global') === 'workbuddy-global' &&
   normalizeUsageProvider('dsh-model-trae-cdp') === 'trae-cdp' &&
+  normalizeUsageProvider('dsh-model-doubao-cdp') === 'doubao-cdp' &&
   normalizeUsageProvider('deepseek-account') === 'deepseek-account' &&
   normalizeUsageProvider('p1') === 'p1' &&
   normalizeUsageProvider('') === 'unknown')
@@ -35,6 +36,7 @@ t('matchesUsageProvider 支持 dsh-model-* 等价与多区聚合/隔离',
   matchesUsageProvider('workbuddy-cn', 'workbuddy') === true &&
   matchesUsageProvider('workbuddy-cn', 'workbuddy-global') === false &&
   matchesUsageProvider('dsh-model-trae-cdp', 'trae') === true &&
+  matchesUsageProvider('dsh-model-doubao-cdp', 'doubao') === true &&
   matchesUsageProvider('trae-cn', 'trae-global') === false &&
   matchesUsageProvider('qoder-global', 'qoder') === true &&
   matchesUsageProvider('qwenwork-global', 'qwenwork') === true &&
@@ -43,6 +45,7 @@ t('matchesUsageProvider 支持 dsh-model-* 等价与多区聚合/隔离',
 t('baseChannelProviderId 映射多区根 ID',
   baseChannelProviderId('dsh-model-workbuddy-global') === 'workbuddy' &&
   baseChannelProviderId('dsh-model-trae-cdp') === 'trae' &&
+  baseChannelProviderId('dsh-model-doubao-cdp') === 'doubao' &&
   baseChannelProviderId('dsh-model-trae-global') === 'trae' &&
   baseChannelProviderId('dsh-model-qoder-global') === 'qoder' &&
   baseChannelProviderId('dsh-model-qwenwork-global') === 'qwenwork' &&

@@ -4,6 +4,10 @@ import { normalizeSmartRouterConfig, createSmartRouter } from '../smart-router.j
 import { exportConfigBundle, importConfigBundle } from '../config-backup.js'
 import { loadGatewaySnapshot, resolveUpstreamModel } from '../local-gateway.js'
 import { creditLines } from '../insights.js'
+import { PROVIDER_CATALOG } from '../catalog-data.js'
+import { queryProviderBalance, apiQuotaTracker } from '../api-quota.js'
+
+const CATALOG_BASE_BY_ID = new Map(PROVIDER_CATALOG.map((m) => [m.id, m.base || '']))
 
 const FALLBACK_ROUTER = createSmartRouter()
 
@@ -57,6 +61,8 @@ export async function handleOpsRoutes (reqInfo, deps) {
         cfg: config,
         creditUrgencyMap: snap.creditUrgencyMap,
         resolveFn: resolveUpstreamModel,
+        peek: true,
+        readOnly: true,
       })
       return {
         id: g.id,
@@ -114,6 +120,7 @@ export async function handleOpsRoutes (reqInfo, deps) {
       return ok({ ok: true, target, appliedModel: chosenModel, synergy, updated })
     }
     if (!orchestrator?.updateConfig) return fail(501, 'orchestrator_unavailable', '双模型编排模块不可用')
+    await orchestrator.ensureLoaded?.()
     const curOrch = await orchestrator.getConfig?.()
     const activeId = curOrch?.activePresetId || curOrch?.presets?.[0]?.id
     const activePreset = curOrch?.presets?.find((x) => x.id === activeId) || curOrch?.presets?.[0] || {}
@@ -158,6 +165,21 @@ export async function handleOpsRoutes (reqInfo, deps) {
     } catch (e) {
       return fail(400, e?.code || 'backup_import_failed', e?.message || String(e))
     }
+  }
+
+  // ---- API 服务商余额 / 积分 / 剩余免费次数（含被动限流响应头） ----
+  if (method === 'GET' && /^\/sources\/[a-z0-9-]{2,40}\/quota$/.test(p)) {
+    const sid = p.split('/')[2]
+    const force = u?.searchParams?.get('refresh') === '1'
+    const [secDoc, cfgDoc] = await Promise.all([
+      readJsonSafe(fp('secrets.json'), {}),
+      readJsonSafe(fp('config.json'), {}),
+    ])
+    const ak = secDoc?.apikeys?.[sid]
+    const key = typeof ak === 'string' ? ak.trim() : String(ak?.key || '').trim()
+    const baseUrl = String(ak?.base || cfgDoc?.bases?.[sid] || CATALOG_BASE_BY_ID.get(sid) || '').trim()
+    const res = await queryProviderBalance({ providerId: sid, key, baseUrl, force })
+    return ok({ ok: true, provider: sid, ...res, rateLimit: res.rateLimit || apiQuotaTracker.getRateLimit(sid) })
   }
 
   // ---- 渠道批量状态加载（30s 缓存 + 5m SWR，替代前端 9+ 并发 /channel/load） ----

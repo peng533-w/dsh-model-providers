@@ -290,5 +290,50 @@ const writeJson = (r, st, obj) => { r.writeHead(st, { 'content-type': 'applicati
   }
 }
 
+/* ── 7. POST /models/test 在仅启用 trae-cdp（关闭直连）时的自动回退与模型名映射 ── */
+{
+  const { mkdtempSync, rmSync, writeFileSync, mkdirSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { createLocalControl } = await import('../core/index.js')
+  const tmp = mkdtempSync(join(tmpdir(), 'dmp-trae-cdp-fb-'))
+  const mHome = join(tmp, 'dsh-model')
+  const dHome = join(tmp, 'dsh-home')
+  mkdirSync(mHome, { recursive: true })
+  mkdirSync(dHome, { recursive: true })
+  let sentBody = null
+  const origFetch = globalThis.fetch
+  try {
+    writeFileSync(join(mHome, 'config.json'), JSON.stringify({ traeCdpEnabled: true, exposeTraeDirect: false, port: 19934 }), 'utf8')
+    writeFileSync(join(mHome, 'secrets.json'), JSON.stringify({ gatewayKey: 'sk-test-cdp-gw-1234' }), 'utf8')
+    writeFileSync(join(mHome, 'channel-providers.json'), JSON.stringify({
+      entries: [{ name: 'trae-cdp', baseUrl: 'http://127.0.0.1:9322', models: ['Seed-2.1-Turbo', 'GLM-5.3-Flash'] }],
+    }), 'utf8')
+    writeFileSync(join(mHome, 'trae-cdp-models.json'), JSON.stringify({
+      current: 'Seed-2.1-Turbo',
+      models: [{ name: 'Seed-2.1-Turbo', selectable: true }, { name: 'GLM-5.3-Flash', selectable: true }],
+    }), 'utf8')
+    const core = createLocalControl({ modelHome: mHome, dshHome: dHome, localGateway: { start: async () => ({ port: 19934 }), status: () => ({ port: 19934 }) } })
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/v1/chat/completions')) {
+        sentBody = JSON.parse(init.body)
+        return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('{}', { status: 404 })
+    }
+    const rOk = await core.handle('POST', '/models/test', { sourceId: 'trae', model: 'Doubao-Seed-2.1-Turbo' }, 'zh')
+    t('POST /models/test 无 trae 直连时自动回退 trae-cdp 并映射 Doubao-Seed-2.1-Turbo -> Seed-2.1-Turbo',
+      rOk.status === 200 && rOk.body?.ok === true && rOk.body?.via === 'trae-cdp' && sentBody?.model === 'trae-cdp/Seed-2.1-Turbo',
+      JSON.stringify({ res: rOk.body, sentBody }))
+    const rMiss = await core.handle('POST', '/models/test', { sourceId: 'trae', model: 'kimi-k2' }, 'zh')
+    t('POST /models/test CDP 下拉不含该模型时提示清晰而非“未检测到可用凭据”',
+      rMiss.status === 200 && rMiss.body?.ok === false && rMiss.body?.via === 'trae-cdp' && String(rMiss.body?.message || '').includes('下拉列表'),
+      JSON.stringify(rMiss.body))
+  } finally {
+    globalThis.fetch = origFetch
+    rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
 console.log(`TRAE ENHANCEMENTS RESULT: pass ${pass} / fail ${fail}`)
 if (fail > 0) process.exitCode = 1

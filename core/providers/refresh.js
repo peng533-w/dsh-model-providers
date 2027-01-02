@@ -88,25 +88,35 @@ export async function refreshProviderSnapshot (modelHome, dshHome, opts = {}) {
   const ctx = buildProviderContext(modelHome, dshHome, opts)
   const entries = await loadProviderEntries(ctx)
   await mergeChannelModelsMeta(modelHome, entries).catch(() => {})
-  const safe = entries.map((e) => ({
-    name: e.name,
-    label: e.label,
-    ...(e.displayPrefix ? { displayPrefix: e.displayPrefix } : {}),
-    ...(e.region ? { region: e.region } : {}),
-    baseUrl: e.baseUrl,
-    key: e.key || '',
-    authHeader: e.authHeader || '',
-    extraHeaders: e.extraHeaders && typeof e.extraHeaders === 'object' ? e.extraHeaders : {},
-    forceStream: !!e.forceStream,
-    ...(e.backfillCacheUsage ? { backfillCacheUsage: true } : {}),
-    isChannel: true,
-    adapterName: e.adapterName || '',
-    credentials: e.adapter && e.adapter.credentials ? e.adapter.credentials : undefined,
-    // 只存上游原始模型名：显示名/上下文/倍率等由网关侧 cleanModelList 统一补全
-    models: (Array.isArray(e.models) ? e.models : [])
-      .map((m) => (typeof m === 'string' ? m : (m?.raw || m?.id || m?.name || '')))
-      .filter(Boolean),
-  }))
+  const safe = entries.map((e) => {
+    const adapterConfig = {}
+    if (e.adapter && typeof e.adapter === 'object') {
+      for (const k of ['emulateTools', 'headless', 'modelHome', 'autoLaunch']) {
+        const v = e.adapter[k]
+        if (typeof v === 'boolean' || typeof v === 'string') adapterConfig[k] = v
+      }
+    }
+    return {
+      name: e.name,
+      label: e.label,
+      ...(e.displayPrefix ? { displayPrefix: e.displayPrefix } : {}),
+      ...(e.region ? { region: e.region } : {}),
+      baseUrl: e.baseUrl,
+      key: e.key || '',
+      authHeader: e.authHeader || '',
+      extraHeaders: e.extraHeaders && typeof e.extraHeaders === 'object' ? e.extraHeaders : {},
+      forceStream: !!e.forceStream,
+      ...(e.backfillCacheUsage ? { backfillCacheUsage: true } : {}),
+      isChannel: true,
+      adapterName: e.adapterName || '',
+      ...(Object.keys(adapterConfig).length ? { adapterConfig } : {}),
+      credentials: e.adapter && e.adapter.credentials ? e.adapter.credentials : undefined,
+      // 只存上游原始模型名：显示名/上下文/倍率等由网关侧 cleanModelList 统一补全
+      models: (Array.isArray(e.models) ? e.models : [])
+        .map((m) => (typeof m === 'string' ? m : (m?.raw || m?.id || m?.name || '')))
+        .filter(Boolean),
+    }
+  })
   const doc = { version: 1, updatedAt: new Date().toISOString(), entries: safe }
   if (modelHome) {
     try {

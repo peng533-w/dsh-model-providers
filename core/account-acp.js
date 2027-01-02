@@ -184,6 +184,10 @@ export async function installOfficialCli (id, { env = process.env, fetchImpl = g
         if (done) break
         const buf = Buffer.from(value)
         bytes += buf.length
+        if (bytes > expectedSize) {
+          try { await reader.cancel() } catch { /* ignore */ }
+          throw new AccountError('官方 Trae CLI 安装包大小超出清单声明', 502)
+        }
         hash.update(buf)
         if (!ws.write(buf)) {
           await new Promise((resW, rejW) => {
@@ -196,6 +200,8 @@ export async function installOfficialCli (id, { env = process.env, fetchImpl = g
     } catch (e) {
       ws.destroy()
       throw e
+    } finally {
+      try { reader.releaseLock() } catch { /* ignore */ }
     }
     const actualSha = hash.digest('hex').toLowerCase()
     if (bytes !== expectedSize || actualSha !== expectedSha) {
@@ -214,8 +220,16 @@ export async function installOfficialCli (id, { env = process.env, fetchImpl = g
     try {
       await rename(stageDir, targetBin)
     } catch {
-      const { cp } = await import('node:fs/promises')
-      await cp(stageDir, targetBin, { recursive: true, force: true })
+      try {
+        const { cp } = await import('node:fs/promises')
+        await cp(stageDir, targetBin, { recursive: true, force: true })
+      } catch (cpErr) {
+        if (hadPrev && existsSync(backupBin)) {
+          await rm(targetBin, { recursive: true, force: true }).catch(() => {})
+          await rename(backupBin, targetBin).catch(() => {})
+        }
+        throw cpErr
+      }
     }
     if (hadPrev) await rm(backupBin, { recursive: true, force: true }).catch(() => {})
     const exePath = join(targetBin, 'traex.exe')
@@ -306,6 +320,9 @@ export function createAccountAcp ({ modelHome = '', env = process.env, launch = 
       return s ? s.slice(-240) : ''
     }
     function send (message) {
+      if (!child?.stdin || child.stdin.destroyed || !child.stdin.writable) {
+        throw new AccountError('官方 CLI 输入管道已关闭')
+      }
       child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
     }
     function fail (error) {
@@ -402,7 +419,7 @@ export function createAccountAcp ({ modelHome = '', env = process.env, launch = 
       const init = await rpc('initialize', {
         protocolVersion: 1,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-        clientInfo: { name: 'dsh-model-providers', version: '1.24.0' },
+        clientInfo: { name: 'dsh-model-providers', version: '1.25.0' },
       })
       if (init?.protocolVersion !== 1) throw new AccountError('该 CLI 不支持 ACP v1')
       supportsClose = !!init.agentCapabilities?.sessionCapabilities?.close
@@ -427,7 +444,9 @@ export function createAccountAcp ({ modelHome = '', env = process.env, launch = 
         if (remote && !failure && supportsClose) {
           try { send({ id: ++serial, method: 'session/close', params: { sessionId: remote } }) } catch {}
         }
-        child.stdin.end()
+        if (child.stdin && !child.stdin.destroyed) {
+          try { child.stdin.end() } catch { /* ignore */ }
+        }
         if (child.exitCode === null && child.signalCode === null) {
           await new Promise(resolve => {
             const timer = setTimeout(() => { try { child.kill('SIGKILL') } catch {} }, 350)

@@ -146,10 +146,16 @@ export function buildOverview ({ sources, dshHome, hasClient, hasCheckin, select
       if (!k) continue
       const amount = Number(e.amount ?? e.remain)
       if (!Number.isFinite(amount)) continue
+      const pkgs = Array.isArray(e.packages)
+        ? e.packages.filter((p) => p && typeof p === 'object' && Number(p.remain) > 0 && Number(p.expiresAtMs) > 0)
+          .sort((a, b) => Number(a.expiresAtMs) - Number(b.expiresAtMs))
+          .slice(0, 6)
+        : []
       liveCreditMap.set(k, {
         amount: roundNum(Math.max(0, amount), 2),
         expiring: e.expiring != null && Number.isFinite(Number(e.expiring)) ? roundNum(Math.max(0, Number(e.expiring)), 2) : null,
         expiry: e.expiry || null,
+        packages: pkgs,
         fetchedAt: e.fetchedAt || null,
       })
     }
@@ -167,6 +173,7 @@ export function buildOverview ({ sources, dshHome, hasClient, hasCheckin, select
           amount: liveCredit.amount,
           expiring: liveCredit.expiring != null ? liveCredit.expiring : (baseCredit?.expiring ?? null),
           expiry: liveCredit.expiry || baseCredit?.expiry || null,
+          packages: liveCredit.packages,
           fetchedAt: liveCredit.fetchedAt || null,
         }
       : (baseCredit ? { ...baseCredit, fetchedAt: null } : null)
@@ -210,6 +217,7 @@ export function buildOverview ({ sources, dshHome, hasClient, hasCheckin, select
         amount: credit.amount,
         ...(credit.expiring != null && credit.expiring > 0 ? { expiring: credit.expiring } : {}),
         expiry: credit.expiry,
+        ...(Array.isArray(credit.packages) && credit.packages.length ? { packages: credit.packages } : {}),
         ...(hoursLeft != null ? { hoursLeft } : {}),
         ...(credit.fetchedAt ? { fetchedAt: credit.fetchedAt } : {}),
       } : null,
@@ -410,6 +418,7 @@ export function normalizeUsageProvider (raw) {
 const UNIFIED_CHANNEL_VARIANTS = {
   workbuddy: new Set(['workbuddy', 'workbuddy-cn', 'workbuddy-global', 'workbuddy-ai']),
   trae: new Set(['trae', 'trae-cn', 'trae-global', 'trae-ai', 'trae-cdp', 'trae-solo']),
+  doubao: new Set(['doubao', 'doubao-cdp', 'doubao-work']),
   qoder: new Set(['qoder', 'qoder-cn', 'qoder-global', 'qoder-ai']),
   qwenwork: new Set(['qwenwork', 'qwenwork-cn', 'qwenwork-global', 'qwenwork-ai']),
 }

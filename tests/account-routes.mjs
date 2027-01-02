@@ -477,6 +477,59 @@ try {
       await rm(tmpCfgHome, { recursive: true, force: true })
     }
   })
+  await run('Feature 4: Doubao OAuth loopback auto-callback binds 127.0.0.1, redeems code, closes server & cancels cleanly', async () => {
+    const tmpAuthHome = await mkdtemp(join(tmpdir(), 'dmp-db-loop-'))
+    try {
+      let seenCode = ''
+      const auth = createAccountAuth({
+        modelHome: tmpAuthHome,
+        env: {},
+        request: async (url, opts) => {
+          const data = Object.fromEntries(new URLSearchParams(opts.body))
+          seenCode = data.code
+          return json({ access_token: 'loop-token-ok', expires_in: 7200 })
+        },
+      })
+      const started = await auth.authorizeLoopback('doubao', {
+        appId: 'db-app',
+        appSecret: 'secret-loop',
+        redirectUri: 'http://127.0.0.1:0/oauth/doubao/callback',
+        catalog: false,
+        offline: false,
+      })
+      assert.equal(started.loopback, true)
+      assert.ok(started.loopbackPort > 0)
+      assert.ok(started.redirectUri.includes(':' + started.loopbackPort + '/oauth/doubao/callback'))
+      const stateVal = new URL(started.url).searchParams.get('state')
+      const cbRes = await fetch(`http://127.0.0.1:${started.loopbackPort}/oauth/doubao/callback?code=loop-code&state=${encodeURIComponent(stateVal)}`)
+      assert.equal(cbRes.status, 200)
+      assert.equal(cbRes.headers.get('cache-control'), 'no-store')
+      const html = await cbRes.text()
+      assert.ok(html.includes('授权成功'))
+      assert.equal(seenCode, 'loop-code')
+      assert.equal(auth.status('doubao').configured, true)
+      assert.equal(auth.status('doubao').loopback.phase, 'done')
+      const grantRaw = await readFile(join(tmpAuthHome, 'account-oauth', 'doubao', 'grant.json'), 'utf8')
+      assert.doesNotMatch(grantRaw, /secret-loop/)
+      // 回调完成后延迟 200ms 关闭临时服务（防止浏览器读取成功页遭遇 TCP RST）
+      await new Promise((r) => setTimeout(r, 280))
+      await assert.rejects(() => fetch(`http://127.0.0.1:${started.loopbackPort}/oauth/doubao/callback`))
+
+      // 取消等待测试
+      await auth.disconnect('doubao')
+      const waiting = await auth.authorizeLoopback('doubao', {
+        appId: 'db-app',
+        appSecret: 'secret-loop-2',
+        redirectUri: 'http://127.0.0.1:0/oauth/doubao/callback',
+      })
+      assert.equal(waiting.loopback, true)
+      const cancelled = await auth.cancelLoopback('doubao')
+      assert.equal(cancelled.loopback.phase, 'cancelled')
+      await assert.rejects(() => fetch(`http://127.0.0.1:${waiting.loopbackPort}/oauth/doubao/callback`))
+    } finally {
+      await rm(tmpAuthHome, { recursive: true, force: true })
+    }
+  })
 } finally {
   await gateway.stop()
   if (savedKey != null) process.env.DSH_MODEL_API_KEY = savedKey

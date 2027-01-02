@@ -1060,7 +1060,7 @@ t('可搜索模型下拉框支持打开并按关键词过滤',
       : (!r.chipCls.includes('dmp-chip-orch-plan') && !r.chipCls.includes('dmp-chip-orch-exec') && !r.chipCls.includes('dmp-chip-orch-warn'))
     t(`OrchestratorChip 状态颜色: ${sc.name}`, clsOk && r.tagCls === sc.tagCls && r.tagText === sc.tag && r.tip.includes(sc.tag))
   }
-  t('OrchestratorChip 启用后轮询间隔缩短至 2500ms', intervals.includes(2500) && !intervals.includes(6000))
+  t('OrchestratorChip 启用后改为 SSE 实时推送 + 10000ms 兜底轮询', intervals.includes(10000) && !intervals.includes(2500))
 }
 
 // 纯问答前置直连执行模型（qaDirectToExecutor）单元测试 + 端到端集成测试

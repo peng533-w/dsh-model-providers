@@ -11,7 +11,8 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { readFile, writeFile, unlink } from 'node:fs/promises'
+import { inflateSync } from 'node:zlib'
+import { readFile, stat, writeFile, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { extname, resolve, join } from 'node:path'
 import { withFileLock, readJsonSafe, writeBatchAtomic, writeJsonAtomic } from './store.js'
@@ -229,6 +230,7 @@ export function normalizeVisionBridgeConfig (raw) {
     compressImages: src.compressImages === true,
     maxImageDim: clampInt(src.maxImageDim, 1600, 512, 4096),
     maxImageBytes: clampInt(src.maxImageBytes, 1048576, 131072, 8388608),
+    perceptualCache: src.perceptualCache !== false,
     activePresetId: activePreset.id,
     presets,
     primaryFastModel: activePreset.primaryFastModel,
@@ -241,6 +243,115 @@ export function normalizeVisionBridgeConfig (raw) {
     maxOutputTokens: activePreset.maxOutputTokens,
     timeoutMs: activePreset.timeoutMs,
     customPrompt: activePreset.customPrompt,
+  }
+}
+
+/* ───────── 纯 Node PNG 感知哈希（dHash 64-bit，近重复截图零成本复用） ───────── */
+
+function paethPredictor (a, b, c) {
+  const p = a + b - c
+  const pa = Math.abs(p - a)
+  const pb = Math.abs(p - b)
+  const pc = Math.abs(p - c)
+  if (pa <= pb && pa <= pc) return a
+  if (pb <= pc) return b
+  return c
+}
+
+export function computePngDHash (buf) {
+  try {
+    if (!Buffer.isBuffer(buf) || buf.length < 33) return ''
+    // PNG magic signature
+    if (buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4E || buf[3] !== 0x47 ||
+        buf[4] !== 0x0D || buf[5] !== 0x0A || buf[6] !== 0x1A || buf[7] !== 0x0A) return ''
+    let pos = 8
+    let width = 0
+    let height = 0
+    let bitDepth = 0
+    let colorType = 0
+    let interlace = 0
+    const idatChunks = []
+    while (pos + 12 <= buf.length) {
+      const len = buf.readUInt32BE(pos)
+      const type = buf.toString('ascii', pos + 4, pos + 8)
+      const dataStart = pos + 8
+      const dataEnd = dataStart + len
+      if (dataEnd + 4 > buf.length) return ''
+      if (type === 'IHDR') {
+        width = buf.readUInt32BE(dataStart)
+        height = buf.readUInt32BE(dataStart + 4)
+        bitDepth = buf[dataStart + 8]
+        colorType = buf[dataStart + 9]
+        interlace = buf[dataStart + 12]
+      } else if (type === 'IDAT') {
+        idatChunks.push(buf.subarray(dataStart, dataEnd))
+      } else if (type === 'IEND') {
+        break
+      }
+      pos = dataEnd + 4
+    }
+    if (!width || !height || width > 4096 || height > 4096 || width * height > 4096 * 4096 || bitDepth !== 8 || interlace !== 0) return ''
+    const bpp = colorType === 6 ? 4 : (colorType === 2 ? 3 : (colorType === 0 ? 1 : 0))
+    if (!bpp || !idatChunks.length) return ''
+    const stride = width * bpp
+    const expectedLen = height * (stride + 1)
+    if (expectedLen > 16 * 1024 * 1024) return ''
+    const raw = inflateSync(Buffer.concat(idatChunks), { maxOutputLength: expectedLen })
+    if (raw.length < expectedLen) return ''
+    const pixels = new Uint8Array(height * stride)
+    for (let y = 0; y < height; y += 1) {
+      const filter = raw[y * (stride + 1)]
+      const rowOff = y * (stride + 1) + 1
+      const dstOff = y * stride
+      for (let x = 0; x < stride; x += 1) {
+        const cur = raw[rowOff + x]
+        const left = x >= bpp ? pixels[dstOff + x - bpp] : 0
+        const up = y > 0 ? pixels[dstOff - stride + x] : 0
+        const upLeft = (y > 0 && x >= bpp) ? pixels[dstOff - stride + x - bpp] : 0
+        let val = cur
+        if (filter === 1) val = (cur + left) & 0xFF
+        else if (filter === 2) val = (cur + up) & 0xFF
+        else if (filter === 3) val = (cur + ((left + up) >> 1)) & 0xFF
+        else if (filter === 4) val = (cur + paethPredictor(left, up, upLeft)) & 0xFF
+        pixels[dstOff + x] = val
+      }
+    }
+    const grid = new Float64Array(9 * 8)
+    for (let gy = 0; gy < 8; gy += 1) {
+      const sy = Math.min(height - 1, Math.floor((gy + 0.5) * height / 8))
+      for (let gx = 0; gx < 9; gx += 1) {
+        const sx = Math.min(width - 1, Math.floor((gx + 0.5) * width / 9))
+        const off = sy * stride + sx * bpp
+        const lum = bpp === 1
+          ? pixels[off]
+          : (0.299 * pixels[off] + 0.587 * pixels[off + 1] + 0.114 * pixels[off + 2])
+        grid[gy * 9 + gx] = lum
+      }
+    }
+    let bits = 0n
+    for (let gy = 0; gy < 8; gy += 1) {
+      for (let gx = 0; gx < 8; gx += 1) {
+        bits = (bits << 1n) | (grid[gy * 9 + gx] > grid[gy * 9 + gx + 1] ? 1n : 0n)
+      }
+    }
+    return bits.toString(16).padStart(16, '0')
+  } catch {
+    return ''
+  }
+}
+
+export function hammingDistanceHex64 (a, b) {
+  if (!a || !b || a.length !== 16 || b.length !== 16) return 64
+  try {
+    let x = BigInt('0x' + a) ^ BigInt('0x' + b)
+    let dist = 0
+    while (x > 0n) {
+      x &= (x - 1n)
+      dist += 1
+    }
+    return dist
+  } catch {
+    return 64
   }
 }
 
@@ -429,12 +540,12 @@ function hasHeaderFlag (headers, name) {
   return false
 }
 
-export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets = null, fetchImpl = globalThis.fetch, execFileImpl = undefined } = {}) {
+export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets = null, fetchImpl = undefined, execFileImpl = undefined } = {}) {
   const cfgPath = modelHome ? join(modelHome, CONFIG_FILE) : ''
   const cachePath = modelHome ? join(modelHome, CACHE_FILE) : ''
   const engines = createVisionEngines({
     readSecrets,
-    fetchImpl,
+    ...(fetchImpl ? { fetchImpl } : {}),
     ...(execFileImpl ? { execFileImpl } : {}),
   })
 
@@ -527,7 +638,13 @@ export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets =
         .sort((a, b) => (Number(a[1].ts) || 0) - (Number(b[1].ts) || 0))
         .slice(-MAX_DESC_CACHE_ENTRIES)
       for (const [k, v] of rows) {
-        descCache.set(k, { text: v.text, model: String(v.model || ''), ts: Number(v.ts) || now })
+        descCache.set(k, {
+          text: v.text,
+          model: String(v.model || ''),
+          ts: Number(v.ts) || now,
+          ...(typeof v.dhash === 'string' && v.dhash ? { dhash: v.dhash } : {}),
+          ...(typeof v.scope === 'string' && v.scope ? { scope: v.scope } : {}),
+        })
       }
     } catch { /* ignore cache load failure */ }
   }
@@ -577,14 +694,20 @@ export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets =
     return { id, hash }
   }
 
-  function putDescCache (key, text, model) {
+  function putDescCache (key, text, model, meta = {}) {
     if (descCache.has(key)) descCache.delete(key)
     while (descCache.size >= MAX_DESC_CACHE_ENTRIES) {
       const oldest = descCache.keys().next().value
       if (oldest !== undefined) descCache.delete(oldest)
       else break
     }
-    descCache.set(key, { text, model: String(model || ''), ts: Date.now() })
+    descCache.set(key, {
+      text,
+      model: String(model || ''),
+      ts: Date.now(),
+      ...(meta.dhash ? { dhash: meta.dhash } : {}),
+      ...(meta.scope ? { scope: meta.scope } : {}),
+    })
     scheduleCacheFlush()
   }
 
@@ -789,7 +912,7 @@ export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets =
       signal.addEventListener('abort', onAbort, { once: true })
     }
     try {
-      const resp = await fetch(`${baseURL}/chat/completions`, {
+      const resp = await (fetchImpl || globalThis.fetch)(`${baseURL}/chat/completions`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -836,7 +959,8 @@ export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets =
     const resolvedId = imageId || ('img_' + imgHash.slice(0, 12))
     const ctxHash = sha256Hex(contextText).slice(0, 16)
     const promptHash = sha256Hex(config.customPrompt || '').slice(0, 12)
-    const cacheKey = sha256Hex(`${imgHash}|${level}|${ctxHash}|${promptHash}`)
+    const scope = `${level}|${ctxHash}|${promptHash}`
+    const cacheKey = sha256Hex(`${imgHash}|${scope}`)
 
     if (!bypassCache && !question && descCache.has(cacheKey)) {
       const hit = descCache.get(cacheKey)
@@ -844,6 +968,25 @@ export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets =
       descCache.set(cacheKey, hit)
       stats.cacheHits += 1
       return { ok: true, imageId: resolvedId, text: hit.text, model: hit.model, detail: level, cached: true, error: '' }
+    }
+
+    let dhash = ''
+    if (config.perceptualCache !== false && cleanUrl.startsWith('data:image/png;base64,')) {
+      try {
+        const b64 = cleanUrl.slice('data:image/png;base64,'.length)
+        if (b64.length <= 4_000_000) dhash = computePngDHash(Buffer.from(b64, 'base64'))
+      } catch { dhash = '' }
+      if (!bypassCache && !question && dhash) {
+        for (const [k, ent] of descCache.entries()) {
+          if (ent?.scope === scope && ent?.dhash && hammingDistanceHex64(dhash, ent.dhash) <= 4) {
+            descCache.delete(k)
+            descCache.set(k, ent)
+            stats.cacheHits += 1
+            stats.perceptualCacheHits = (Number(stats.perceptualCacheHits) || 0) + 1
+            return { ok: true, imageId: resolvedId, text: ent.text, model: ent.model, detail: level, cached: true, perceptualHit: true, error: '' }
+          }
+        }
+      }
     }
 
     // 入站图片压缩（省多模态 image token，不影响 SHA-256 原始缓存键）
@@ -878,7 +1021,7 @@ export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets =
             stats.lastStage = level
             stats.lastError = ''
             stats.lastAt = Date.now()
-            if (!question && !bypassCache) putDescCache(cacheKey, txt, label)
+            if (!question && !bypassCache) putDescCache(cacheKey, txt, label, { dhash, scope })
             return { ok: true, imageId: resolvedId, text: txt, model: label, detail: level, cached: false, error: '' }
           }
         } catch { /* fall through to next OCR or VLM */ }
@@ -986,7 +1129,7 @@ export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets =
         if (failedFrom && cand.id !== failedFrom) {
           stats.lastFailover = { from: failedFrom, to: label, stage: level, reason: lastErr || 'primary_cooldown', at: stats.lastAt }
         }
-        if (!question && !bypassCache) putDescCache(cacheKey, text, label)
+        if (!question && !bypassCache) putDescCache(cacheKey, text, label, { dhash, scope })
         return { ok: true, imageId: resolvedId, text, model: label, detail: level, cached: false, error: '' }
       } catch (e) {
         lastErr = String(e?.message || e)
@@ -1270,6 +1413,18 @@ export function createVisionBridge ({ modelHome, getGatewayTarget, readSecrets =
           const mime = MIME_BY_EXT[ext]
           if (!mime) {
             return { ok: false, imageId: '', model: '', answer: `不支持的图片格式：${ext || '(无扩展名)'}（仅支持 png/jpg/jpeg/webp/gif/bmp）。` }
+          }
+          let st
+          try {
+            st = await stat(full)
+          } catch (e) {
+            return { ok: false, imageId: '', model: '', answer: `读取图片文件信息失败：${String(e?.message || e)}` }
+          }
+          if (!st.isFile()) {
+            return { ok: false, imageId: '', model: '', answer: '指定路径不是普通图片文件。' }
+          }
+          if (st.size > MAX_LOCAL_FILE_BYTES) {
+            return { ok: false, imageId: '', model: '', answer: `图片文件过大（${Math.round(st.size / 1048576)}MB > 12MB 上限）。` }
           }
           let buf
           try {

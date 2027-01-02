@@ -11,7 +11,55 @@ import { providerHealth } from './providers/resilience.js'
 
 const FREE_PROVIDER_IDS = new Set(['pollinations', 'puter', 'gitee-ai', 'ollama', 'lmstudio'])
 const CODING_MODEL_RE = /(?:coder|claude|glm|deepseek|gpt-4|gpt-5|qwen.*coder|qwen3|qwen4|o3|o4|sonnet|opus)/i
+const TEXT_ONLY_ADAPTERS = new Set(['trae-cdp'])
+
+function entrySupportsTools (entry, model = null) {
+  if (!entry || entry.account) return false
+  if (model?.verifiedCapabilities?.tools === false) return false
+  const ad = String(entry.adapterName || '')
+  if (TEXT_ONLY_ADAPTERS.has(ad)) return false
+  if (ad === 'doubao-cdp' && (entry.adapter?.emulateTools === false || entry.adapterConfig?.emulateTools === false)) return false
+  return true
+}
+
+function modelSupportsVision (model) {
+  if (model?.verifiedCapabilities?.vision === true) return true
+  if (model?.verifiedCapabilities?.vision === false) return false
+  return model?.multimodal === true
+}
 const MAX_STICKY_ENTRIES = 256
+
+export function inspectRequestCapabilities (payload) {
+  const p = payload && typeof payload === 'object' ? payload : {}
+  const msgs = Array.isArray(p.messages) ? p.messages : (Array.isArray(p.input) ? p.input : [])
+  let needsVision = false
+  let chars = 0
+  for (const m of msgs) {
+    if (!m || typeof m !== 'object') continue
+    const c = m.content
+    if (typeof c === 'string') {
+      chars += c.length
+    } else if (Array.isArray(c)) {
+      for (const blk of c) {
+        if (!blk || typeof blk !== 'object') continue
+        if (blk.type === 'image_url' || blk.type === 'input_image' || blk.type === 'image') needsVision = true
+        else if (typeof blk.text === 'string') chars += blk.text.length
+      }
+    }
+    if (Array.isArray(m.tool_calls)) chars += JSON.stringify(m.tool_calls).length
+  }
+  const hasToolsArr = Array.isArray(p.tools) && p.tools.length > 0
+  const hasToolChoiceObj = Boolean(p.tool_choice && typeof p.tool_choice === 'object')
+  const needsTools = hasToolsArr || hasToolChoiceObj
+  if (hasToolsArr) {
+    try { chars += JSON.stringify(p.tools).length } catch { /* ignore */ }
+  }
+  return {
+    needsVision,
+    needsTools,
+    estPromptTokens: Math.ceil(chars * 0.3),
+  }
+}
 
 export const DEFAULT_SMART_GROUPS = [
   { id: 'coding', label: '智能编程兜底组', candidates: [] },
@@ -53,6 +101,8 @@ export function normalizeSmartRouterConfig (raw) {
     if (groups.length >= 10) break
     groups.push(extra)
   }
+  const ttftRaw = Number(src.ttftTimeoutMs)
+  const ttftTimeoutMs = Number.isFinite(ttftRaw) ? Math.max(0, Math.min(120_000, Math.round(ttftRaw))) : 15_000
   return {
     enabled: src.enabled === true,
     stickyEnabled: src.stickyEnabled !== false,
@@ -60,6 +110,11 @@ export function normalizeSmartRouterConfig (raw) {
     preferExpiringCredits: src.preferExpiringCredits !== false,
     freeFallbackOnSafe: src.freeFallbackOnSafe !== false,
     anthropicCacheBreakpoints: src.anthropicCacheBreakpoints === true,
+    ttftTimeoutMs,
+    subTaskCacheEnabled: src.subTaskCacheEnabled === true,
+    qualityGuardEnabled: src.qualityGuardEnabled === true,
+    responseRepairEnabled: src.responseRepairEnabled !== false,
+    strategyProfile: ['saver', 'balanced', 'quality', 'custom'].includes(String(src.strategyProfile || '')) ? String(src.strategyProfile) : 'balanced',
     groups,
   }
 }
@@ -93,7 +148,8 @@ export function deriveSessionStickyKey (payload, headers = {}) {
 }
 
 function isFreeModel (entry, model) {
-  const mult = Number(model?.creditMultiplier)
+  const raw = model?.creditMultiplier
+  const mult = (raw !== undefined && raw !== null && raw !== '' && typeof raw !== 'boolean') ? Number(raw) : NaN
   if (Number.isFinite(mult) && mult === 0) return true
   const rawId = String(model?.raw || model?.alias || '').toLowerCase()
   if (rawId.endsWith(':free') || rawId.includes('-free')) return true
@@ -148,7 +204,7 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
   function buildGatewayEntry (entries, rawCfg) {
     const cfg = normalizeSmartRouterConfig(rawCfg)
     if (!cfg.enabled) return null
-    const realEntries = (Array.isArray(entries) ? entries : []).filter((e) => e && !e.isSmartRouter && Array.isArray(e.models) && e.models.length > 0)
+    const realEntries = (Array.isArray(entries) ? entries : []).filter((e) => e && !e.isSmartRouter && !e.unconfigured && Array.isArray(e.models) && e.models.length > 0)
     if (!realEntries.length) return null
     return {
       name: 'smart',
@@ -165,23 +221,40 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
     }
   }
 
-  function autoPickCandidates (entries, groupId) {
+  function autoPickCandidates (entries, groupId, reqCaps = null, opts = {}) {
     const pool = []
+    const needVisionDirect = Boolean(reqCaps?.needsVision && !opts.visionBridgeEnabled)
+    const needTools = Boolean(reqCaps?.needsTools)
+    const minCtx = reqCaps?.estPromptTokens > 0 ? Math.ceil(reqCaps.estPromptTokens * 1.05) : 0
     for (const e of (Array.isArray(entries) ? entries : [])) {
-      if (!e || e.isSmartRouter || e.account || !Array.isArray(e.models)) continue
+      if (!e || e.isSmartRouter || !Array.isArray(e.models)) continue
+      if (needTools && !entrySupportsTools(e)) continue
       for (const m of e.models) {
         if (!m || !m.alias) continue
+        if (needTools && !entrySupportsTools(e, m)) continue
         const free = isFreeModel(e, m)
         const coding = CODING_MODEL_RE.test(String(m.raw || m.alias))
-        pool.push({ target: { entry: e, upstreamModel: m.raw, model: m }, alias: m.alias, provider: e.name, isFree: free, isCoding: coding })
+        const multimodalOk = !needVisionDirect || modelSupportsVision(m)
+        const ctxOk = !minCtx || !(Number(m.contextWindow) > 0) || Number(m.contextWindow) >= minCtx
+        pool.push({
+          target: { entry: e, upstreamModel: m.raw, model: m },
+          alias: m.alias,
+          provider: e.name,
+          isFree: free,
+          isCoding: coding,
+          multimodalOk,
+          ctxOk,
+        })
       }
     }
     let filtered = pool
+    const capMatched = pool.filter((x) => x.multimodalOk && x.ctxOk)
+    if (capMatched.length) filtered = capMatched
     if (groupId === 'free') {
-      const freeOnly = pool.filter((x) => x.isFree)
+      const freeOnly = filtered.filter((x) => x.isFree)
       if (freeOnly.length) filtered = freeOnly
     } else if (groupId === 'coding') {
-      const codingOnly = pool.filter((x) => x.isCoding)
+      const codingOnly = filtered.filter((x) => x.isCoding)
       if (codingOnly.length) filtered = codingOnly
     }
     // 尽量跨供应商分散，每个供应商先取 1 个代表模型，最多 6 个
@@ -203,16 +276,18 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
     return picked
   }
 
-  function resolveCandidates ({ requestedModel, entries, cfg: rawCfg, creditUrgencyMap, sessionKey = '', resolveFn, now = Date.now() }) {
+  function resolveCandidates ({ requestedModel, entries, cfg: rawCfg, creditUrgencyMap, sessionKey = '', resolveFn, payload = null, visionBridgeEnabled = false, demotedFreeSet = null, peek = false, readOnly = false, now = Date.now() }) {
     const cfg = normalizeSmartRouterConfig(rawCfg)
+    const isPeek = peek === true || readOnly === true
     const req = String(requestedModel || '').trim()
     const rawGroupId = req.startsWith('smart/') ? req.slice(6) : req
     const group = cfg.groups.find((g) => g.id === sanitizeGroupId(rawGroupId)) || cfg.groups[0]
     if (!group) return { groupId: '', candidates: [] }
+    const reqCaps = payload ? inspectRequestCapabilities(payload) : null
 
     let baseList = []
     if (group.candidates.length > 0 && typeof resolveFn === 'function') {
-      const realEntries = (Array.isArray(entries) ? entries : []).filter((e) => e && !e.isSmartRouter)
+      const realEntries = (Array.isArray(entries) ? entries : []).filter((e) => e && !e.isSmartRouter && !e.unconfigured)
       const seen = new Set()
       for (const cand of group.candidates) {
         const t = resolveFn(realEntries, cand)
@@ -227,18 +302,43 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
           isFree: isFreeModel(t.entry, t.model),
         })
       }
+      if (reqCaps && baseList.length > 1) {
+        const needVisionDirect = reqCaps.needsVision && !visionBridgeEnabled
+        const minCtx = reqCaps.estPromptTokens > 0 ? Math.ceil(reqCaps.estPromptTokens * 1.05) : 0
+        const filtered = baseList.filter((it) => {
+          const e = it.target?.entry
+          const m = it.target?.model
+          if (reqCaps.needsTools && !entrySupportsTools(e, m)) return false
+          if (needVisionDirect && !modelSupportsVision(m)) return false
+          if (minCtx > 0 && Number(m?.contextWindow) > 0 && Number(m.contextWindow) < minCtx) return false
+          return true
+        })
+        if (filtered.length > 0) baseList = filtered
+      }
     }
     if (!baseList.length) {
-      baseList = autoPickCandidates(entries, group.id)
+      baseList = autoPickCandidates(entries, group.id, reqCaps, { visionBridgeEnabled })
+    }
+    if (group.id === 'free' && demotedFreeSet instanceof Set && demotedFreeSet.size > 0) {
+      const safeFree = baseList.filter((item) => !demotedFreeSet.has(item.alias))
+      if (!safeFree.length) return { groupId: group.id, candidates: [] }
+      baseList = safeFree
     }
     const annotated = baseList.map((item, idx) => {
       const cooling = !!health?.isCooling?.(item.provider, now)
+      const probeAllowed = cooling
+        ? false
+        : (typeof health?.canAttemptProbe === 'function'
+            ? health.canAttemptProbe(item.provider, now)
+            : !(health?.getHealth?.(item.provider, now)?.halfOpenInFlight === true))
+      const expScore = typeof health?.computeExperienceScore === 'function' ? health.computeExperienceScore(item.provider, now) : 75
       const urg = urgencyOf(creditUrgencyMap, item.provider)
       return {
         target: item.target,
         alias: item.alias,
         provider: item.provider,
-        cooling,
+        cooling: cooling || !probeAllowed,
+        experienceScore: expScore,
         stickyHit: false,
         creditUrgencyRouted: false,
         urgencyScore: urg.urgencyScore,
@@ -259,9 +359,11 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
       const rec = stickyMap.get(sk)
       if (rec && (now - rec.ts) < cfg.stickyTtlMs) {
         stickyAlias = rec.alias
-        // LRU touch
-        stickyMap.delete(sk)
-        stickyMap.set(sk, rec)
+        if (!isPeek) {
+          // LRU touch
+          stickyMap.delete(sk)
+          stickyMap.set(sk, rec)
+        }
       }
     }
     const stickyHitItem = stickyAlias ? healthy.find((c) => c.alias === stickyAlias) : null
@@ -271,12 +373,12 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
       return { groupId: group.id, candidates: [stickyHitItem, ...rest, ...cooled] }
     }
 
-    // 3) 新会话首轮或原粘性上游已冷却：应用临期积分优先 / 0x 免费兜底
+    // 3) 新会话首轮或原粘性上游已冷却：应用临期积分优先 / 0x 免费兜底 / EWMA 体验评分
     let orderedHealthy = [...healthy]
     if (group.id !== 'free' && cfg.preferExpiringCredits) {
       const hasUrgent = orderedHealthy.some((c) => c.urgencyScore >= 25 || (c.expiring > 0 && c.hoursLeft !== null && c.hoursLeft <= 168))
       if (hasUrgent) {
-        orderedHealthy.sort((a, b) => (b.urgencyScore - a.urgencyScore) || (a._origIdx - b._origIdx))
+        orderedHealthy.sort((a, b) => (b.urgencyScore - a.urgencyScore) || (b.experienceScore - a.experienceScore) || (a._origIdx - b._origIdx))
         const top = orderedHealthy[0]
         if (top && (top.urgencyScore >= 25 || (top.expiring > 0 && top.hoursLeft !== null && top.hoursLeft <= 168))) {
           top.creditUrgencyRouted = true
@@ -287,9 +389,11 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
     if (group.id === 'free' || cfg.freeFallbackOnSafe) {
       const hasFree = orderedHealthy.some((c) => c.isFree)
       if (hasFree) {
-        orderedHealthy.sort((a, b) => (Number(b.isFree) - Number(a.isFree)) || (a._origIdx - b._origIdx))
+        orderedHealthy.sort((a, b) => (Number(b.isFree) - Number(a.isFree)) || (b.experienceScore - a.experienceScore) || (a._origIdx - b._origIdx))
+        return { groupId: group.id, candidates: [...orderedHealthy, ...cooled] }
       }
     }
+    orderedHealthy.sort((a, b) => (b.experienceScore - a.experienceScore) || (a._origIdx - b._origIdx))
     return { groupId: group.id, candidates: [...orderedHealthy, ...cooled] }
   }
 

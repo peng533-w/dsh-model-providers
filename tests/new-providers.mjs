@@ -214,23 +214,33 @@ try {
   })
 
   // ---- Phase 2: Kiro ----
-  await test('Kiro 未配自定义网关返回清晰 501，配置网关后正常透传', async () => {
+  await test('Kiro 未配自定义网关不挂载 501 假条目，配置网关后正常挂载并透传', async () => {
     fs.writeFileSync(path.join(modelHome, 'kiro-auth.json'), JSON.stringify({ accessToken: 'kiro-tok-1' }))
     const creds = await readKiroCredentials({ modelHome, home })
     assert.equal(creds.accessToken, 'kiro-tok-1')
-    const entries = await buildKiroEntries({ modelHome, home })
-    assert.equal(entries.length, 1)
+    assert.equal(creds.gatewayReady, false)
+    const unconfEntries = await buildKiroEntries({ modelHome, home })
+    assert.equal(unconfEntries.length, 0)
 
     const res501 = makeMockRes()
-    await serveKiroChat({ payload: { model: 'claude-sonnet-4.5', messages: [] }, entry: entries[0], res: res501 })
+    await serveKiroChat({
+      payload: { model: 'claude-sonnet-4.5', messages: [] },
+      entry: { name: 'kiro', baseUrl: '', adapter: { credentials: creds } },
+      res: res501,
+    })
     assert.equal(res501.status, 501)
+
+    fs.writeFileSync(path.join(modelHome, 'kiro-auth.json'), JSON.stringify({ accessToken: 'kiro-tok-1', baseUrl: 'http://127.0.0.1:8000' }))
+    const creds2 = await readKiroCredentials({ modelHome, home })
+    assert.equal(creds2.gatewayReady, true)
+    const entries = await buildKiroEntries({ modelHome, home })
+    assert.equal(entries.length, 1)
 
     const res200 = makeMockRes()
     await serveKiroChat({
       payload: { model: 'claude-sonnet-4.5', messages: [{ role: 'user', content: 'hi' }], stream: false },
       entry: {
         ...entries[0],
-        baseUrl: 'http://127.0.0.1:8000',
         fetchImpl: async (url) => {
           assert.equal(url, 'http://127.0.0.1:8000/v1/chat/completions')
           return new Response(JSON.stringify({ id: 'k1', choices: [{ message: { content: 'kiro-ok' } }] }), {

@@ -803,7 +803,7 @@ await test('index.js 白名单与 client.js 标签页/三模块开关/省流芯�
   const indexSrc = readFileSync(join(root, 'index.js'), 'utf8')
   for (const r of [
     "'^/token-saver/config$'",
-    "'^/token-saver/audit$'",
+    "'^/token-saver/audit(?:\\\\?[^\\\\s]*)?$'",
     "'^/token-saver/memo$'",
     "'^/token-saver/alert/dismiss$'",
     "'^/token-saver/stats/reset$'",

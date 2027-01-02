@@ -111,8 +111,19 @@
       }
     }
 
+    function isTextOnlyOrchEndpoint (ep) {
+      const prov = String(ep?.provider || '').toLowerCase()
+      const model = String(ep?.model || '').toLowerCase()
+      if (prov === 'dsh-model-trae-cdp' || model.startsWith('trae-cdp/')) return 'trae-cdp'
+      if (prov === 'dsh-model-doubao-cdp' || model.startsWith('doubao-cdp/')) return 'doubao-cdp'
+      if (model.includes('/account-agent') || model.includes('/account/')) return 'account-agent'
+      return ''
+    }
+
     function computeOrchestratorRecommendations (models) {
-      const list = Array.isArray(models) ? models.filter((m) => m && m.provider && (m.id || m.model)) : []
+      const list = Array.isArray(models)
+        ? models.filter((m) => m && m.provider && (m.id || m.model) && !isTextOnlyOrchEndpoint({ provider: m.provider, model: m.id || m.model }))
+        : []
       if (list.length < 2) return []
 
       const plannerScore = (m) => {
@@ -555,6 +566,7 @@
       const renderEndpointPicker = (roleKey, title, subtitle) => {
         const isExec = roleKey === 'executor'
         const ep = draft?.[roleKey] || { provider: '', model: '', effort: '' }
+        const textOnlyKind = isTextOnlyOrchEndpoint(ep)
         const provOptions = modelsByProvider.order.slice()
         if (ep.provider && !provOptions.includes(ep.provider)) provOptions.unshift(ep.provider)
         const provModels = ep.provider ? (modelsByProvider.map[ep.provider] || []) : []
@@ -598,6 +610,24 @@
             selRate ? h('span', { className: 'dmp-tag ' + selTone }, selRate) : null,
             selCtx ? h('span', { className: 'dmp-tag' }, selCtx) : null),
           h('div', { className: 'dmp-note', style: { margin: 0 } }, subtitle),
+          textOnlyKind ? h('div', { className: 'dmp-alert warn', style: { margin: '2px 0 0', fontSize: 11.5 } },
+            textOnlyKind === 'trae-cdp'
+              ? (isExec
+                ? L('风险提示：Trae CDP 是纯文本 UI 桥，不支持 DSH 工具调用（读改文件、跑命令等），且受客户端「手动审批」影响易卡住。建议执行端换成支持工具调用的 API / 直连模型。',
+                  'Warning: Trae CDP is a text-only UI bridge without DSH tool calls. Use a tool-capable API/direct model for Executor.')
+                : L('风险提示：Trae CDP 仅支持纯文本，不支持 DSH 只读调研工具与 dmp_exit_plan_mode，也不支持并发；复杂任务建议换用支持工具调用的规划模型，并避免 Trae 客户端处于「手动审批」。',
+                  'Warning: Trae CDP is text-only without DSH read-only tools or dmp_exit_plan_mode. Avoid manual approval mode in Trae.'))
+              : textOnlyKind === 'doubao-cdp'
+                ? (isExec
+                  ? L('风险提示：豆包工作 CDP 默认已开启 Prompt 级工具调用仿真（tools-over-text），可处理只读调研与轻量工具调用，但稳定性与并发不及原生工具 API；重度多文件改代码建议执行端换成支持原生 tool_calls 的 API / 直连模型（如火山方舟等）。',
+                    'Warning: Doubao Work CDP uses prompt-level tools-over-text emulation; for heavy multi-file coding use a native tool-calling API/direct model.')
+                  : L('风险提示：豆包工作 CDP 通过 Prompt 级工具调用仿真（tools-over-text）支持只读调研与轻量工具调用，复杂规划/多文件代码任务仍建议优先使用原生工具调用模型。',
+                    'Warning: Doubao Work CDP supports tools-over-text emulation for light tool use; native tool-calling planners are recommended for complex coding.'))
+                : (isExec
+                  ? L('风险提示：该账号对话通道仅支持纯文本，不支持 DSH 工具调用。建议执行端换成支持工具调用的 API / 直连模型。',
+                    'Warning: This account chat route is text-only without DSH tool calls.')
+                  : L('风险提示：该账号对话通道仅支持纯文本，不支持 DSH 只读工具与 dmp_exit_plan_mode。',
+                    'Warning: This account chat route is text-only without DSH read-only tools.'))) : null,
           h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } },
             h('span', { className: 'dmp-sub' }, L('供应商', 'Provider')),
             h('select', {
@@ -853,7 +883,18 @@
                 }))) : null,
             h('div', { className: 'dmp-orch-grid' },
               renderEndpointPicker('planner', L('规划模型（Planner · 强推理 / 只读规划）', 'Planner model'), L('负责调研代码、做架构决策、写清步骤与验证标准；建议选强推理模型。', 'Inspects, decides, and produces actionable plans.')),
-              renderEndpointPicker('executor', L('执行模型（Executor · 快速低倍率 / 编码执行）', 'Executor model'), L('负责按计划改代码、跑测试并汇报结果；建议选速度快或倍率低的模型。', 'Carries out edits and verification against the plan.'))))),
+              renderEndpointPicker('executor', L('执行模型（Executor · 快速低倍率 / 编码执行）', 'Executor model'), L('负责按计划改代码、跑测试并汇报结果；建议选速度快或倍率低的模型。', 'Carries out edits and verification against the plan.'))),
+            (() => {
+              const pKind = isTextOnlyOrchEndpoint(draft.planner)
+              const eKind = isTextOnlyOrchEndpoint(draft.executor)
+              const isCdp = (k) => k === 'trae-cdp' || k === 'doubao-cdp'
+              if (!isCdp(pKind) || !isCdp(eKind)) return null
+              const labelOf = (k) => (k === 'doubao-cdp' ? '豆包工作 CDP' : 'Trae CDP')
+              const sameLabel = pKind === eKind ? labelOf(pKind) : `${labelOf(pKind)} / ${labelOf(eKind)}`
+              return h('div', { className: 'dmp-alert warn', style: { margin: '8px 0 0', fontSize: 12 } },
+                L(`注意：当前规划与执行端同时选用了纯文本 CDP 桥（${sameLabel}），不支持 DSH 工具调用与 dmp_exit_plan_mode，仅建议用于纯问答体验；开发改代码请点击上方「一键推荐配对」切换为支持工具调用的 API / 直连模型。`,
+                  `Note: Both Planner and Executor use text-only CDP bridges (${sameLabel}) without DSH tool calls. Click a recommended pair above for coding tasks.`))
+            })())),
         h('section', { className: 'dmp-section' },
           h('div', { className: 'dmp-section-title' }, h('span', null, L('策略与安全护栏', 'Guardrails & cache tuning'))),
           h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
@@ -924,6 +965,15 @@
               h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
                 h(Switch, { on: draft.compactHandoff !== false, onClick: () => patchDraft({ compactHandoff: draft.compactHandoff === false }) }),
                 h('span', null, L('精简交接上下文（防重复读文件）', 'Compact handoff'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, { on: draft.structuredHandoff !== false, onClick: () => patchDraft({ structuredHandoff: draft.structuredHandoff === false }) }),
+                h('span', null, L('结构化清单交接（省 ~40% 交接 Token）', 'Structured checklist handoff'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, { on: draft.verifyOnFailure !== false, onClick: () => patchDraft({ verifyOnFailure: draft.verifyOnFailure === false }) }),
+                h('span', null, L('连续工具报错自动触发规划复盘纠偏', 'Auto-verify on repeated errors'))),
+              h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+                h(Switch, { on: draft.alignSameProviderPrefix !== false, onClick: () => patchDraft({ alignSameProviderPrefix: draft.alignSameProviderPrefix === false }) }),
+                h('span', null, L('同源服务商对齐静态前缀保 KV 缓存', 'Align KV prefix on same provider'))),
               h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
                 h(Switch, {
                   on: draft.dynamicEffort === true,
@@ -1324,6 +1374,7 @@
           ocrMinChars: c.ocrMinChars ?? 24,
           compressImages: c.compressImages === true,
           maxImageDim: c.maxImageDim ?? 1600,
+          perceptualCache: c.perceptualCache !== false,
           enabledEngines: Array.isArray(c.enabledEngines) ? c.enabledEngines.slice() : [],
           engineOrder: Array.isArray(c.engineOrder) ? c.engineOrder.slice() : (Array.isArray(stRes?.engines) ? stRes.engines.map((e) => e.id) : []),
           engineSettings: initEngSettings,
@@ -1465,6 +1516,7 @@
           ocrMinChars: Number(engDraft.ocrMinChars) || 24,
           compressImages: engDraft.compressImages === true,
           maxImageDim: Number(engDraft.maxImageDim) || 1600,
+          perceptualCache: engDraft.perceptualCache !== false,
           enabledEngines: Array.isArray(engDraft.enabledEngines) ? engDraft.enabledEngines : [],
           engineOrder: Array.isArray(engDraft.engineOrder) ? engDraft.engineOrder : [],
           engineSettings: settingsOut,
@@ -2138,6 +2190,9 @@
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
               h(Switch, { on: draft.autoDeepOnComplex !== false, onClick: () => patchDraft({ autoDeepOnComplex: draft.autoDeepOnComplex === false }) }),
               h('span', null, L('复杂 OCR / 逐字代码 / 细节提问自动升为细读（否则先粗读，需要再追问细读）', 'Auto-escalate complex OCR/detail prompts to Fine (Deep)'))),
+            engDraft ? h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer' } },
+              h(Switch, { on: engDraft.perceptualCache !== false, onClick: () => patchEngDraft({ perceptualCache: engDraft.perceptualCache === false }) }),
+              h('span', null, L('64-bit 感知哈希（dHash）相似截图零 Token 缓存复用', '64-bit perceptual hash (dHash) near-duplicate cache'))) : null,
             engDraft ? h('div', { className: 'dmp-inline', style: { gap: 12, flexWrap: 'wrap', alignItems: 'center' } },
               h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
                 h(Switch, {
@@ -2857,6 +2912,12 @@
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h(Switch, { on: draft.extractivePrecompress !== false, onClick: () => patchDraft({ extractivePrecompress: draft.extractivePrecompress === false }) }),
               h('span', null, L('启用本地 BM25 段落预压缩（送摘要模型前先砍掉 60%–80% 无关段落；批量 urls 支持合并一次摘要）', 'Local BM25 pre-compression before summarizer (plus batch urls single-summary)'))),
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+              h(Switch, { on: draft.parallelRrf !== false, onClick: () => patchDraft({ parallelRrf: draft.parallelRrf === false }) }),
+              h('span', null, L('多引擎并发 RRF 倒数排名融合去重', 'Parallel multi-engine RRF rank fusion'))),
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+              h(Switch, { on: draft.preferLlmsTxt === true, onClick: () => patchDraft({ preferLlmsTxt: draft.preferLlmsTxt !== true }) }),
+              h('span', null, L('文档站优先探测 /llms.txt 纯净 Markdown（省 ~70% 阅读 Token）', 'Probe /llms.txt on doc roots (saves ~70% tokens)'))),
             h('div', { className: 'dmp-note', style: { margin: 0 } },
               L('成本说明：本项「零缓存反噬」——网页是在进聊天记录之前先在本地压缩、再送摘要模型的，绝不会修改已有对话前缀缓存。仅当你需要保留整页原样代码/表格时再关闭。',
                 'Cost note: zero KV-cache break risk — pages are compressed locally before entering summary or chat history.')),

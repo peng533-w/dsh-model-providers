@@ -99,35 +99,35 @@ function formatCreditDisplay (rate) {
 function pickCredFromEntry (entry, fallbackSite = 'cn') {
   if (!isObject(entry)) return null
   const ordered = []
-  if (entry.active === 'secondary' && isObject(entry.secondary)) ordered.push(entry.secondary)
-  if (isObject(entry.secondary)) ordered.push(entry.secondary)
-  if (isObject(entry.primary)) ordered.push(entry.primary)
+  if (entry.active === 'secondary') {
+    if (isObject(entry.secondary)) ordered.push(entry.secondary)
+    if (isObject(entry.primary)) ordered.push(entry.primary)
+  } else {
+    if (isObject(entry.primary)) ordered.push(entry.primary)
+    if (isObject(entry.secondary)) ordered.push(entry.secondary)
+  }
   if (isObject(entry.primaryCredential)) ordered.push(entry.primaryCredential)
   ordered.push(entry)
-  let token = ''
-  let pat = ''
-  let apiOrigin = ''
-  let deviceId = ''
-  let region = ''
   for (const s of ordered) {
-    if (!token) token = String(s.token || s.key || s.accessToken || '').trim()
-    if (!pat) pat = String(s.pat || s.personalToken || s.personal_token || '').trim()
-    if (!apiOrigin) apiOrigin = String(s.apiOrigin || s.baseUrl || '').trim()
-    if (!deviceId) deviceId = String(s.deviceId || s.device_id || '').trim()
-    if (!region && s.region) region = String(s.region).trim().toLowerCase()
+    const token = String(s.token || s.key || s.accessToken || '').trim()
+    const pat = String(s.pat || s.personalToken || s.personal_token || '').trim()
+    if (!token && !pat) continue
+    const apiOrigin = String(s.apiOrigin || s.baseUrl || '').trim()
+    const deviceId = String(s.deviceId || s.device_id || '').trim()
+    const region = s.region ? String(s.region).trim().toLowerCase() : ''
+    const isGlobal = region === 'global' || region === 'ai' || region === 'intl' ||
+      (apiOrigin && siteOfOrigin(apiOrigin) === 'global')
+    const site = isGlobal ? 'global' : fallbackSite
+    return {
+      token,
+      pat,
+      origin: normalizeOrigin(apiOrigin, site),
+      deviceId,
+      region: site,
+      source: 'override',
+    }
   }
-  if (!token && !pat) return null
-  const isGlobal = region === 'global' || region === 'ai' || region === 'intl' ||
-    (apiOrigin && siteOfOrigin(apiOrigin) === 'global')
-  const site = isGlobal ? 'global' : fallbackSite
-  return {
-    token,
-    pat,
-    origin: normalizeOrigin(apiOrigin, site),
-    deviceId,
-    region: site,
-    source: 'override',
-  }
+  return null
 }
 
 async function readOverrideCredential (modelHome, targetSite = 'cn') {
@@ -233,11 +233,11 @@ async function exchangePatForHostToken (origin, pat, fetchImpl = globalThis.fetc
   return tok
 }
 
-async function resolveHostToken (cred, fetchImpl, signal) {
+async function resolveHostToken (cred, fetchImpl, signal, originOverride = '') {
   if (cred.token) return cred.token
   if (cred.pat) {
-    const tok = await exchangePatForHostToken(normalizeOrigin(cred.origin, cred.region || 'cn'), cred.pat, fetchImpl, signal)
-    cred.token = tok
+    const tok = await exchangePatForHostToken(normalizeOrigin(originOverride || cred.origin, cred.region || 'cn'), cred.pat, fetchImpl, signal)
+    try { cred.token = tok } catch { /* ignore frozen cred */ }
     return tok
   }
   return ''
@@ -466,15 +466,26 @@ async function mintSession (origin, hostToken, fetchImpl, signal, { forceFresh =
     const hit = sessionCache.get(key)
     const now = Date.now()
     if (hit && hit.expiresAtMs - QWENWORK_SESSION_TTL_SKEW_MS > now) {
-      // 过半TTL时尝试原地轮换，失败继续复用旧令牌直至真正临期
+      // 过半TTL时尝试原地轮换（经 sessionInflight 合并并发轮换），失败继续复用旧令牌直至真正临期
       if (hit.ttlMs > 0 && now > hit.mintedAtMs + hit.ttlMs / 2) {
-        try {
-          const rotated = await rotateT2Session(hit, fetchImpl, signal)
-          if (rotated) {
-            sessionCache.set(key, rotated)
-            return rotated
-          }
-        } catch { /* fallback to hit */ }
+        const rotKey = `${key}#rotate`
+        let rotPromise = sessionInflight.get(rotKey)
+        if (!rotPromise) {
+          rotPromise = rotateT2Session(hit, fetchImpl, signal)
+            .then((rotated) => {
+              if (rotated) {
+                sessionCache.set(key, rotated)
+                return rotated
+              }
+              return hit
+            })
+            .catch(() => hit)
+            .finally(() => {
+              if (sessionInflight.get(rotKey) === rotPromise) sessionInflight.delete(rotKey)
+            })
+          sessionInflight.set(rotKey, rotPromise)
+        }
+        return rotPromise
       }
       return hit
     }
@@ -859,11 +870,12 @@ async function * iterSseFrames (body, signal) {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
+  let reachedDone = false
   try {
     for (;;) {
       if (signal?.aborted) break
       const { done, value } = await reader.read()
-      if (done) break
+      if (done) { reachedDone = true; break }
       buf += decoder.decode(value, { stream: true })
       for (;;) {
         const i1 = buf.indexOf('\n\n')
@@ -884,9 +896,14 @@ async function * iterSseFrames (body, signal) {
         if (data.length) yield { event, data: data.join('\n') }
       }
     }
-    buf += decoder.decode()
-    for (const f of parseSseFrames(buf)) yield f
+    if (reachedDone) {
+      buf += decoder.decode()
+      for (const f of parseSseFrames(buf)) yield f
+    }
   } finally {
+    if (!reachedDone) {
+      try { await reader.cancel() } catch { /* ignore */ }
+    }
     try { reader.releaseLock?.() } catch { /* ignore */ }
   }
 }
@@ -921,20 +938,21 @@ function writeSseHeaders (res) {
   })
 }
 
-async function resolveModelFormat (cred, model, fetchImpl, signal) {
+async function resolveModelFormat (cred, model, fetchImpl, signal, originOverride = '') {
   const mKey = String(model || '').trim()
   if (cred.modelFormats && cred.modelFormats[mKey]) return normalizeFormat(cred.modelFormats[mKey])
-  const ck = cacheKeyOf(normalizeOrigin(cred.origin, cred.region || 'cn'), cred.token || '')
+  const effOrigin = normalizeOrigin(originOverride || cred.origin, cred.region || 'cn')
+  const ck = cacheKeyOf(effOrigin, cred.token || '')
   const cached = catalogFormatCache.get(ck)
   if (cached && (Date.now() - cached.at) < CATALOG_CACHE_TTL_MS && cached.formats[mKey]) {
     return normalizeFormat(cached.formats[mKey])
   }
   try {
-    const items = await fetchQwenworkCatalog({ fetchImpl, region: cred.region || 'cn' }, cred)
+    const items = await fetchQwenworkCatalog({ fetchImpl, region: cred.region || 'cn' }, { ...cred, origin: effOrigin })
     const map = {}
     for (const it of items) if (it.format) map[it.raw] = it.format
     if (Object.keys(map).length) {
-      cred.modelFormats = { ...(cred.modelFormats || {}), ...map }
+      try { cred.modelFormats = { ...(cred.modelFormats || {}), ...map } } catch { /* ignore frozen cred */ }
       if (map[mKey]) return normalizeFormat(map[mKey])
     }
   } catch { /* fallback openai/chat-completions */ }
@@ -944,6 +962,9 @@ async function resolveModelFormat (cred, model, fetchImpl, signal) {
 export async function serveQwenworkChat ({ payload, entry, res, writeJson, signal, log } = {}) {
   const write = typeof writeJson === 'function' ? writeJson : (r, s, b) => { r.statusCode = s; r.end(JSON.stringify(b)) }
   const logFn = typeof log === 'function' ? log : () => {}
+  if (signal?.aborted) {
+    return write(res, 499, { error: { message: '请求已取消', type: 'aborted' } })
+  }
   const cred = entry?.adapter?.credentials || {}
   const origin = normalizeOrigin(cred.origin || entry?.baseUrl || DEFAULT_ORIGIN, cred.region || 'cn')
   const fetchImpl = entry?.fetchImpl || globalThis.fetch
@@ -953,10 +974,10 @@ export async function serveQwenworkChat ({ payload, entry, res, writeJson, signa
   if (signal) { try { signal.addEventListener('abort', onAbort, { once: true }) } catch { /* ignore */ } }
 
   try {
-    const hostToken = await resolveHostToken({ ...cred, origin }, fetchImpl, ac.signal)
+    const hostToken = await resolveHostToken(cred, fetchImpl, ac.signal, origin)
     if (!hostToken) return write(res, 502, { error: { message: '千问办公凭据缺失', type: 'upstream_error' } })
     const model = String(payload?.model || '')
-    const format = await resolveModelFormat({ ...cred, token: hostToken, origin }, model, fetchImpl, ac.signal)
+    const format = await resolveModelFormat(cred, model, fetchImpl, ac.signal, origin)
     const wantStream = payload?.stream === true
 
     const sendOnce = async (forceFresh) => {
@@ -1027,7 +1048,18 @@ export async function serveQwenworkChat ({ payload, entry, res, writeJson, signa
         if (frame.data === '[DONE]') break
         let obj
         try { obj = JSON.parse(frame.data) } catch { continue }
-        const chunks = tr.pushEvent(frame.event, obj)
+        let chunks
+        try {
+          chunks = tr.pushEvent(frame.event, obj)
+        } catch (err) {
+          if (wantStream) {
+            res.write(`data: ${JSON.stringify({ error: { message: String(err?.message || err), type: 'upstream_error' } })}\n\n`)
+            res.write('data: [DONE]\n\n')
+            res.end()
+            return
+          }
+          throw err
+        }
         if (wantStream) {
           for (const ch of chunks) res.write(`data: ${JSON.stringify(ch)}\n\n`)
         }
@@ -1047,6 +1079,7 @@ export async function serveQwenworkChat ({ payload, entry, res, writeJson, signa
       let content = ''
       let reasoning = ''
       const calls = []
+      const callIdxByKey = new Map()
       let usage = null
       if (wantStream) {
         writeSseHeaders(res)
@@ -1066,11 +1099,22 @@ export async function serveQwenworkChat ({ payload, entry, res, writeJson, signa
         } else if (t === 'response.output_item.added' && obj.item?.type === 'function_call') {
           const idx = calls.length
           calls.push({ id: obj.item.call_id || obj.item.id || `call_${idx}`, name: obj.item.name || '', arguments: '' })
+          if (obj.output_index != null) callIdxByKey.set(`oi:${obj.output_index}`, idx)
+          if (obj.item.id) callIdxByKey.set(`id:${obj.item.id}`, idx)
+          if (obj.item.call_id) callIdxByKey.set(`cid:${obj.item.call_id}`, idx)
           if (wantStream) res.write(`data: ${JSON.stringify(makeOpenAiChunk(ctx, { tool_calls: [{ index: idx, id: calls[idx].id, type: 'function', function: { name: calls[idx].name, arguments: '' } }] }))}\n\n`)
         } else if (t === 'response.function_call_arguments.delta' && typeof obj.delta === 'string' && calls.length) {
-          const idx = calls.length - 1
-          calls[idx].arguments += obj.delta
-          if (wantStream) res.write(`data: ${JSON.stringify(makeOpenAiChunk(ctx, { tool_calls: [{ index: idx, function: { arguments: obj.delta } }] }))}\n\n`)
+          const idx = (obj.item_id && callIdxByKey.has(`id:${obj.item_id}`))
+            ? callIdxByKey.get(`id:${obj.item_id}`)
+            : (obj.output_index != null && callIdxByKey.has(`oi:${obj.output_index}`))
+              ? callIdxByKey.get(`oi:${obj.output_index}`)
+              : (obj.call_id && callIdxByKey.has(`cid:${obj.call_id}`))
+                ? callIdxByKey.get(`cid:${obj.call_id}`)
+                : (calls.length - 1)
+          if (idx >= 0 && calls[idx]) {
+            calls[idx].arguments += obj.delta
+            if (wantStream) res.write(`data: ${JSON.stringify(makeOpenAiChunk(ctx, { tool_calls: [{ index: idx, function: { arguments: obj.delta } }] }))}\n\n`)
+          }
         } else if (t === 'response.completed' && obj.response?.usage) {
           const u = obj.response.usage
           usage = { prompt_tokens: Number(u.input_tokens) || 0, completion_tokens: Number(u.output_tokens) || 0, total_tokens: Number(u.total_tokens) || ((Number(u.input_tokens) || 0) + (Number(u.output_tokens) || 0)) }
@@ -1117,9 +1161,15 @@ export async function serveQwenworkChat ({ payload, entry, res, writeJson, signa
         }
         if (obj.usageMetadata) {
           const u = obj.usageMetadata
-          const pt = Math.max(0, (Number(u.promptTokenCount) || 0) - (Number(u.cachedContentTokenCount) || 0))
+          const pt = Number(u.promptTokenCount) || 0
+          const cached = Math.min(pt, Number(u.cachedContentTokenCount) || 0)
           const ct = Number(u.candidatesTokenCount) || 0
-          usage = { prompt_tokens: pt, completion_tokens: ct, total_tokens: pt + ct }
+          usage = {
+            prompt_tokens: pt,
+            completion_tokens: ct,
+            total_tokens: pt + ct,
+            ...(cached > 0 ? { prompt_tokens_details: { cached_tokens: cached } } : {}),
+          }
         }
       }
       if (wantStream) {
@@ -1139,19 +1189,31 @@ export async function serveQwenworkChat ({ payload, entry, res, writeJson, signa
     if (wantStream) {
       writeSseHeaders(res)
       const reader = upstream.body.getReader()
+      let reachedEof = false
       try {
-        for (;;) {
+        while (!res.writableEnded && !res.destroyed) {
           const { done, value } = await reader.read()
-          if (done) break
-          res.write(Buffer.from(value))
+          if (done) { reachedEof = true; break }
+          if (!res.writableEnded && !res.destroyed) res.write(Buffer.from(value))
         }
       } finally {
+        if (!reachedEof) { try { reader.cancel().catch(() => {}) } catch { /* ignore */ } }
         try { reader.releaseLock?.() } catch { /* ignore */ }
       }
-      res.end()
+      if (!res.writableEnded && !res.destroyed) res.end()
       return
     }
     const raw = await upstream.text()
+    const trimmed = raw.trim()
+    if (trimmed.startsWith('{')) {
+      try {
+        const plain = JSON.parse(trimmed)
+        if (plain && Array.isArray(plain.choices)) {
+          if (!plain.model) plain.model = model
+          return write(res, 200, plain)
+        }
+      } catch { /* fall through to SSE parse */ }
+    }
     const out = {
       id: ctx.id,
       object: 'chat.completion',

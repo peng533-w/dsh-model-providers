@@ -19,8 +19,30 @@ import { execFile, spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { randomUUID, createHash } from 'node:crypto'
 import { writeJsonAtomic } from '../store.js'
+import {
+  safeErr,
+  sleep,
+  sleepAbort,
+  createMutexQueue,
+  cdpListOnPort,
+  cdpTargetWsUrl,
+  connectCdpSocket,
+  sanitizeCdpSystemText,
+  buildCdpTurnPrompt,
+  buildCdpNewChatPrompt,
+  deriveCdpConvKey,
+  detectCdpTitleGeneration,
+  deriveCdpLocalTitle,
+  detectUnsupportedCdpToolRequest,
+  validateEmulatedToolRequest,
+  parseEmulatedToolCalls,
+  createToolAwareDeltaFilter,
+  estimateCdpTokens,
+  parseRateMultiplier,
+  makeChatSseWriter,
+  writeChatTextResponse,
+} from './cdp-bridge-common.js'
 
 export const TRAE_CDP_DEFAULT_PORT = 9322
 export const TRAE_CDP_TIMEOUT_MS = 180000
@@ -33,8 +55,10 @@ const MODELS_CACHE_FILE = 'trae-cdp-models.json'
 const SEND_CONFIRM_TIMEOUT_MS = 8000
 // 实测 Trae SOLO 点击停止后后台任务收尾（落「手动终止输出」、图标恢复 arrow-up）可能需 10~15s，4s 会误判仍在运行并提前返回
 const STOP_WAIT_MS = 18000
+export const TRAE_APPROVAL_ABORT_MS = 4000
 /** 页面状态栏/按钮里出现这些字样时，说明 Trae 正在生成或等待人工处理，此时键入的消息会被排进「等待发送」。 */
 export const TRAE_BUSY_STATUS_RE = /(思考中|正在思考|运行中|正在运行|执行中|正在执行|生成中|正在生成|处理中|正在处理|连接中|正在连接|排队中|等待发送|等待审批|等待确认|等待批准|待审批|待确认|等待你的|需要你确认|Thinking|Running|Generating|Working)/i
+export const TRAE_APPROVAL_RE = /(等待审批|等待确认|等待批准|待审批|待确认|等待你的确认|需要你确认)/
 
 /**
  * 只读探测 SOLO 页：发送按钮图标/类名、输入框文本、最后一个助手节点的状态栏、是否存在「等待发送」队列。
@@ -54,6 +78,8 @@ export const TRAE_UI_STATE_EXPR = `(() => {
   const agents = [...document.querySelectorAll('.turn__agent-message')]
   const lastAgent = agents[agents.length - 1] || null
   const statusTexts = []
+  let approval = false
+  let approvalText = ''
   if (lastAgent) {
     for (const e of [...lastAgent.querySelectorAll('.status-text')].slice(-3)) {
       const t = clean(e.innerText || e.textContent)
@@ -64,6 +90,20 @@ export const TRAE_UI_STATE_EXPR = `(() => {
       const t = clean(lastAgent.innerText).slice(-160)
       if (t) statusTexts.push(t)
     }
+    // 审批卡片文案可能不在 .status-text 内；排除 .markdown-renderer 避免误判正文
+    try {
+      const aw = document.createTreeWalker(lastAgent, NodeFilter.SHOW_TEXT)
+      let an
+      while ((an = aw.nextNode())) {
+        const val = clean(an.nodeValue)
+        if (!val || !/(等待审批|等待确认|等待批准|待审批|待确认|等待你的确认|需要你确认)/.test(val)) continue
+        const pe = an.parentElement
+        if (pe && pe.closest('.markdown-renderer')) continue
+        approval = true
+        approvalText = val.slice(0, 80)
+        break
+      }
+    } catch { /* 探测失败按无审批处理 */ }
   }
   // 「等待发送」只在消息气泡之外才算排队提示，避免把对话正文里的同名词误判成队列
   let pending = false
@@ -89,13 +129,15 @@ export const TRAE_UI_STATE_EXPR = `(() => {
     btnY: r ? r.y + r.height / 2 : 0,
     statusTexts,
     pending,
+    approval,
+    approvalText,
     userCount: document.querySelectorAll('.turn__user-message').length,
     agentCount: agents.length,
   }
 })()`
 
 /**
- * 把页面探测结果归类为 运行中 / 排队等待 / 空闲（纯函数，便于单测）。
+ * 把页面探测结果归类为 运行中 / 排队等待 / 等待审批 / 空闲（纯函数，便于单测）。
  * 注意：Trae 在「运行中且输入框已有文字」时发送按钮会变回箭头，所以不能只看按钮图标，还要看助手节点状态栏。
  */
 export function classifyTraeState (state) {
@@ -104,16 +146,18 @@ export function classifyTraeState (state) {
   const cls = String(s.btnCls || '').toLowerCase()
   const statusText = Array.isArray(s.statusTexts) ? s.statusTexts.join(' | ') : ''
   const pending = s.pending === true || /等待发送/.test(statusText)
+  const approval = s.approval === true || TRAE_APPROVAL_RE.test(statusText)
   const stopIcon = icon.includes('stop') || icon.includes('task-state-running')
   const connecting = /(?:^|\s)connecting(?:\s|$)/.test(cls)
   const statusMatch = TRAE_BUSY_STATUS_RE.exec(statusText)
-  const running = stopIcon || connecting || !!statusMatch
+  const running = stopIcon || connecting || !!statusMatch || approval
   let reason = ''
   if (pending) reason = 'queued_pending'
+  else if (approval) reason = 'waiting_approval'
   else if (statusMatch) reason = 'waiting_or_running'
   else if (stopIcon) reason = 'generating'
   else if (connecting) reason = 'connecting'
-  return { running, pending, busy: running || pending, reason }
+  return { running, pending, approval, busy: running || pending, reason }
 }
 
 function defaultModelHome () {
@@ -164,23 +208,12 @@ async function writeCachedTraeModels (modelHome, data) {
 }
 
 function parseRateNum (rate) {
-  const m = /(\d+(?:\.\d+)?)\s*x/i.exec(String(rate || ''))
-  return m ? Number(m[1]) : 0
+  return parseRateMultiplier(rate)
 }
 
-// 页面尾部固定 UI 文案，用于裁剪回复
-const TAIL_MARKERS = [
-  '@ 添加上下文，/ 使用命令和技能',
-  '手动审批',
-  '@ 添加',
-]
-
-function safeErr (e) {
-  return String(e && e.message ? e.message : e)
-}
-
-function sleep (ms) {
-  return new Promise((r) => setTimeout(r, ms))
+export function isValidCdpPort (port) {
+  const n = Number(port)
+  return Number.isInteger(n) && n >= 1024 && n <= 65535
 }
 
 function defaultTraeExe () {
@@ -193,21 +226,10 @@ function defaultTraeExe () {
 }
 
 // ---------------------------------------------------------------------------
-// CDP 基础
+// CDP 基础（复用 cdp-bridge-common.js 回环加固传输）
 // ---------------------------------------------------------------------------
 export async function cdpList (port = TRAE_CDP_DEFAULT_PORT, timeoutMs = 1500) {
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
-  try {
-    const r = await fetch(`http://127.0.0.1:${port}/json/list`, { signal: ctrl.signal })
-    if (!r.ok) return []
-    const list = await r.json()
-    return Array.isArray(list) ? list : []
-  } catch {
-    return []
-  } finally {
-    clearTimeout(timer)
-  }
+  return cdpListOnPort(port, timeoutMs)
 }
 
 /**
@@ -222,60 +244,8 @@ export function pickSoloTarget (list) {
     arr.find((t) => t?.type === 'page') || null
 }
 
-/**
- * 将 /json/list 返回的调试目标规范化为固定本机回环地址的 WS URL，
- * 防止伪造的 /json/list 响应把 WebSocket 指向非本机地址。
- */
-function cdpTargetWsUrl (target, port = TRAE_CDP_DEFAULT_PORT) {
-  const p = Number(port || TRAE_CDP_DEFAULT_PORT)
-  let pathname = ''
-  try {
-    const u = new URL(String(target?.webSocketDebuggerUrl || ''))
-    if (u.protocol === 'ws:' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) pathname = u.pathname + u.search
-  } catch { /* fall through */ }
-  if (!pathname) {
-    const id = String(target?.id || '')
-    if (!/^[A-Za-z0-9_-]{1,128}$/.test(id)) throw new Error('cdp_invalid_target')
-    pathname = `/devtools/page/${id}`
-  }
-  return `ws://127.0.0.1:${p}${pathname}`
-}
-
 function connectCdp (wsUrl) {
-  const parsed = new URL(String(wsUrl || ''))
-  if (parsed.protocol !== 'ws:' || (parsed.hostname !== '127.0.0.1' && parsed.hostname !== 'localhost')) {
-    throw new Error('cdp_non_loopback_ws_rejected')
-  }
-  const ws = new WebSocket(wsUrl)
-  let seq = 0
-  const pending = new Map()
-  ws.addEventListener('message', (ev) => {
-    let msg
-    try { msg = JSON.parse(ev.data) } catch { return }
-    if (msg.id && pending.has(msg.id)) {
-      pending.get(msg.id)(msg)
-      pending.delete(msg.id)
-    }
-  })
-  const ready = new Promise((resolve, reject) => {
-    ws.addEventListener('open', () => resolve())
-    ws.addEventListener('error', () => reject(new Error('cdp_ws_error')))
-    setTimeout(() => reject(new Error('cdp_ws_timeout')), 5000)
-  })
-  const send = (method, params = {}, timeoutMs = 8000) => new Promise((resolve, reject) => {
-    const id = ++seq
-    const timer = setTimeout(() => { pending.delete(id); reject(new Error(`cdp_timeout:${method}`)) }, timeoutMs)
-    pending.set(id, (m) => { clearTimeout(timer); resolve(m) })
-    ws.send(JSON.stringify({ id, method, params }))
-  })
-  const evaluate = async (expression) => {
-    const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
-    if (r?.error) throw new Error(`cdp_eval:${r.error.message || 'error'}`)
-    const ex = r?.result?.exceptionDetails
-    if (ex) throw new Error(`cdp_eval_exception:${String(ex.text || '').slice(0, 200)}`)
-    return r?.result?.result?.value
-  }
-  return { ws, ready, send, evaluate, close: () => { try { ws.close() } catch {} } }
+  return connectCdpSocket(wsUrl, { readyTimeoutMs: 5000 })
 }
 
 function traeImageName (exePath) {
@@ -314,7 +284,9 @@ async function killTraeProcesses (exePath) {
  * 因此默认自动重启 Trae（TRAE_CDP_AUTORESTART=0 可关闭）。
  */
 export async function ensureTraeRunning ({ port = TRAE_CDP_DEFAULT_PORT, exe = '', log = () => {} } = {}) {
-  const alive = pickSoloTarget(await cdpList(port))
+  const p = Number(port)
+  if (!isValidCdpPort(p)) return { ok: false, launched: false, reason: 'invalid_cdp_port', hint: 'CDP 端口必须为 1024–65535 的整数' }
+  const alive = pickSoloTarget(await cdpList(p))
   if (alive) return { ok: true, launched: false, target: alive }
   const exePath = exe || defaultTraeExe()
   if (!exePath) return { ok: false, launched: false, reason: 'trae_exe_not_found' }
@@ -335,7 +307,7 @@ export async function ensureTraeRunning ({ port = TRAE_CDP_DEFAULT_PORT, exe = '
   // Chromium 在缺省 allow-origins 时会拒绝一切携带 Origin 头的 WS 握手（网页跨站劫持返回 403），
   // 而本模块使用的 Node/undici WebSocket 不发送 Origin 头，可正常连接。
   const child = spawn(exePath, [
-    `--remote-debugging-port=${port}`,
+    `--remote-debugging-port=${p}`,
     '--remote-debugging-address=127.0.0.1',
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
@@ -348,7 +320,7 @@ export async function ensureTraeRunning ({ port = TRAE_CDP_DEFAULT_PORT, exe = '
   const deadline = Date.now() + 60000
   while (Date.now() < deadline) {
     await sleep(1500)
-    const t = pickSoloTarget(await cdpList(port))
+    const t = pickSoloTarget(await cdpList(p))
     if (t) return { ok: true, launched: true, target: t }
   }
   return { ok: false, launched: true, reason: 'cdp_not_ready' }
@@ -357,68 +329,8 @@ export async function ensureTraeRunning ({ port = TRAE_CDP_DEFAULT_PORT, exe = '
 // ---------------------------------------------------------------------------
 // DOM 驱动：发一条消息并收敛回复
 // ---------------------------------------------------------------------------
-function commonPrefixLen (a, b) {
-  const n = Math.min(a.length, b.length)
-  let i = 0
-  while (i < n && a.charCodeAt(i) === b.charCodeAt(i)) i++
-  return i
-}
-
-function stripTail (text) {
-  let out = String(text || '')
-  for (const m of TAIL_MARKERS) {
-    const i = out.indexOf(m)
-    if (i >= 0) out = out.slice(0, i)
-  }
-  // 去掉结尾的时间戳行（如 "15:04"）与孤立模型名行
-  return out.replace(/\n\s*\d{1,2}:\d{2}\s*$/g, '').trim()
-}
-
-// 全局互斥：同一时刻只驱动一个输入框
-let chain = Promise.resolve()
-function makeAbortError (message = 'The operation was aborted') {
-  const err = new Error(message)
-  err.name = 'AbortError'
-  return err
-}
-
-/** 可被 signal 提前唤醒的 sleep：返回 true 表示自然到时，false 表示被中止。 */
-function sleepAbort (ms, signal) {
-  return new Promise((resolve) => {
-    if (signal?.aborted) return resolve(false)
-    let onAbort = null
-    const t = setTimeout(() => {
-      if (onAbort && signal) signal.removeEventListener('abort', onAbort)
-      resolve(true)
-    }, ms)
-    onAbort = () => { clearTimeout(t); resolve(false) }
-    if (signal) signal.addEventListener('abort', onAbort, { once: true })
-  })
-}
-
-/**
- * 串行互斥锁；传入 signal 时，排队等待锁的过程中被取消则立即拒绝（不再占锁），
- * 拿到锁后 fn 内也会看到 signal.aborted。
- */
-function withLock (fn, signal) {
-  const task = async () => {
-    if (signal?.aborted) throw makeAbortError()
-    return fn()
-  }
-  const run = signal
-    ? new Promise((resolve, reject) => {
-        const onAbort = () => { signal.removeEventListener('abort', onAbort); reject(makeAbortError()) }
-        signal.addEventListener('abort', onAbort, { once: true })
-        const step = () => {
-          signal.removeEventListener('abort', onAbort)
-          task().then(resolve, reject)
-        }
-        chain.then(step, step)
-      })
-    : chain.then(task, task)
-  chain = run.catch(() => {})
-  return run
-}
+// 全局互斥：同一时刻只驱动一个输入框（复用 createMutexQueue）
+const { withLock } = createMutexQueue()
 
 // ---------------------------------------------------------------------------
 // 模型下拉框：CDP 可信鼠标事件读取与切换（与页面原生点击一致）
@@ -684,7 +596,7 @@ async function selectTraeModelOnCdp (cdp, model) {
 }
 
 /** 从 SOLO 页面读取模型目录（会短暂展开再收起下拉框）。 */
-export async function listTraeModels ({ port = TRAE_CDP_DEFAULT_PORT, modelHome = defaultModelHome(), save = true } = {}) {
+export async function listTraeModels ({ port = TRAE_CDP_DEFAULT_PORT, modelHome = defaultModelHome(), save = true, signal = null } = {}) {
   const p = Number(port || TRAE_CDP_DEFAULT_PORT)
   const target = pickSoloTarget(await cdpList(p, 1000))
   if (!target) {
@@ -704,11 +616,11 @@ export async function listTraeModels ({ port = TRAE_CDP_DEFAULT_PORT, modelHome 
     } finally {
       cdp.close()
     }
-  })
+  }, signal)
 }
 
 /** 立即把 Trae SOLO 界面切到指定模型（用于面板手动切换测试；模型转发也会自动调用）。 */
-export async function selectTraeModel ({ model, port = TRAE_CDP_DEFAULT_PORT, launch = false } = {}) {
+export async function selectTraeModel ({ model, port = TRAE_CDP_DEFAULT_PORT, launch = false, signal = null } = {}) {
   const p = Number(port || TRAE_CDP_DEFAULT_PORT)
   if (launch) {
     const st = await ensureTraeRunning({ port: p })
@@ -727,7 +639,7 @@ export async function selectTraeModel ({ model, port = TRAE_CDP_DEFAULT_PORT, la
     } finally {
       cdp.close()
     }
-  })
+  }, signal)
 }
 
 /**
@@ -739,6 +651,25 @@ export async function selectTraeModel ({ model, port = TRAE_CDP_DEFAULT_PORT, la
 // 这里在后台把最小化的 Trae 窗口用 SW_RESTORE + SWP_NOACTIVATE 还原（不抢前台焦点），让 Virtuoso 正常渲染。
 let lastUnminimizeAttemptAt = 0
 let lastPowershellIssue = ''
+let lastVisLogKey = ''
+let lastVisLogAt = 0
+let lastVisLogSuppressed = 0
+const VIS_LOG_THROTTLE_MS = 60000
+function logVisThrottled (log, key, msg) {
+  if (typeof log !== 'function') return
+  const now = Date.now()
+  if (key === lastVisLogKey && now - lastVisLogAt < VIS_LOG_THROTTLE_MS) {
+    lastVisLogSuppressed++
+    return
+  }
+  const suffix = (key === lastVisLogKey && lastVisLogSuppressed > 0)
+    ? `（近 1 分钟已抑制 ${lastVisLogSuppressed} 次重复记录）`
+    : ''
+  lastVisLogKey = key
+  lastVisLogAt = now
+  lastVisLogSuppressed = 0
+  log(`${msg}${suffix}`)
+}
 function logOncePowershellIssue (msg) {
   const short = String(msg || '').slice(0, 200)
   if (short && short !== lastPowershellIssue) { lastPowershellIssue = short }
@@ -767,8 +698,8 @@ async function ensureSoloWindowVisible (cdp, log) {
   await restoreMinimizedTraeWindows()
   await sleep(800)
   const after = await cdp.evaluate('document.visibilityState').catch(() => null)
-  if (after === 'visible') log?.('[trae-cdp] SOLO 窗口原处于最小化导致列表不渲染，已在后台还原（不抢焦点）')
-  else log?.(`[trae-cdp] 尝试还原最小化 SOLO 窗口后 visibilityState=${after}${lastPowershellIssue ? ' err=' + lastPowershellIssue : ''}`)
+  if (after === 'visible') logVisThrottled(log, 'restored', '[trae-cdp] SOLO 窗口原处于最小化导致列表不渲染，已在后台还原（不抢焦点）')
+  else logVisThrottled(log, `not_visible:${after}`, `[trae-cdp] 尝试还原最小化 SOLO 窗口后 visibilityState=${after}${lastPowershellIssue ? ' err=' + lastPowershellIssue : ''}`)
   return after === 'visible'
 }
 
@@ -852,16 +783,53 @@ async function switchToTraeTaskOnCdp (cdp, titleHint, signal) {
   return { ok: false, reason: 'switch_task_timeout' }
 }
 
-// DSH 会话身份 → Trae 对话绑定（进程内记忆，配合互斥锁串行使用）：
-// activeConvKey 表示当前 Trae 界面停留的是哪个 DSH 会话；convBindings 记录各 DSH 会话对应的 Trae 侧栏标题。
+// DSH 会话身份 → Trae 对话绑定（进程内记忆 + 可选原子落盘，配合互斥锁串行使用）：
+// activeConvKey 表示当前 Trae 界面停留的是哪个 DSH 会话；convBindings 记录各 DSH 会话对应的 Trae 侧栏标题（不含任何对话正文）。
 const convBindings = new Map()
+const loadedConvHomes = new Set()
 let activeConvKey = ''
 const CONV_BINDINGS_MAX = 50
+const SESSIONS_CACHE_FILE = 'trae-cdp-sessions.json'
 
-function rememberConvTitle (convKey, title) {
+function sessionsFilePath (modelHome) {
+  const base = String(modelHome || '').trim()
+  return base ? join(base, SESSIONS_CACHE_FILE) : ''
+}
+
+function loadConvBindingsFromDisk (modelHome) {
+  const fp = sessionsFilePath(modelHome)
+  if (!fp || loadedConvHomes.has(fp)) return
+  loadedConvHomes.add(fp)
+  try {
+    if (!existsSync(fp)) return
+    const raw = JSON.parse(readFileSync(fp, 'utf8'))
+    const items = raw && typeof raw === 'object' && raw.bindings && typeof raw.bindings === 'object' ? raw.bindings : {}
+    const entries = Object.entries(items)
+      .filter(([k, v]) => /^conv_[a-f0-9]{12,40}$/.test(k) && v && typeof v.title === 'string' && v.title.trim())
+      .sort((a, b) => (Number(a[1]?.updatedAt) || 0) - (Number(b[1]?.updatedAt) || 0))
+      .slice(-CONV_BINDINGS_MAX)
+    for (const [k, v] of entries) {
+      if (!convBindings.has(k)) convBindings.set(k, { title: v.title.trim().slice(0, 120), updatedAt: Number(v.updatedAt) || 0 })
+    }
+  } catch { /* ignore corrupt cache */ }
+}
+
+async function persistConvBindingsToDisk (modelHome) {
+  const fp = sessionsFilePath(modelHome)
+  if (!fp) return
+  try {
+    const obj = {}
+    for (const [k, v] of convBindings.entries()) {
+      obj[k] = { title: String(v?.title || '').slice(0, 120), updatedAt: Number(v?.updatedAt) || Date.now() }
+    }
+    await writeJsonAtomic(fp, { version: 1, bindings: obj }, { keepBak: false })
+  } catch { /* best-effort persistence */ }
+}
+
+async function rememberConvTitle (convKey, title, modelHome = '') {
   const key = String(convKey || '')
   if (!key) return
-  const t = String(title || '').trim()
+  const t = String(title || '').trim().slice(0, 120)
   if (!t || t === 'TRAE CN - Agent') return
   if (convBindings.has(key)) convBindings.delete(key)
   convBindings.set(key, { title: t, updatedAt: Date.now() })
@@ -869,10 +837,12 @@ function rememberConvTitle (convKey, title) {
     const oldest = convBindings.keys().next().value
     convBindings.delete(oldest)
   }
+  if (modelHome) await persistConvBindingsToDisk(modelHome)
 }
 
 export function _resetTraeConvStateForTest () {
   convBindings.clear()
+  loadedConvHomes.clear()
   activeConvKey = ''
 }
 
@@ -883,13 +853,14 @@ export function _resetTraeConvStateForTest () {
  *      绝不把文字键入输入框再回车（那会让消息进入 Trae 的「等待发送」队列，在当前请求取消后继续执行）。
  *   2. 回车后必须观察到「新气泡出现 / 进入运行态」才算发送成功，而不是只看输入框变空（Trae 静默丢消息时输入框也会变空）。
  *   3. signal 取消或整体超时时，主动点击停止按钮并清空未发送输入框，避免后台继续跑。
- * @returns {Promise<{ok:boolean, text?:string, reason?:string, target?:string}>}
+ * @returns {Promise<{ok:boolean, text?:string, streamed?:string, reason?:string, target?:string}>}
  */
 export async function sendTraePrompt ({
   prompt,
   promptForNew = '',
   convKey = '',
   model = '',
+  modelHome = '',
   port = TRAE_CDP_DEFAULT_PORT,
   timeoutMs = TRAE_CDP_TIMEOUT_MS,
   log = () => {},
@@ -897,8 +868,11 @@ export async function sendTraePrompt ({
   newChat = false,
   signal,
   touch,
+  onDelta,
   busyWaitMs = TRAE_BUSY_WAIT_MS,
 } = {}) {
+  const effModelHome = modelHome || defaultModelHome()
+  if (effModelHome && convKey) loadConvBindingsFromDisk(effModelHome)
   const text = String(prompt || promptForNew || '').trim()
   if (!text) return { ok: false, reason: 'empty_prompt' }
   if (signal?.aborted) return { ok: false, reason: 'aborted' }
@@ -908,10 +882,10 @@ export async function sendTraePrompt ({
     if (!st.ok) return { ok: false, reason: st.reason || 'trae_not_running', hint: st.hint || '' }
   }
   if (signal?.aborted) return { ok: false, reason: 'aborted' }
-  const target = pickSoloTarget(await cdpList(port))
-  if (!target) return { ok: false, reason: 'no_solo_target' }
 
   return withLock(async () => {
+    const target = pickSoloTarget(await cdpList(port))
+    if (!target) return { ok: false, reason: 'no_solo_target' }
     const cdp = connectCdp(cdpTargetWsUrl(target, port))
     try {
       await cdp.ready
@@ -922,7 +896,7 @@ export async function sendTraePrompt ({
 
       // 记录切走前当前 Trae 对话的标题，方便以后切回原 DSH 会话
       if (activeConvKey && activeConvKey !== convKey) {
-        rememberConvTitle(activeConvKey, await cdp.evaluate('document.title').catch(() => ''))
+        await rememberConvTitle(activeConvKey, await cdp.evaluate('document.title').catch(() => ''), effModelHome)
       }
       const isNewConvOnUi = !convKey || convKey !== activeConvKey
 
@@ -931,6 +905,7 @@ export async function sendTraePrompt ({
       if ((newChat || (convKey && isNewConvOnUi)) && pre.busy) {
         log(`[trae-cdp] 新建会话前检测到 Trae 正忙（${pre.reason}），先停止当前任务`)
         await abortTraeTaskOnCdp(cdp, { log })
+        pre = classifyTraeState(await readUiState(cdp))
       } else if (!newChat && pre.busy && busyWaitMs > 0) {
         const waitDeadline = Date.now() + busyWaitMs
         log(`[trae-cdp] 发送前检测到 Trae 正忙（${pre.reason}），最多等待 ${Math.round(busyWaitMs / 1000)}s 其自然结束`)
@@ -951,21 +926,25 @@ export async function sendTraePrompt ({
       if (convKey && useNewChat && convBindings.has(convKey)) {
         const boundTitle = convBindings.get(convKey)?.title || ''
         if (boundTitle) {
+          activeConvKey = ''
           const sw = await switchToTraeTaskOnCdp(cdp, boundTitle, signal)
           if (sw.reason === 'aborted' || isAborted()) return { ok: false, reason: 'aborted' }
           if (sw.ok) {
+            activeConvKey = convKey
             useNewChat = false
             log(`[trae-cdp] 已切回该 DSH 会话此前对应的 Trae 对话：${boundTitle}`)
           }
         }
       }
       if (useNewChat) {
+        activeConvKey = ''
         const nc = await newChatOnCdp(cdp, signal)
         if (nc.reason === 'aborted' || isAborted()) return { ok: false, reason: 'aborted' }
         if (!nc.ok) {
           log(`[trae-cdp] 新建对话失败（${nc.reason}），为避免污染已有对话本次不发送`)
           return { ok: false, reason: nc.reason || 'new_chat_failed', target: target.url }
         }
+        if (convKey) activeConvKey = convKey
         log('[trae-cdp] 已在 Trae 新建干净对话视图')
       }
       const sendText = String((useNewChat && promptForNew) ? promptForNew : prompt).trim()
@@ -1068,9 +1047,19 @@ export async function sendTraePrompt ({
 
       const deadline = Date.now() + timeoutMs
       let last = ''
+      let streamed = ''
       let stable = 0
       let emptyIdleRounds = 0
+      let approvalSince = 0
       let lastAnsVisCheckAt = Date.now()
+      const emitDelta = (fullBody) => {
+        if (typeof onDelta !== 'function' || !fullBody) return
+        if (fullBody.length > streamed.length && fullBody.startsWith(streamed)) {
+          const piece = fullBody.slice(streamed.length)
+          streamed = fullBody
+          try { onDelta(piece, fullBody) } catch { /* ignore listener errors */ }
+        }
+      }
       while (Date.now() < deadline) {
         if (Date.now() - lastAnsVisCheckAt > 6000) {
           lastAnsVisCheckAt = Date.now()
@@ -1078,16 +1067,27 @@ export async function sendTraePrompt ({
         }
         if (!(await sleepAbort(POLL_INTERVAL_MS, signal))) {
           await abortTraeTaskOnCdp(cdp, { log })
-          return { ok: false, reason: 'aborted' }
+          return { ok: false, reason: 'aborted', streamed }
         }
         beat()
         if (isAborted()) {
           await abortTraeTaskOnCdp(cdp, { log })
-          return { ok: false, reason: 'aborted' }
+          return { ok: false, reason: 'aborted', streamed }
         }
         const st = await readUiState(cdp)
         const ans = (await cdp.evaluate(readAnswer).catch(() => null)) || { found: false, body: '', thinking: false }
         const cls = classifyTraeState(st)
+        // Trae 停在「等待审批 / 等待确认」时主动停止并早退，避免干等 180s 超时
+        if (cls.approval) {
+          if (!approvalSince) approvalSince = Date.now()
+          if (Date.now() - approvalSince >= TRAE_APPROVAL_ABORT_MS) {
+            log?.('[trae-cdp] 检测到 Trae 停在等待审批/确认状态，已停止当前任务并早退，避免干等超时')
+            await abortTraeTaskOnCdp(cdp, { log })
+            return { ok: false, reason: 'waiting_approval', streamed, statusText: st?.approvalText || (Array.isArray(st?.statusTexts) ? st.statusTexts.join(' | ') : ''), target: target.url }
+          }
+        } else {
+          approvalSince = 0
+        }
         const body = String(ans.body || '')
         const busyNow = cls.running || ans.thinking === true
         if (!body) {
@@ -1098,7 +1098,7 @@ export async function sendTraePrompt ({
             if (emptyIdleRounds >= 16) {
               log('[trae-cdp] 发送后长时间无正文且已恢复空闲，按未被执行处理')
               await abortTraeTaskOnCdp(cdp, { log })
-              return { ok: false, reason: 'send_not_confirmed', target: target.url }
+              return { ok: false, reason: 'send_not_confirmed', streamed, target: target.url }
             }
           } else {
             emptyIdleRounds = 0
@@ -1106,14 +1106,15 @@ export async function sendTraePrompt ({
           continue
         }
         emptyIdleRounds = 0
+        emitDelta(body)
         if (body === last && !busyNow) {
           stable++
           if (stable >= STABLE_ROUNDS) {
             if (convKey) {
               activeConvKey = convKey
-              rememberConvTitle(convKey, await cdp.evaluate('document.title').catch(() => ''))
+              await rememberConvTitle(convKey, await cdp.evaluate('document.title').catch(() => ''), effModelHome)
             }
-            return { ok: true, text: body, target: target.url }
+            return { ok: true, text: body, streamed, target: target.url }
           }
         } else {
           stable = 0
@@ -1125,146 +1126,64 @@ export async function sendTraePrompt ({
       if (last) {
         if (convKey) {
           activeConvKey = convKey
-          rememberConvTitle(convKey, await cdp.evaluate('document.title').catch(() => ''))
+          await rememberConvTitle(convKey, await cdp.evaluate('document.title').catch(() => ''), effModelHome)
         }
-        return { ok: true, text: last, target: target.url, truncated: true }
+        return { ok: true, text: last, streamed, target: target.url, truncated: true }
       }
-      return { ok: false, reason: 'timeout_no_reply', target: target.url }
+      return { ok: false, reason: 'timeout_no_reply', streamed, target: target.url }
     } finally {
       cdp.close()
     }
-  })
+  }, signal)
 }
 
 // ---------------------------------------------------------------------------
-// OpenAI 兼容适配器
+// OpenAI 兼容适配器（复用 cdp-bridge-common.js）
 // ---------------------------------------------------------------------------
-function stripAcpTags (text) {
-  return String(text || '').replace(/<acp\b[^>]*>[\s\S]*?<\/acp>/g, '').replace(/<\/acp>/g, '').trim()
-}
+const MAX_TRAE_SYS_CHARS = 2400
+const TRAE_TEXT_BRIDGE_NOTE = '当前通过纯文本桥接问答，你没有 DSH 的本地文件、终端或文档工具；请勿调用自身工具或执行修改，直接用文字回答。'
 
-function messageText (m) {
-  let content = m?.content
-  if (Array.isArray(content)) content = content.map((c) => (typeof c === 'string' ? c : c?.text || '')).join('')
-  return stripAcpTags(String(content || ''))
+/**
+ * 精简注入 Trae 的系统提示词（委托 cdp-bridge-common.js）。
+ */
+export function sanitizeTraeSystemText (raw) {
+  return sanitizeCdpSystemText(raw, { bridgeNote: TRAE_TEXT_BRIDGE_NOTE, maxChars: MAX_TRAE_SYS_CHARS })
 }
 
 // 计算本轮应发给 Trae 的文本与是否新建会话：
-// - 首轮（无 assistant 历史）：带【系统】指令 + 用户消息，并在 Trae 新建会话；
+// - 首轮（无 assistant 历史）：带精简【系统】指令 + 用户消息，并在 Trae 新建会话；
 // - 后续轮次：Trae 会话本身已有上下文，只发「最后一条 assistant 之后」的增量消息，避免每轮重复整段系统提示与历史。
-export function buildTraeTurnPrompt (messages) {
-  const list = Array.isArray(messages) ? messages : []
-  let lastAssistant = -1
-  for (let i = list.length - 1; i >= 0; i--) {
-    if (String(list[i]?.role || '') === 'assistant') { lastAssistant = i; break }
-  }
-  const isFirstTurn = lastAssistant < 0
-  const slice = isFirstTurn ? list : list.slice(lastAssistant + 1)
-  const parts = []
-  for (const m of slice) {
-    const role = String(m?.role || 'user')
-    const c = messageText(m)
-    if (!c) continue
-    if (role === 'system') {
-      if (isFirstTurn) parts.push(`【系统】\n${c}`)
-    } else if (role === 'assistant') {
-      if (isFirstTurn) parts.push(`【助手】\n${c}`)
-    } else {
-      parts.push(c)
-    }
-  }
-  let prompt = parts.join('\n\n').trim()
-  if (!prompt && !isFirstTurn) {
-    const lastUser = [...list].reverse().find((m) => String(m?.role || '') === 'user')
-    prompt = messageText(lastUser)
-  }
-  return { prompt, isFirstTurn }
-}
-
-function messagesToPrompt (messages) {
-  return buildTraeTurnPrompt(messages).prompt
+export function buildTraeTurnPrompt (messages, opts = {}) {
+  return buildCdpTurnPrompt(messages, { sanitizeSystem: sanitizeTraeSystemText, stripAcp: true, ...opts })
 }
 
 // 稳定的 DSH 会话标识：优先用请求显式会话字段，再叠加「首条非空用户消息」指纹。
-// 即便某轮历史里已经带 assistant 消息（如续跑、预置回复、工具调用记录），同一 DSH 会话仍得到同一 convKey，
-// 不会误判为“老会话”而塞进 Trae 当前打开的对话。
 export function deriveTraeConvKey (messages, payload = {}) {
-  const list = Array.isArray(messages) ? messages : []
-  const firstUser = list.find((m) => String(m?.role || '') === 'user' && messageText(m))
-  const firstText = messageText(firstUser || list[0]).slice(0, 600)
-  const explicit = String(
-    payload?.session_id || payload?.sessionId || payload?.conversation_id || payload?.prompt_cache_key ||
-    payload?.metadata?.session_id || payload?.user || ''
-  ).trim()
-  const h = createHash('sha1').update(`${explicit}|${firstText}`).digest('hex').slice(0, 20)
-  return `conv_${h}`
+  return deriveCdpConvKey(messages, payload, { stripAcp: true })
 }
 
-// 新建 Trae 对话时要发的完整上下文：系统规则 + 用户消息（最近几条用户消息兜底，确保新对话拿到完整指令与问题）。
-export function buildTraeNewChatPrompt (messages) {
-  const list = Array.isArray(messages) ? messages : []
-  const parts = []
-  for (const m of list) {
-    if (String(m?.role || '') === 'system') {
-      const c = messageText(m)
-      if (c) parts.push(`【系统】\n${c}`)
-    }
-  }
-  const users = list.filter((m) => String(m?.role || '') === 'user').map((m) => messageText(m)).filter(Boolean)
-  const lastUsers = users.slice(-6)
-  parts.push(...lastUsers)
-  return parts.join('\n\n').trim() || messagesToPrompt(list)
+// 新建 Trae 对话时要发的完整上下文：精简后的系统规则 + 用户消息（最近几条用户消息兜底）。
+export function buildTraeNewChatPrompt (messages, opts = {}) {
+  return buildCdpNewChatPrompt(messages, { sanitizeSystem: sanitizeTraeSystemText, stripAcp: true, ...opts })
 }
 
-// 识别 DSH 的「生成会话标题」旁路请求，直接本地生成标题返回，绝不占用/新建 Trae 对话（否则会抢走或污染主对话）。
+// 识别 DSH 的「生成会话标题」旁路请求，直接本地生成标题返回，绝不占用/新建 Trae 对话。
 export function detectTitleGeneration (messages) {
-  const list = Array.isArray(messages) ? messages : []
-  const sysText = list.filter((m) => String(m?.role || '') === 'system').map((m) => messageText(m)).join('\n')
-  const sysPat = /generate.{0,40}\btitle\b|\btitle\b.{0,24}(session|conversation|chat)|生成.{0,8}标题|对话.{0,4}标题|会话.{0,4}标题/i
-  if (sysText && sysPat.test(sysText)) return true
-  const lastUser = [...list].reverse().find((m) => String(m?.role || '') === 'user')
-  const u = messageText(lastUser || {})
-  return u.length > 0 && u.length < 200 && /^(请)?(为|给)?(上述|当前|这段|以下)?(对话|会话|聊天内容).{0,12}(生成|起|拟).{0,6}(标题|名字)|^generate a (short )?title (for|of)/i.test(u)
+  return detectCdpTitleGeneration(messages, { stripAcp: true })
 }
 
 function deriveLocalTitle (messages) {
-  const list = Array.isArray(messages) ? messages : []
-  const users = list.filter((m) => String(m?.role || '') === 'user').map((m) => messageText(m)).filter(Boolean)
-  let raw = users.find((u) => !/标题|title/i.test(u.slice(0, 30))) || users[users.length - 1] || '新对话'
-  raw = raw.replace(/<[^>]+>/g, ' ').replace(/生成.{0,8}标题[\s\S]*$/g, '').replace(/请.*标题/g, '').replace(/\s+/g, ' ').trim()
-  if (!raw) raw = '新对话'
-  return raw.slice(0, 24)
+  return deriveCdpLocalTitle(messages, { stripAcp: true })
 }
 
-function writeChatTextResponse (res, write, modelName, stream, text) {
-  const id = `chatcmpl-${randomUUID().replace(/-/g, '').slice(0, 24)}`
-  const created = Math.floor(Date.now() / 1000)
-  const content = String(text || '')
-  if (stream === true) {
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-    })
-    const chunk = (delta, finish = null) => `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created, model: modelName, choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`
-    res.write(chunk({ role: 'assistant', content: '' }))
-    const lines = content.split('\n')
-    for (let i = 0; i < lines.length; i++) {
-      res.write(chunk({ content: lines[i] + (i < lines.length - 1 ? '\n' : '') }))
-    }
-    res.write(chunk({}, 'stop'))
-    res.write('data: [DONE]\n\n')
-    res.end()
-    return
-  }
-  return write(res, 200, {
-    id,
-    object: 'chat.completion',
-    created,
-    model: modelName,
-    choices: [{ index: 0, message: { role: 'assistant', content }, finish_reason: 'stop' }],
-    usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 },
-  })
+/** 识别强制依赖工具调用的请求（避免把纯问答误拦）。 */
+export function detectUnsupportedToolRequest (payload) {
+  return detectUnsupportedCdpToolRequest(payload)
+}
+
+/** 轻量本地估算 Token 数（供 stats.json 与 request-trace 统计使用）。 */
+export function estimateTraeTokens (text) {
+  return estimateCdpTokens(text)
 }
 
 export const serve = serveTraeCdpChat
@@ -1280,14 +1199,30 @@ export async function serveTraeCdpChat ({ payload, entry, res, writeJson, signal
   const logFn = typeof log === 'function' ? log : (m) => { try { process.stderr.write(String(m) + '\n') } catch { /* ignore */ } }
   const cred = entry?.adapter?.credentials || {}
   const port = Number(cred.port || entry?.adapter?.port || TRAE_CDP_DEFAULT_PORT)
+  const modelHome = String(entry?.adapter?.modelHome || cred.modelHome || '').trim()
   const modelName = String(payload?.model || entry?.name || 'trae-cdp')
   if (detectTitleGeneration(payload?.messages)) {
     if (signal?.aborted || res?.writableEnded) return
     return writeChatTextResponse(res, write, modelName, payload?.stream, deriveLocalTitle(payload?.messages))
   }
-
-  const { prompt } = buildTraeTurnPrompt(payload?.messages)
-  const promptForNew = buildTraeNewChatPrompt(payload?.messages)
+  const emulateTools = entry?.adapter?.emulateTools === true
+  const toolCheck = validateEmulatedToolRequest(payload, { emulateTools })
+  if (toolCheck.unsupported) {
+    return safeWrite(400, {
+      error: {
+        message: `Trae CDP 通道仅支持纯文本对话，不支持工具调用请求（${toolCheck.reason}）。请在双模型编排或 smart/* 路由中改用支持工具调用的 API / 直连模型。`,
+        type: 'invalid_request_error',
+        code: 'tools_not_supported',
+      },
+    })
+  }
+  const hasActiveTools = emulateTools && payload?.tool_choice !== 'none' && (
+    (toolCheck.normTools?.length || 0) > 0 ||
+    (Array.isArray(payload?.messages) && payload.messages.some((m) => m?.role === 'tool' || (m?.role === 'assistant' && Array.isArray(m?.tool_calls) && m.tool_calls.length > 0)))
+  )
+  const promptOpts = hasActiveTools ? { emulateTools: true, tools: payload?.tools, toolChoice: payload?.tool_choice } : {}
+  const { prompt } = buildTraeTurnPrompt(payload?.messages, promptOpts)
+  const promptForNew = buildTraeNewChatPrompt(payload?.messages, promptOpts)
   const convKey = deriveTraeConvKey(payload?.messages, payload)
   if (!prompt) return write(res, 400, { error: { message: '空消息', type: 'invalid_request_error' } })
   if (signal?.aborted) return write(res, 499, { error: { message: 'aborted', type: 'aborted' } })
@@ -1297,24 +1232,48 @@ export async function serveTraeCdpChat ({ payload, entry, res, writeJson, signal
   // 裸通道名（trae-cdp / entry.name）或跟随别名 trae-solo → 不切模型，沿用 Trae 界面当前模型
   const channelAlias = String(entry?.name || 'trae-cdp')
   if (wantModel === channelAlias || wantModel === 'trae-cdp' || wantModel === TRAE_SOLO_ALIAS) wantModel = ''
+  const sse = payload?.stream === true ? makeChatSseWriter(res, modelName) : null
+  const deltaFilter = (sse && hasActiveTools)
+    ? createToolAwareDeltaFilter((cleanPiece) => { try { touch?.() } catch { /* ignore */ } sse.writeDelta(cleanPiece) })
+    : null
   // 按 convKey 绑定 DSH 会话 ↔ Trae 对话：新 DSH 会话必开新 Trae 对话（即使历史里已带 assistant 消息）；
   // 同一 DSH 会话的后续轮次只发增量用户消息，沿用同一 Trae 对话。
   let result
   try {
-    result = await sendTraePrompt({ prompt, promptForNew, convKey, model: wantModel, port, log: logFn, newChat: false, signal, touch })
+    result = await sendTraePrompt({
+      prompt,
+      promptForNew,
+      convKey,
+      model: wantModel,
+      modelHome,
+      port,
+      log: logFn,
+      newChat: false,
+      signal,
+      touch,
+      onDelta: sse
+        ? (deltaFilter ? (_piece, fullBody) => deltaFilter.push(fullBody) : (piece) => { try { touch?.() } catch { /* ignore */ } sse.writeDelta(piece) })
+        : undefined,
+    })
   } catch (e) {
+    if (sse?.started) { sse.abort(); return }
     if (e?.name === 'AbortError' || signal?.aborted) {
       return safeWrite(499, { error: { message: '请求已取消（已在 Trae 中停止生成）', type: 'aborted' } })
     }
     return safeWrite(502, { error: { message: `Trae CDP 桥失败：${safeErr(e)}`, type: 'upstream_error' } })
   }
   if (!result.ok && (result.reason === 'aborted' || signal?.aborted)) {
+    if (sse?.started) { sse.abort(); return }
     return safeWrite(499, { error: { message: '请求已取消（已在 Trae 中停止生成）', type: 'aborted' } })
   }
   if (!result.ok) {
+    if (sse?.started) { sse.abort(); return }
     const modelFailReasons = ['model_not_in_list', 'model_not_selectable', 'model_trigger_not_found', 'model_dropdown_open_timeout', 'model_dropdown_failed', 'switch_unconfirmed']
     if (modelFailReasons.includes(result.reason)) {
       return safeWrite(400, { error: { message: `切换 Trae 模型失败：${result.modelError || result.reason}（模型 ${wantModel || TRAE_SOLO_ALIAS}）`, type: 'invalid_request_error', code: result.reason } })
+    }
+    if (result.reason === 'waiting_approval') {
+      return safeWrite(503, { error: { message: 'Trae 停在「等待审批 / 等待确认」状态（可能被系统指令诱导调用了 Trae 自身工具），已主动停止任务避免干等超时。请切到非手动审批或纯聊天模式，或在编排中换用支持工具调用的 API / 直连模型。', type: 'bridge_waiting_approval', code: result.reason } })
     }
     if (result.reason === 'trae_busy' || result.reason === 'queued_unexpectedly') {
       return safeWrite(503, { error: { message: 'Trae 当前正忙（仍有任务在运行或存在「等待发送」的消息）。为避免新消息被排入等待队列，本次未提交；请稍后重试，或先在 Trae 中停止当前任务。', type: 'bridge_busy', code: result.reason } })
@@ -1332,9 +1291,26 @@ export async function serveTraeCdpChat ({ payload, entry, res, writeJson, signal
     const hint = result.hint ? `（${result.hint}）` : ''
     return safeWrite(503, { error: { message: `Trae CDP 桥不可用：${bridgeReasonText[result.reason] || result.reason}${hint}`, type: 'bridge_unavailable' } })
   }
-  if (signal?.aborted || res?.writableEnded) return
-
-  return writeChatTextResponse(res, write, modelName, payload?.stream, result.text)
+  if (signal?.aborted || res?.writableEnded) {
+    if (sse?.started) sse.abort()
+    return
+  }
+  const promptTokens = estimateTraeTokens(prompt)
+  const completionTokens = estimateTraeTokens(result.text)
+  const usage = { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens }
+  const parsedTools = hasActiveTools ? parseEmulatedToolCalls(result.text, toolCheck.allowedNames) : { toolCalls: [], content: String(result.text || '') }
+  const hasCalls = parsedTools.toolCalls.length > 0
+  const finishReason = result.truncated ? 'length' : null
+  if (sse) {
+    const finalText = hasCalls ? parsedTools.content : String(result.text || '')
+    const already = deltaFilter ? deltaFilter.getStreamedContent() : String(result.streamed || '')
+    const remaining = !already
+      ? finalText
+      : (finalText.startsWith(already) ? finalText.slice(already.length) : '')
+    sse.finish({ remaining, toolCalls: hasCalls ? parsedTools.toolCalls : null, usage, finishReason })
+    return
+  }
+  return writeChatTextResponse(res, write, modelName, false, hasCalls ? parsedTools.content : result.text, usage, null, hasCalls ? parsedTools.toolCalls : null, finishReason)
 }
 
 // ---------------------------------------------------------------------------
@@ -1429,11 +1405,12 @@ export async function buildTraeCdpEntries (ctx = {}) {
     modelMeta[m.name] = {
       name: m.name,
       ...(m.rate ? { creditDisplay: m.rate } : {}),
-      ...(num > 0 ? { creditMultiplier: num } : {}),
+      ...(num !== null ? { creditMultiplier: num } : {}),
     }
   }
 
   const selArr = (cfg.dshModels && Array.isArray(cfg.dshModels['trae-cdp'])) ? cfg.dshModels['trae-cdp'] : null
+  if (Array.isArray(selArr) && selArr.length === 0) return []
   let models = []
   if (selArr && selArr.length) {
     try {
@@ -1473,6 +1450,8 @@ export async function buildTraeCdpEntries (ctx = {}) {
     adapter: {
       serve,
       port,
+      emulateTools: cfg.traeCdpEmulateTools === true,
+      modelHome: isolated && !explicitEnable ? '' : modelHome,
       credentials: { port },
     },
   }]

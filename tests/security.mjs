@@ -32,3 +32,4 @@ try {
   t('reuse key to lookalike host rejected -> '+r8.status+' '+JSON.stringify(r8.body?.error?.code||r8.body), r8.status===400)
 } finally { rmSync(home,{recursive:true,force:true}); rmSync(dsh,{recursive:true,force:true}) }
 console.log(`RESULT: pass ${pass} / fail ${fail}`)
+process.exitCode = fail > 0 ? 1 : 0

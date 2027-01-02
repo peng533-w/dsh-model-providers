@@ -12,7 +12,7 @@
 
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { spawn } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -159,7 +159,12 @@ export function writeRaccoonDesktopAuthAtomic (filePath, nextTokens, opts = {}) 
     mkdirSync(dirname(filePath), { recursive: true })
     const tmpPath = `${filePath}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
     writeFileSync(tmpPath, JSON.stringify(ordered, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 })
-    renameSync(tmpPath, filePath)
+    try {
+      renameSync(tmpPath, filePath)
+    } catch (err) {
+      try { unlinkSync(tmpPath) } catch { /* ignore */ }
+      throw err
+    }
     return true
   } catch {
     return false
@@ -444,7 +449,12 @@ function persistRotatedSlot (modelHome, slotId, rotated) {
     slot.verifiedAt = new Date().toISOString()
     const tmp = `${p}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
     writeFileSync(tmp, JSON.stringify(doc, null, 2), { encoding: 'utf8', mode: 0o600 })
-    renameSync(tmp, p)
+    try {
+      renameSync(tmp, p)
+    } catch (err) {
+      try { unlinkSync(tmp) } catch { /* ignore */ }
+      throw err
+    }
   } catch { /* ignore */ }
 }
 
@@ -582,30 +592,39 @@ async function pipeUpstreamResponse (upstream, res, wantStream, touch) {
     const reader = upstream.body.getReader()
     const decoder = new TextDecoder()
     let tail = ''
+    let reachedDone = false
     try {
       while (true) {
+        if (res.writableEnded || res.destroyed) break
         const { done, value } = await reader.read()
-        if (done) break
+        if (done) { reachedDone = true; break }
         touch?.()
         const chunk = Buffer.from(value)
-        res.write(chunk)
+        if (!res.writableEnded && !res.destroyed) res.write(chunk)
         tail = (tail + decoder.decode(value, { stream: true })).slice(-256)
       }
-      if (!/\[DONE\]/.test(tail)) {
+      if (!/\[DONE\]/.test(tail) && !res.writableEnded && !res.destroyed) {
         res.write('data: [DONE]\n\n')
       }
     } finally {
+      if (!reachedDone) {
+        try { await reader.cancel() } catch { /* ignore */ }
+      }
       try { reader.releaseLock() } catch { /* ignore */ }
-      res.end()
+      if (!res.writableEnded && !res.destroyed) {
+        try { res.end() } catch { /* ignore */ }
+      }
     }
     return
   }
   const text = await upstream.text().catch(() => '')
-  res.writeHead(upstream.status, {
-    'Content-Type': ct || 'application/json; charset=utf-8',
-    'Cache-Control': 'no-store',
-  })
-  res.end(text)
+  if (!res.writableEnded && !res.destroyed) {
+    res.writeHead(upstream.status, {
+      'Content-Type': ct || 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    })
+    res.end(text)
+  }
 }
 
 export async function serveXiaohuanxiongChat ({ payload, entry, res, writeJson, log, signal, touch, fetchImpl = fetch, refresher = sharedRefresher, now = () => Date.now() }) {
@@ -615,11 +634,21 @@ export async function serveXiaohuanxiongChat ({ payload, entry, res, writeJson, 
   const writeBackDesktop = creds.writeBackDesktop !== false
 
   const pool = Array.isArray(creds.accounts) && creds.accounts.length
-    ? creds.accounts.map((a) => ({ ...a }))
-    : (entry?.key ? [{ source: 'snapshot', accountKey: 'xhx-default', accessToken: entry.key, refreshToken: '' }] : [])
+    ? creds.accounts.map((a) => ({ orig: a, ...a }))
+    : (entry?.key ? [{ orig: null, source: 'snapshot', accountKey: 'xhx-default', accessToken: entry.key, refreshToken: '' }] : [])
+
+  const syncAccountToMemory = (acc) => {
+    const orig = acc?.orig
+    if (!orig || typeof orig !== 'object') return
+    try {
+      if (acc.accessToken) orig.accessToken = acc.accessToken
+      if (acc.refreshToken) orig.refreshToken = acc.refreshToken
+      if (acc.expiresAtMs != null) orig.expiresAtMs = acc.expiresAtMs
+    } catch { /* ignore frozen credential object */ }
+  }
 
   // 若存在桌面 auth.json 且非隔离路径，热重读最新令牌（跟随客户端刷新）
-  if (!isIsolatedDir(modelHome)) {
+  if (modelHome && !isIsolatedDir(modelHome)) {
     const desk = pool.find((a) => a.source === 'desktop')
     if (desk) {
       const freshDesk = readRaccoonDesktopAuth({ authFilePath: desk.authFilePath || '' })
@@ -627,6 +656,7 @@ export async function serveXiaohuanxiongChat ({ payload, entry, res, writeJson, 
         desk.accessToken = freshDesk.accessToken
         if (freshDesk.refreshToken) desk.refreshToken = freshDesk.refreshToken
         desk.expiresAtMs = freshDesk.expiresAtMs
+        syncAccountToMemory(desk)
       }
     }
   }
@@ -650,7 +680,11 @@ export async function serveXiaohuanxiongChat ({ payload, entry, res, writeJson, 
   for (let i = 0; i < ordered.length; i += 1) {
     let acc = ordered[i]
     try {
-      acc = await ensureFreshRaccoonAccount(acc, refreshCtx)
+      const fresh = await ensureFreshRaccoonAccount(acc, refreshCtx)
+      if (fresh !== acc) {
+        acc = { ...fresh, orig: acc.orig }
+        syncAccountToMemory(acc)
+      }
     } catch (e) {
       lastStatus = e?.code === 'refresh_cooldown' ? 429 : 401
       lastMsg = String(e?.message || e)
@@ -662,60 +696,92 @@ export async function serveXiaohuanxiongChat ({ payload, entry, res, writeJson, 
         ...(acc.orgCode ? { 'X-Org-Code': acc.orgCode } : {}),
         ...(wantStream ? { Accept: 'text/event-stream, application/json' } : {}),
       })
-      let upstream
+      const sigCtrl = (() => {
+        if (!signal) return { signal: AbortSignal.timeout(CHAT_TIMEOUT_MS), cleanup () {} }
+        if (typeof AbortSignal.any === 'function') {
+          return { signal: AbortSignal.any([signal, AbortSignal.timeout(CHAT_TIMEOUT_MS)]), cleanup () {} }
+        }
+        const ac = new AbortController()
+        const timer = setTimeout(() => ac.abort(new Error('raccoon_timeout')), CHAT_TIMEOUT_MS)
+        timer.unref?.()
+        const onAbort = () => ac.abort(signal.reason)
+        if (signal.aborted) onAbort()
+        else signal.addEventListener?.('abort', onAbort, { once: true })
+        return {
+          signal: ac.signal,
+          cleanup () {
+            clearTimeout(timer)
+            signal.removeEventListener?.('abort', onAbort)
+          },
+        }
+      })()
       try {
-        const mergedSignal = signal
-          ? AbortSignal.any([signal, AbortSignal.timeout(CHAT_TIMEOUT_MS)])
-          : AbortSignal.timeout(CHAT_TIMEOUT_MS)
-        upstream = await fetchImpl(`${llmBase}/chat/completions`, {
-          method: 'POST',
-          headers: reqHeaders,
-          body: bodyStr,
-          signal: mergedSignal,
-        })
-      } catch (e) {
-        if (signal?.aborted) return undefined
-        lastStatus = 502
-        lastMsg = String(e?.message || e)
-        break
-      }
-
-      // 401：单飞刷新一次并原地重试
-      if (upstream.status === 401 && authTry === 0 && acc.refreshToken) {
-        log?.(`账号 ${acc.accountKey} 返回 401，尝试单飞刷新令牌…`)
+        let upstream
         try {
-          acc = await ensureFreshRaccoonAccount(acc, refreshCtx, { forceRefresh: true })
-          continue
+          upstream = await fetchImpl(`${llmBase}/chat/completions`, {
+            method: 'POST',
+            headers: reqHeaders,
+            body: bodyStr,
+            signal: sigCtrl.signal,
+          })
         } catch (e) {
-          lastStatus = 401
+          if (signal?.aborted) return undefined
+          lastStatus = 502
           lastMsg = String(e?.message || e)
           break
         }
-      }
 
-      // 429：冷却当前账号并立刻切下一个账号
-      if (upstream.status === 429) {
-        const waitMs = parseRetryAfterMs(upstream)
-        rateLimitUntil.set(acc.accountKey, now() + waitMs)
+        // 401：单飞刷新一次并原地重试
+        if (upstream.status === 401 && authTry === 0 && acc.refreshToken) {
+          try { await upstream.body?.cancel?.() } catch { /* ignore */ }
+          log?.(`账号 ${acc.accountKey} 返回 401，尝试单飞刷新令牌…`)
+          try {
+            const fresh = await ensureFreshRaccoonAccount(acc, refreshCtx, { forceRefresh: true })
+            acc = { ...fresh, orig: acc.orig }
+            syncAccountToMemory(acc)
+            continue
+          } catch (e) {
+            lastStatus = 401
+            lastMsg = String(e?.message || e)
+            break
+          }
+        }
+
+        // 429：冷却当前账号并立刻切下一个账号
+        if (upstream.status === 429) {
+          const waitMs = parseRetryAfterMs(upstream)
+          rateLimitUntil.set(acc.accountKey, now() + waitMs)
+          const errText = await upstream.text().catch(() => '')
+          lastStatus = 429
+          lastMsg = `商汤小浣熊限流（429）：${errText.slice(0, 160) || '请求过快'}`
+          log?.(`账号 ${acc.accountKey} 触发 429，冷却 ${Math.round(waitMs / 1000)}s 并切换下一账号`)
+          break
+        }
+
+        // 2xx 或其他业务状态直接透出
+        if (upstream.ok) {
+          try {
+            await pipeUpstreamResponse(upstream, res, wantStream, touch)
+          } catch (e) {
+            if (!res.headersSent) {
+              return writeJson(res, 502, { error: { message: String(e?.message || e), type: 'upstream_error' } })
+            }
+            if (!res.writableEnded && !res.destroyed) {
+              try { res.end() } catch { /* ignore */ }
+            }
+          }
+          return undefined
+        }
+
         const errText = await upstream.text().catch(() => '')
-        lastStatus = 429
-        lastMsg = `商汤小浣熊限流（429）：${errText.slice(0, 160) || '请求过快'}`
-        log?.(`账号 ${acc.accountKey} 触发 429，冷却 ${Math.round(waitMs / 1000)}s 并切换下一账号`)
-        break
+        lastStatus = upstream.status || 502
+        lastMsg = errText.slice(0, 300) || `HTTP ${lastStatus}`
+        // 如果是 HTTP 200 以外的鉴权错误且有其他账号，继续尝试下一账号；否则最后统一写回
+        if (upstream.status === 401 || upstream.status === 403 || upstream.status >= 500) break
+        return writeJson(res, lastStatus, { error: { message: lastMsg, type: 'upstream_error' } })
+      } finally {
+        sigCtrl.cleanup()
       }
-
-      // 2xx 或其他业务状态直接透出
-      if (upstream.ok) {
-        await pipeUpstreamResponse(upstream, res, wantStream, touch)
-        return undefined
-      }
-
-      const errText = await upstream.text().catch(() => '')
-      lastStatus = upstream.status || 502
-      lastMsg = errText.slice(0, 300) || `HTTP ${lastStatus}`
-      // 如果是 HTTP 200 以外的鉴权错误且有其他账号，继续尝试下一账号；否则最后统一写回
-      if (upstream.status === 401 || upstream.status === 403 || upstream.status >= 500) break
-      return writeJson(res, lastStatus, { error: { message: lastMsg, type: 'upstream_error' } })
     }
   }
 
@@ -785,6 +851,7 @@ export function createRaccoonWebLogin (deps = {}) {
   let expectedState = ''
   let targetSlot = ''
   let saveCallback = null
+  let generation = 0
   let current = {
     running: false,
     phase: 'idle',
@@ -808,7 +875,8 @@ export function createRaccoonWebLogin (deps = {}) {
     return { ...current }
   }
 
-  const redeemCode = async (code) => {
+  const redeemCode = async (code, gen) => {
+    if (gen !== generation) return { ...current }
     current = { ...current, phase: 'exchanging', message: '正在交换访问令牌…' }
     try {
       const r = await fetchImpl(`${authBase}/login_with_authorization_code`, {
@@ -817,20 +885,27 @@ export function createRaccoonWebLogin (deps = {}) {
         body: JSON.stringify({ authorization_code: code }),
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       })
+      if (gen !== generation) return { ...current }
       const text = await r.text().catch(() => '')
       let json = null
       try { json = text ? JSON.parse(text) : null } catch { json = null }
       if (!r.ok || (json?.code != null && Number(json.code) !== 0)) {
+        if (gen !== generation) return { ...current }
         return setError('exchange_failed', json?.message || `换取令牌失败（HTTP ${r.status}）`)
       }
       const data = isObject(json?.data) ? json.data : {}
       const accessToken = stripBearer(data.access_token || '')
       const refreshToken = stripBearer(data.refresh_token || '')
-      if (!accessToken) return setError('exchange_failed', '上游响应缺少 access_token')
+      if (!accessToken) {
+        if (gen !== generation) return { ...current }
+        return setError('exchange_failed', '上游响应缺少 access_token')
+      }
 
       current = { ...current, phase: 'validating', message: '正在校验模型目录…' }
       await fetchRaccoonCatalog(accessToken, { fetchImpl, llmBase })
+      if (gen !== generation) return { ...current }
       const user = await fetchRaccoonUserInfo(accessToken, { fetchImpl, authBase }).catch(() => ({}))
+      if (gen !== generation) return { ...current }
       const claims = decodeRaccoonJwt(accessToken) || {}
       const nickname = user.nickname || claims.name || '商汤小浣熊账号'
       if (typeof saveCallback === 'function') {
@@ -843,6 +918,7 @@ export function createRaccoonWebLogin (deps = {}) {
           orgName: user.orgName || '',
         })
       }
+      if (gen !== generation) return { ...current }
       current = {
         running: false,
         phase: 'done',
@@ -855,6 +931,7 @@ export function createRaccoonWebLogin (deps = {}) {
       }
       return { ...current }
     } catch (e) {
+      if (gen !== generation) return { ...current }
       return setError('login_failed', String(e?.message || e))
     }
   }
@@ -862,12 +939,14 @@ export function createRaccoonWebLogin (deps = {}) {
   return {
     status () {
       if (current.running && current.expiresAtMs && now() > current.expiresAtMs) {
+        generation += 1
         void closeServer()
         current = { ...current, running: false, phase: 'expired', message: '登录超时，请重新发起。', error: { code: 'timeout', message: 'timeout' } }
       }
       return { ...current }
     },
     async start ({ slotId = '', onSave } = {}) {
+      const myGen = ++generation
       await closeServer()
       expectedState = randomBytes(24).toString('hex')
       targetSlot = String(slotId || '').trim()
@@ -876,13 +955,25 @@ export function createRaccoonWebLogin (deps = {}) {
       let port = 0
       await new Promise((resolveListen) => {
         const srv = createServer((req, res) => {
-          const reqUrl = new URL(req.url || '/', 'http://127.0.0.1')
+          let reqUrl
+          try {
+            reqUrl = new URL(req.url || '/', 'http://127.0.0.1')
+          } catch {
+            res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' })
+            res.end('Bad Request')
+            return
+          }
           if (reqUrl.pathname !== CALLBACK_PATH) {
             res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
             return res.end('Not found')
           }
           const code = reqUrl.searchParams.get('code') || reqUrl.searchParams.get('authorization_code') || ''
           const st = reqUrl.searchParams.get('state') || ''
+          if (!stateEquals(st, expectedState)) {
+            res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
+            res.end(callbackHtml(false, 'state 校验失败，已拒绝本次回调并继续等待有效授权。'))
+            return
+          }
           if (!code) {
             res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
             res.end(callbackHtml(false, '未收到授权码，请回到 DSH 重试。'))
@@ -890,16 +981,9 @@ export function createRaccoonWebLogin (deps = {}) {
             void closeServer()
             return
           }
-          if (!stateEquals(st, expectedState)) {
-            res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
-            res.end(callbackHtml(false, 'state 校验失败，已拒绝本次回调。'))
-            setError('state_mismatch', '回调 state 校验失败')
-            void closeServer()
-            return
-          }
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
           res.end(callbackHtml(true, '可以关闭此页，回到 DSH 继续。'))
-          void redeemCode(code).finally(() => { void closeServer() })
+          void redeemCode(code, myGen).finally(() => { if (myGen === generation) void closeServer() })
         })
         srv.once('error', () => resolveListen())
         srv.listen(0, '127.0.0.1', () => {
@@ -931,6 +1015,7 @@ export function createRaccoonWebLogin (deps = {}) {
       return { ...current }
     },
     async cancel () {
+      generation += 1
       await closeServer()
       current = {
         running: false,
@@ -945,6 +1030,7 @@ export function createRaccoonWebLogin (deps = {}) {
       return { ...current }
     },
     dispose () {
+      generation += 1
       void closeServer()
     },
   }

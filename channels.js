@@ -16,11 +16,11 @@ import { exec } from 'node:child_process'
 import { promisify } from 'node:util'
 import { createHash, createHmac, createSign, createPrivateKey, randomBytes, randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { writeJsonAtomic } from './core/store.js'
+import { withFileLock, writeJsonAtomic } from './core/store.js'
 import { dpapiUnprotect, aesGcmOpenV10 } from './core/dpapi.js'
 import { readLocalBrowserAuth } from './core/local-browser-read.js'
 import { runHeadlessDoubaoCheckin } from './core/headless-checkin.js'
-import { MEOO_AI_BASE, MEOO_COMPAT_PATH, MEOO_PROJECT_MODELS, discoverMeooProjectEnv, isMeooProjectKey, isMeooWafPage, listMeooProjects, meooGuardCheckPost, meooGuardMarkOk, meooGuardMarkPost, meooModelDisplayName, probeMeooProject } from './core/providers/meoo.js'
+import { MEOO_AI_BASE, MEOO_COMPAT_PATH, MEOO_PROJECT_MODELS, discoverMeooProjectEnv, isMeooProjectKey, isMeooWafPage, listMeooProjects, meooGuardCheckPost, meooGuardMarkOk, meooGuardMarkPost, meooGuardMarkWaf, meooModelDisplayName, probeMeooProject } from './core/providers/meoo.js'
 import { readRaccoonDesktopAuth, ensureFreshRaccoonAccount, fetchRaccoonCatalog, fetchRaccoonBalance, decodeRaccoonJwt } from './core/providers/xiaohuanxiong.js'
 
 const requireNode = createRequire(import.meta.url)
@@ -59,7 +59,7 @@ function b64url(buf) { return Buffer.from(buf).toString('base64').replace(/\+/g,
 function fmtNum(n) { return typeof n === 'number' && isFinite(n) ? Math.round(n * 100) / 100 : null }
 function parseCreditRate(raw) {
   if (typeof raw === 'number' && isFinite(raw) && raw >= 0) {
-    return { ...(raw > 0 ? { creditMultiplier: raw } : {}), creditDisplay: `${Number(raw.toFixed(4))}x` }
+    return { creditMultiplier: raw, creditDisplay: `${Number(raw.toFixed(4))}x` }
   }
   const s = String(raw || '').trim()
   if (!s) return {}
@@ -69,13 +69,13 @@ function parseCreditRate(raw) {
   if (sm) {
     const n = Number(sm[1])
     if (isFinite(n) && n >= 0) {
-      return { ...(n > 0 ? { creditMultiplier: n } : {}), creditDisplay: `${Number(n.toFixed(4))}x` }
+      return { creditMultiplier: n, creditDisplay: `${Number(n.toFixed(4))}x` }
     }
   }
   const m = /([0-9]+(?:\.[0-9]+)?)/.exec(s)
   if (!m) return { creditDisplay: s }
   const n = Number(m[1])
-  return { ...(isFinite(n) && n > 0 ? { creditMultiplier: n } : {}), creditDisplay: s }
+  return { ...(isFinite(n) && n >= 0 ? { creditMultiplier: n } : {}), creditDisplay: s }
 }
 
 async function httpJson(url, { method = 'GET', headers = {}, body, timeout = 20000 } = {}) {
@@ -201,19 +201,23 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
     return list.includes(k) || list.includes(String(id))
   }
   async function addHiddenAccount (channelId, region, id) {
-    const map = await readHiddenMap()
-    const list = Array.isArray(map[channelId]) ? [...map[channelId]] : []
-    const k = `${normRegPair(region)}::${String(id)}`
-    if (!list.includes(k)) list.push(k)
-    map[channelId] = list
-    await writeJsonAtomic(HIDDEN_FILE(), map, { keepBak: false })
+    await withFileLock(HOME, async () => {
+      const map = await readHiddenMap()
+      const list = Array.isArray(map[channelId]) ? [...map[channelId]] : []
+      const k = `${normRegPair(region)}::${String(id)}`
+      if (!list.includes(k)) list.push(k)
+      map[channelId] = list
+      await writeJsonAtomic(HIDDEN_FILE(), map, { keepBak: false })
+    })
   }
   async function writeActiveAccount (key, accountId) {
-    const map = await readActiveMap()
-    if (accountId) map[key] = String(accountId)
-    else delete map[key]
-    await writeJsonAtomic(ACTIVE_FILE(), map, { keepBak: false })
-    return map
+    return withFileLock(HOME, async () => {
+      const map = await readActiveMap()
+      if (accountId) map[key] = String(accountId)
+      else delete map[key]
+      await writeJsonAtomic(ACTIVE_FILE(), map, { keepBak: false })
+      return map
+    })
   }
   async function orderByActive (key, list, idOf) {
     const map = await readActiveMap()
@@ -862,6 +866,7 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
       if (expMs && expMs < in72h) expiringSoon += remain
       packages.push({ packageName: a.SubProductCode || (monthly ? '月度积分' : '积分'), remain, size, monthly, expiresAtMs: expMs || undefined })
     }
+    packages.sort((a, b) => (a.expiresAtMs || Infinity) - (b.expiresAtMs || Infinity))
     return { total: fmtNum(total), expiringSoon: fmtNum(expiringSoon), packages: packages.slice(0, 6) }
   }
 
@@ -1384,7 +1389,7 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
         const msg = String(j.msg || j.message || (j.data && j.data.message) || '')
         const isAlready = code === 10001 || code === 1001 || /已签到|already checked|already/i.test(msg)
         const isNone = code === 1002 || code === 1003
-        const ok = !isAlready && !isNone && r.ok && (j.code == null || Number.isFinite(code) ? code === 0 : false)
+        const ok = !isAlready && !isNone && r.ok && (j.code == null ? true : (Number.isFinite(code) && code === 0))
         const state = ok ? 'signed' : isAlready ? 'already' : isNone ? 'none' : 'failed'
         const finalMsg = msg || (ok ? '' : `HTTP ${r.status}`)
         out.push({
@@ -1421,21 +1426,23 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
   async function persistCodeartsRefresh(file, userId, rotated) {
     if (!file || !userId || !rotated) return
     try {
-      const cur = await readJson(file)
-      if (!cur || !cur.accounts || typeof cur.accounts !== 'object') return
-      const entry = Object.entries(cur.accounts).find(([k, v]) => k === userId || (v && String(v.userId) === String(userId)))
-      if (!entry) return
-      const [key, prev] = entry
-      cur.accounts[key] = {
-        ...prev,
-        token: rotated.token || prev.token,
-        accessKeyId: rotated.accessKeyId || prev.accessKeyId,
-        secretAccessKey: rotated.secretAccessKey || prev.secretAccessKey,
-        refreshToken: rotated.refreshToken || prev.refreshToken,
-        expiration: rotated.expiration || prev.expiration,
-        storedAt: new Date().toISOString(),
-      }
-      await writeJsonAtomic(file, cur, { keepBak: false })
+      await withFileLock(HOME, async () => {
+        const cur = await readJson(file)
+        if (!cur || !cur.accounts || typeof cur.accounts !== 'object') return
+        const entry = Object.entries(cur.accounts).find(([k, v]) => k === userId || (v && String(v.userId) === String(userId)))
+        if (!entry) return
+        const [key, prev] = entry
+        cur.accounts[key] = {
+          ...prev,
+          token: rotated.token || prev.token,
+          accessKeyId: rotated.accessKeyId || prev.accessKeyId,
+          secretAccessKey: rotated.secretAccessKey || prev.secretAccessKey,
+          refreshToken: rotated.refreshToken || prev.refreshToken,
+          expiration: rotated.expiration || prev.expiration,
+          storedAt: new Date().toISOString(),
+        }
+        await writeJsonAtomic(file, cur, { keepBak: false })
+      })
     } catch { /* 写回失败不影响本次返回 */ }
   }
 
@@ -2153,7 +2160,7 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
     }
     for (const ov of ovList) {
       const t = ov && (ov.token || ov.apiKey || ov.accessToken) ? String(ov.token || ov.apiKey || ov.accessToken).trim() : ''
-      if (!t) continue
+      if (!t || isMeooProjectKey(t)) continue
       if (entries.some((e) => e.token === t)) continue
       const b = (ov.baseUrl && isOfficialHttps(ov.baseUrl, 'meoo.com')) ? ov.baseUrl.replace(/\/+$/, '') : 'https://meoo.com'
       entries.push({ token: t, base: b, localCred: null, ov, fromManual: true, sourceSlot: ov.slotId || ov.activeSlot || 'primary' })
@@ -2772,9 +2779,16 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
     if (!cookies.length) {
       return [{ accountId: 'doubao', label: '豆包', region: 'cn', state: 'skipped', amount: 0, message: '未保存豆包 Cookie，请先在豆包卡片完成浏览器登录' }]
     }
+    let safeUrl
+    if (payload.url) {
+      if (!isOfficialHttps(payload.url, 'doubao.com')) {
+        throw new Error('豆包签到地址仅允许 https://doubao.com 或其官方子域名')
+      }
+      safeUrl = String(payload.url).trim()
+    }
     const results = []
     for (const item of cookies) {
-      const r = await runHeadlessDoubaoCheckin({ cookie: item.cookie, ...(payload.url ? { url: payload.url } : {}) })
+      const r = await runHeadlessDoubaoCheckin({ cookie: item.cookie, ...(safeUrl ? { url: safeUrl } : {}) })
       results.push({ accountId: item.accountId, label: item.label, region: 'cn', ...r })
     }
     return results
@@ -2966,6 +2980,7 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
       })
       if (!firstAccountName) firstAccountName = uname
       if (!firstAccess && accountAccess) firstAccess = accountAccess
+      packages.sort((a, b) => (a.expiresAtMs || Infinity) - (b.expiresAtMs || Infinity))
       if (!firstCredits && remain != null) firstCredits = { remain, expiringSoon: fmtNum(expiringSoon), packages: packages.slice(0, 6) }
       if (!firstModels.length && Array.isArray(models) && models.length) firstModels = models
     }
@@ -3458,8 +3473,8 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
             const state = await readJson(join(dir, 'Local State'))
             const encKey = state && state.os_crypt && state.os_crypt.encrypted_key
             if (encKey) {
-              const key = await qwenDpapiUnprotect(encKey)
-              const auth = JSON.parse(qwenAesGcmOpen(await readFile(authFile), key).toString('utf8'))
+              const key = await dpapiUnprotect(encKey, { stripPrefix5: true })
+              const auth = JSON.parse(aesGcmOpenV10(await readFile(authFile), key).toString('utf8'))
               if (auth && auth.token) {
                 const origin = auth.endpoints?.apiOrigin && isOfficialHttps(auth.endpoints.apiOrigin, 'qwenwork.cn')
                   ? String(auth.endpoints.apiOrigin)
@@ -3518,15 +3533,17 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
     if (cid === 'trae') {
       const reg = rawReg === 'ai' || regNorm === 'global' ? 'ai' : 'cn'
       const file = join(HOME, `.trae-auth.${reg}.json`)
-      const data = await readJson(file)
-      if (data && Array.isArray(data.credentials)) {
-        const next = data.credentials.filter((c) => String(c?.userId || '') !== accountId)
-        if (next.length !== data.credentials.length) {
-          await writeJsonAtomic(file, { ...data, credentials: next }, { keepBak: true })
-          removedFromStore = true
-          source = `.trae-auth.${reg}.json`
+      await withFileLock(HOME, async () => {
+        const data = await readJson(file)
+        if (data && Array.isArray(data.credentials)) {
+          const next = data.credentials.filter((c) => String(c?.userId || '') !== accountId)
+          if (next.length !== data.credentials.length) {
+            await writeJsonAtomic(file, { ...data, credentials: next }, { keepBak: true })
+            removedFromStore = true
+            source = `.trae-auth.${reg}.json`
+          }
         }
-      }
+      })
       if (!removedFromStore) {
         await addHiddenAccount('trae', reg, accountId)
       }
@@ -3553,97 +3570,105 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
       }
     } else if (cid === 'codearts') {
       const file = join(HOME, '.codearts-accounts.json')
-      const data = await readJson(file)
-      if (data && data.accounts && typeof data.accounts === 'object') {
-        const nextAccounts = { ...data.accounts }
-        for (const [k, v] of Object.entries(nextAccounts)) {
-          if (k === accountId || String(v?.userId || '') === accountId) {
-            delete nextAccounts[k]
-            removedFromStore = true
+      await withFileLock(HOME, async () => {
+        const data = await readJson(file)
+        if (data && data.accounts && typeof data.accounts === 'object') {
+          const nextAccounts = { ...data.accounts }
+          for (const [k, v] of Object.entries(nextAccounts)) {
+            if (k === accountId || String(v?.userId || '') === accountId) {
+              delete nextAccounts[k]
+              removedFromStore = true
+            }
+          }
+          if (removedFromStore) {
+            await writeJsonAtomic(file, { ...data, accounts: nextAccounts }, { keepBak: true })
+            source = '.codearts-accounts.json'
           }
         }
-        if (removedFromStore) {
-          await writeJsonAtomic(file, { ...data, accounts: nextAccounts }, { keepBak: true })
-          source = '.codearts-accounts.json'
-        }
-      }
+      })
       if (!removedFromStore) await addHiddenAccount('codearts', 'cn', accountId)
     } else if (cid === 'qoder') {
       const reg = regNorm === 'global' ? 'global' : 'cn'
       const file = join(qoderDataDir(), reg === 'global' ? '.qoder-global-auth.json' : '.qoder-auth.json')
-      const data = await readJson(file)
-      if (data && Array.isArray(data.credentials)) {
-        const next = data.credentials.filter((c) => {
-          const cidVal = String(c?.id || '')
-          const fb = c?.label || (c?.pat ? 'PAT …' + String(c.pat).slice(-4) : '')
-          return cidVal !== accountId && fb !== accountId
-        })
-        if (next.length !== data.credentials.length) {
-          const nextObj = { ...data, credentials: next }
-          if (nextObj.activeId && String(nextObj.activeId) === accountId) delete nextObj.activeId
-          await writeJsonAtomic(file, nextObj, { keepBak: true })
-          removedFromStore = true
-          source = reg === 'global' ? '.qoder-global-auth.json' : '.qoder-auth.json'
+      await withFileLock(HOME, async () => {
+        const data = await readJson(file)
+        if (data && Array.isArray(data.credentials)) {
+          const next = data.credentials.filter((c) => {
+            const cidVal = String(c?.id || '')
+            const fb = c?.label || (c?.pat ? 'PAT …' + String(c.pat).slice(-4) : '')
+            return cidVal !== accountId && fb !== accountId
+          })
+          if (next.length !== data.credentials.length) {
+            const nextObj = { ...data, credentials: next }
+            if (nextObj.activeId && String(nextObj.activeId) === accountId) delete nextObj.activeId
+            await writeJsonAtomic(file, nextObj, { keepBak: true })
+            removedFromStore = true
+            source = reg === 'global' ? '.qoder-global-auth.json' : '.qoder-auth.json'
+          }
         }
-      }
+      })
       if (!removedFromStore) await addHiddenAccount('qoder', reg, accountId)
     } else if (cid === 'officeace') {
       const file = join(HOME, '.huawei-connect', 'accounts.json')
-      const data = await readJson(file)
-      if (data && data.accounts && typeof data.accounts === 'object') {
-        const nextAccounts = { ...data.accounts }
-        for (const [k, v] of Object.entries(nextAccounts)) {
-          if (v && v.platform === 'officeace' && (k === accountId || String(v.id || '') === accountId)) {
-            delete nextAccounts[k]
-            removedFromStore = true
+      await withFileLock(HOME, async () => {
+        const data = await readJson(file)
+        if (data && data.accounts && typeof data.accounts === 'object') {
+          const nextAccounts = { ...data.accounts }
+          for (const [k, v] of Object.entries(nextAccounts)) {
+            if (v && v.platform === 'officeace' && (k === accountId || String(v.id || '') === accountId)) {
+              delete nextAccounts[k]
+              removedFromStore = true
+            }
+          }
+          if (removedFromStore) {
+            await writeJsonAtomic(file, { ...data, accounts: nextAccounts }, { keepBak: true })
+            source = '.huawei-connect/accounts.json'
           }
         }
-        if (removedFromStore) {
-          await writeJsonAtomic(file, { ...data, accounts: nextAccounts }, { keepBak: true })
-          source = '.huawei-connect/accounts.json'
-        }
-      }
+      })
       if (!removedFromStore) await addHiddenAccount('officeace', 'cn', accountId)
     } else {
       await addHiddenAccount(cid, regNorm, accountId)
     }
 
     // 同步清理 active-accounts.json 中该账号的选择记录
-    const actMap = await readActiveMap()
-    const targetKey = `${regNorm}::${accountId}`
-    let changed = false
-    if (Array.isArray(actMap[cid + ':selected'])) {
-      const filtered = actMap[cid + ':selected'].filter((x) => {
-        const s = String(x || '')
+    await withFileLock(HOME, async () => {
+      const actMap = await readActiveMap()
+      const targetKey = `${regNorm}::${accountId}`
+      let changed = false
+      if (Array.isArray(actMap[cid + ':selected'])) {
+        const filtered = actMap[cid + ':selected'].filter((x) => {
+          const s = String(x || '')
+          const idx = s.indexOf('::')
+          const norm = idx >= 0 ? `${normRegPair(s.slice(0, idx))}::${s.slice(idx + 2)}` : s
+          return norm !== targetKey && s !== accountId
+        })
+        if (filtered.length !== actMap[cid + ':selected'].length) {
+          actMap[cid + ':selected'] = filtered
+          changed = true
+        }
+      }
+      if (actMap[cid]) {
+        const s = String(actMap[cid])
         const idx = s.indexOf('::')
         const norm = idx >= 0 ? `${normRegPair(s.slice(0, idx))}::${s.slice(idx + 2)}` : s
-        return norm !== targetKey && s !== accountId
-      })
-      if (filtered.length !== actMap[cid + ':selected'].length) {
-        actMap[cid + ':selected'] = filtered
-        changed = true
+        if (norm === targetKey || s === accountId) {
+          const rest = Array.isArray(actMap[cid + ':selected']) ? actMap[cid + ':selected'] : []
+          if (rest.length) actMap[cid] = rest[0]
+          else delete actMap[cid]
+          changed = true
+        }
       }
-    }
-    if (actMap[cid]) {
-      const s = String(actMap[cid])
-      const idx = s.indexOf('::')
-      const norm = idx >= 0 ? `${normRegPair(s.slice(0, idx))}::${s.slice(idx + 2)}` : s
-      if (norm === targetKey || s === accountId) {
-        const rest = Array.isArray(actMap[cid + ':selected']) ? actMap[cid + ':selected'] : []
-        if (rest.length) actMap[cid] = rest[0]
-        else delete actMap[cid]
-        changed = true
+      for (const rKey of [`${cid}:${rawReg}`, `${cid}:${regNorm}`, `${cid}:ai`]) {
+        if (actMap[rKey] && String(actMap[rKey]) === accountId) {
+          delete actMap[rKey]
+          changed = true
+        }
       }
-    }
-    for (const rKey of [`${cid}:${rawReg}`, `${cid}:${regNorm}`, `${cid}:ai`]) {
-      if (actMap[rKey] && String(actMap[rKey]) === accountId) {
-        delete actMap[rKey]
-        changed = true
+      if (changed) {
+        await writeJsonAtomic(ACTIVE_FILE(), actMap, { keepBak: false })
       }
-    }
-    if (changed) {
-      await writeJsonAtomic(ACTIVE_FILE(), actMap, { keepBak: false })
-    }
+    })
     return { removed: true, accountId, region: regNorm, source }
   }
 
@@ -3664,44 +3689,48 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
         seen.add(s)
         accounts.push(s)
       }
-      const map = await readActiveMap()
-      map[id + ':selected'] = accounts
-      if (accounts.length) map[id] = accounts[0]
-      else delete map[id]
-      if (id === 'trae' || id === 'workbuddy' || id === 'qoder') {
-        const regions = id === 'trae' ? ['cn', 'ai'] : ['cn', 'global']
-        for (const r of regions) {
-          const hit = accounts.find((k) => {
-            const idx = k.indexOf('::')
-            if (idx < 0) return false
-            return normRegPair(k.slice(0, idx)) === normRegPair(r)
-          })
-          if (hit) {
-            map[`${id}:${r}`] = hit.slice(hit.indexOf('::') + 2)
-          } else {
-            delete map[`${id}:${r}`]
+      await withFileLock(HOME, async () => {
+        const map = await readActiveMap()
+        map[id + ':selected'] = accounts
+        if (accounts.length) map[id] = accounts[0]
+        else delete map[id]
+        if (id === 'trae' || id === 'workbuddy' || id === 'qoder') {
+          const regions = id === 'trae' ? ['cn', 'ai'] : ['cn', 'global']
+          for (const r of regions) {
+            const hit = accounts.find((k) => {
+              const idx = k.indexOf('::')
+              if (idx < 0) return false
+              return normRegPair(k.slice(0, idx)) === normRegPair(r)
+            })
+            if (hit) {
+              map[`${id}:${r}`] = hit.slice(hit.indexOf('::') + 2)
+            } else {
+              delete map[`${id}:${r}`]
+            }
           }
         }
-      }
-      await writeJsonAtomic(ACTIVE_FILE(), map, { keepBak: false })
+        await writeJsonAtomic(ACTIVE_FILE(), map, { keepBak: false })
+      })
       return { selected: accounts }
     }
     if (act === 'use-account') {
       const scope = String(payload.scope || id)
       const accId = payload.accountId ? String(payload.accountId) : ''
-      const map = await readActiveMap()
-      if (accId) map[scope] = accId
-      else delete map[scope]
       const reg = payload.region
         ? String(payload.region)
         : (scope.includes(':') ? scope.split(':')[1] : '')
       const primaryVal = accId ? (reg ? `${reg}::${accId}` : accId) : ''
-      if (scope !== id) {
-        if (primaryVal) map[id] = primaryVal
-        else delete map[id]
-      }
-      map[id + ':selected'] = primaryVal ? [primaryVal] : []
-      await writeJsonAtomic(ACTIVE_FILE(), map, { keepBak: false })
+      await withFileLock(HOME, async () => {
+        const map = await readActiveMap()
+        if (accId) map[scope] = accId
+        else delete map[scope]
+        if (scope !== id) {
+          if (primaryVal) map[id] = primaryVal
+          else delete map[id]
+        }
+        map[id + ':selected'] = primaryVal ? [primaryVal] : []
+        await writeJsonAtomic(ACTIVE_FILE(), map, { keepBak: false })
+      })
       return { scope, selected: accId, primary: primaryVal }
     }
     const fn = ACTIONS[id]

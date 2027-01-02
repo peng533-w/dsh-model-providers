@@ -267,6 +267,9 @@ export async function serveComateChat ({ payload, entry, res, writeJson, signal,
   } catch (e) {
     clearTimeout(timer)
     signal?.removeEventListener?.('abort', onAbort)
+    if (signal?.aborted) {
+      return write(res, 499, { error: { message: '请求已取消', type: 'aborted' } })
+    }
     const msg = sanitizeErrorText(e)
     providerHealth.markFailure('comate', { status: 502, kind: 'server', message: msg })
     logFn('comate 上游请求失败：' + msg)
@@ -288,6 +291,11 @@ export async function serveComateChat ({ payload, entry, res, writeJson, signal,
   }
   providerHealth.markSuccess('comate', Date.now() - t0)
 
+  if (!upstream.body) {
+    clearTimeout(timer)
+    signal?.removeEventListener?.('abort', onAbort)
+    return write(res, 502, { error: { message: 'Comate 上游响应体为空', type: 'upstream_error' } })
+  }
   const ctx = { id: chunkId(), created: nowSec(), model: body.model }
   const wantStream = payload?.stream === true
   const reader = upstream.body.getReader()
@@ -298,10 +306,12 @@ export async function serveComateChat ({ payload, entry, res, writeJson, signal,
   let finishReason = 'stop'
   let usage
   let done = false
+  let reachedEof = false
 
   const emitChunk = (chunk) => {
     if (!chunk) return
     if (wantStream) {
+      if (res.writableEnded || res.destroyed) return
       try { res.write(`data: ${JSON.stringify(chunk)}\n\n`) } catch { /* ignore */ }
     } else {
       const c0 = chunk.choices?.[0]
@@ -317,7 +327,7 @@ export async function serveComateChat ({ payload, entry, res, writeJson, signal,
     if (!data) return
     if (data === '[DONE]') {
       done = true
-      if (wantStream) { try { res.write('data: [DONE]\n\n') } catch { /* ignore */ } }
+      if (wantStream && !res.writableEnded && !res.destroyed) { try { res.write('data: [DONE]\n\n') } catch { /* ignore */ } }
       return
     }
     try {
@@ -335,24 +345,24 @@ export async function serveComateChat ({ payload, entry, res, writeJson, signal,
         'X-Accel-Buffering': 'no',
       })
     }
-    while (!done) {
+    while (!done && !(wantStream && (res.writableEnded || res.destroyed))) {
       const r = await reader.read()
-      if (r.done) break
+      if (r.done) { reachedEof = true; break }
       buffer += decoder.decode(r.value, { stream: true })
       let b
       while ((b = findBlockEnd(buffer))) {
         handle(buffer.slice(0, b.blockEnd))
         buffer = buffer.slice(b.next)
-        if (done) break
+        if (done || (wantStream && (res.writableEnded || res.destroyed))) break
       }
     }
-    if (!done) {
+    if (!done && !(wantStream && (res.writableEnded || res.destroyed))) {
       buffer += decoder.decode()
       if (buffer.trim()) handle(buffer)
     }
     if (wantStream) {
-      if (!done) { try { res.write('data: [DONE]\n\n') } catch { /* ignore */ } }
-      res.end()
+      if (!done && !res.writableEnded && !res.destroyed) { try { res.write('data: [DONE]\n\n') } catch { /* ignore */ } }
+      if (!res.writableEnded && !res.destroyed) res.end()
     } else {
       const msg = { role: 'assistant', content: accText }
       if (accReasoning) msg.reasoning_content = accReasoning
@@ -371,6 +381,9 @@ export async function serveComateChat ({ payload, entry, res, writeJson, signal,
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener?.('abort', onAbort)
+    if (!reachedEof) {
+      try { await reader.cancel() } catch { /* ignore */ }
+    }
     try { reader.releaseLock?.() } catch { /* ignore */ }
   }
 }

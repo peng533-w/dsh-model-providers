@@ -25,8 +25,11 @@ async function * events (body) {
       buffer = buffer.slice(boundary.index + boundary[0].length)
       const name = lines.find(line => line.startsWith('event:'))?.slice(6).trim()
       if (!name || name === 'heartbeat') continue
-      const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')
-      yield { name, data: JSON.parse(data) }
+      const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n').trim()
+      if (!data || data === '[DONE]') continue
+      let parsed
+      try { parsed = JSON.parse(data) } catch { continue }
+      yield { name, data: parsed }
     }
     if (buffer.length > 1024 * 1024) throw new AccountError('事件帧过大')
   }

@@ -5,8 +5,9 @@
 // 供应商按 DSH 的格式补进去，保留原有换行符并做 YAML 结构与权限校验。
 
 import { existsSync } from 'node:fs'
-import { readFile, readdir, writeFile, rename, copyFile, chmod, unlink } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { randomBytes } from 'node:crypto'
+import { readFile, readdir, writeFile, rename, copyFile, chmod, unlink, stat } from 'node:fs/promises'
+import { basename, dirname, join } from 'node:path'
 import { parseYaml } from './yaml-lite.js'
 import { PROVIDER_CATALOG } from './catalog-data.js'
 import { isAccountProvider, accountOwner } from './account-routes.js'
@@ -14,7 +15,7 @@ import { isAccountProvider, accountOwner } from './account-routes.js'
 const CN_IDS = new Set([
   'deepseek', 'dashscope', 'qianfan', 'siliconflow', 'modelscope', 'zhipu', 'moonshot', 'minimax',
   'kimi', 'baichuan', 'stepfun', 'yi', 'lingyi', 'volcengine', 'hunyuan', 'baidu', 'sensenova', 'iflytek',
-  'trae', 'trae-cdp', 'codearts', 'qoder', 'officeace', 'doubao', 'xiaohuanxiong', 'workbuddy', 'meoo', 'qwenwork', 'lobsterai',
+  'trae', 'trae-cdp', 'codearts', 'qoder', 'officeace', 'doubao', 'doubao-cdp', 'xiaohuanxiong', 'workbuddy', 'meoo', 'qwenwork', 'lobsterai',
   'ark', 'modelarts', 'scnet', 'ling', 'tokenhub', 'intern', 'spark', 'teleai',
   'comate', 'codegeex', 'joycode', 'catpaw', 'codefuse',
   'gitee-ai', 'infini-ai', 'ppio', 'aihubmix', '302ai', 'mimo', 'longcat', 'newapi', 'local-proxy', 'smart',
@@ -129,6 +130,21 @@ function lookupMeta (metaDoc, sid, raw) {
   return idx.exact.get(stripped) || idx.lower.get(stripped.toLowerCase()) || null
 }
 
+const modelContextIndexCache = new WeakMap()
+
+function getModelContextIndex (modelContextMap) {
+  let idx = modelContextIndexCache.get(modelContextMap)
+  if (idx) return idx
+  const lower = new Map()
+  for (const [k, v] of Object.entries(modelContextMap)) {
+    const kl = String(k).toLowerCase()
+    if (!lower.has(kl)) lower.set(kl, v)
+  }
+  idx = lower
+  modelContextIndexCache.set(modelContextMap, idx)
+  return idx
+}
+
 function resolveCtx (sid, raw, baseCtx, modelContextMap) {
   const bare = String(raw || '').trim()
   const stripped = bare.startsWith(sid + '/') ? bare.slice(sid.length + 1) : bare
@@ -139,10 +155,9 @@ function resolveCtx (sid, raw, baseCtx, modelContextMap) {
     let ov = modelContextMap[full]
     if (ov === undefined) ov = modelContextMap[stripped]
     if (ov === undefined) {
-      for (const [k, v] of Object.entries(modelContextMap)) {
-        const kl = String(k).toLowerCase()
-        if (kl === lowerFull || kl === lowerBare) { ov = v; break }
-      }
+      const idx = getModelContextIndex(modelContextMap)
+      ov = idx.get(lowerFull)
+      if (ov === undefined) ov = idx.get(lowerBare)
     }
     const ovNum = Number(ov)
     if (Number.isFinite(ovNum) && ovNum >= 1024) return Math.floor(ovNum)
@@ -194,7 +209,7 @@ export function providersFromEngine (engineText, { modelContextMap = {}, modelMe
         ...(contextWindow > 0 ? { contextWindow } : {}),
         ...(maxTokens > 0 ? { maxTokens: Math.floor(maxTokens) } : {}),
         ...(multimodal ? { input: ['text', 'image'] } : {}),
-        ...(reasoning ? { reasoning: true } : {}),
+        ...(reasoning ? { reasoning: true } : (meta?.reasoning === false ? { reasoning: false } : {})),
       }
     }).filter(Boolean)
     const label = String((p && (p['display-name'] || p.name)) || id).split('·')[0].trim() || id
@@ -266,7 +281,10 @@ function blockFor (p, port = 9934, { bridgeImages = false } = {}) {
       if (bridgeImages || (Array.isArray(m.input) && m.input.includes('image')) || m.multimodal) {
         lines.push(pad + '        - image')
       }
-      if (m.reasoning === true || inferReasoningSupport(m.id, m.name, m)) {
+      const reasoningMeta = (m?.meta && typeof m.meta === 'object')
+        ? { ...m.meta, ...(m.reasoning !== undefined ? { reasoning: m.reasoning } : {}) }
+        : m
+      if (m.reasoning === true || inferReasoningSupport(m.id, m.name, reasoningMeta)) {
         lines.push(pad + '      reasoningEfforts:')
         lines.push(pad + '        "off": null')
         lines.push(pad + '        low: low')
@@ -377,8 +395,13 @@ export function removeSyncedProviders (patchText) {
   let keptAny = false
   while (i < lines.length) {
     const ln = lines[i]
-    if (/^- id: /.test(ln) || (/^\S/.test(ln) && ln.trim().length > 0)) break
+    if (/^- id: /.test(ln) || (/^\S/.test(ln) && ln.trim().length > 0 && !ln.trim().startsWith('#'))) break
     if (/^    [A-Za-z0-9._-]+:/.test(ln) && !/^      /.test(ln)) break
+    if (/^#/.test(ln)) {
+      out.push(ln)
+      i++
+      continue
+    }
     const mKey = /^      ([A-Za-z0-9._-]+):\s*(?:#.*)?$/.exec(ln)
     if (mKey) {
       if (mKey[1].startsWith('dsh-model-')) {
@@ -408,6 +431,42 @@ export function removeSyncedProviders (patchText) {
   return { text: resText, removedKeys }
 }
 
+async function pruneSyncBackups (filePath, marker, maxKeep = 3) {
+  try {
+    const dir = dirname(filePath)
+    const prefix = `${basename(filePath)}${marker}`
+    const names = (await readdir(dir)).filter((n) => n.startsWith(prefix))
+    if (names.length <= maxKeep) return
+    const items = await Promise.all(names.map(async (name) => {
+      const full = join(dir, name)
+      const ts = Number(name.slice(prefix.length).split('-')[0]) || 0
+      const st = await stat(full).catch(() => null)
+      return { full, ts, mtimeMs: st?.mtimeMs || 0 }
+    }))
+    items.sort((a, b) => (b.ts - a.ts) || (b.mtimeMs - a.mtimeMs) || b.full.localeCompare(a.full))
+    for (const item of items.slice(maxKeep)) {
+      await unlink(item.full).catch(() => {})
+    }
+  } catch { /* ignore prune errors */ }
+}
+
+async function writePatchWithBackup (filePath, after, marker) {
+  const bak = filePath + marker + Date.now()
+  await copyFile(filePath, bak)
+  await chmod(bak, 0o600).catch(() => {})
+  await pruneSyncBackups(filePath, marker, 3)
+  const tmp = filePath + '.tmp-' + process.pid + '-' + Date.now() + '-' + randomBytes(4).toString('hex')
+  try {
+    await writeFile(tmp, after, { encoding: 'utf8', mode: 0o600 })
+    await rename(tmp, filePath)
+    await chmod(filePath, 0o600).catch(() => {})
+  } catch (e) {
+    await unlink(tmp).catch(() => {})
+    throw e
+  }
+  return bak
+}
+
 export async function unsyncFromDsh ({ dshHome, profileDir }) {
   const found = await findProfilePatch(dshHome, profileDir)
   if (!found) return { ok: false, error: 'dsh_profile_not_found', message: '没有找到 DSH 的 profile 配置（profiles/*/cordis.patch.yml）' }
@@ -426,18 +485,7 @@ export async function unsyncFromDsh ({ dshHome, profileDir }) {
   if (afterMap.size !== existing.size - removedKeys.length) {
     return { ok: false, error: 'verify_failed', message: '移除后校验失败（供应商数量不符）' }
   }
-  const bak = found.path + '.bak-unsync-' + Date.now()
-  await copyFile(found.path, bak)
-  await chmod(bak, 0o600).catch(() => {})
-  const tmp = found.path + '.tmp-' + process.pid + '-' + Date.now()
-  try {
-    await writeFile(tmp, after, { encoding: 'utf8', mode: 0o600 })
-    await rename(tmp, found.path)
-    await chmod(found.path, 0o600).catch(() => {})
-  } catch (e) {
-    await unlink(tmp).catch(() => {})
-    throw e
-  }
+  const bak = await writePatchWithBackup(found.path, after, '.bak-unsync-')
   return { ok: true, applied: true, profile: found.profile, path: found.path, backup: bak, removed: removedKeys.length, removedKeys, dshProviders: afterMap.size }
 }
 
@@ -500,18 +548,7 @@ export async function syncToDsh ({ dshHome, profileDir, engineText, extraProvide
     if (afterMap.size !== nonManagedBefore.length + desired.length) {
       return { ok: false, error: 'verify_failed', message: '写入后校验失败（供应商数量不符）' }
     }
-    const bak = found.path + '.bak-sync-' + Date.now()
-    await copyFile(found.path, bak)
-    await chmod(bak, 0o600).catch(() => {})
-    const tmp = found.path + '.tmp-' + process.pid + '-' + Date.now()
-    try {
-      await writeFile(tmp, after, { encoding: 'utf8', mode: 0o600 })
-      await rename(tmp, found.path)
-      await chmod(found.path, 0o600).catch(() => {})
-    } catch (e) {
-      await unlink(tmp).catch(() => {})
-      throw e
-    }
+    const bak = await writePatchWithBackup(found.path, after, '.bak-sync-')
     return { ok: true, applied: true, reconciled: true, backup: bak, added: desired.length, removed: stripped.removedKeys.length, ...preview, dshProviders: afterMap.size, syncedKeys: desired.map((d) => d.key) }
   }
   if (!missing.length) return { ok: true, applied: false, ...preview }
@@ -526,17 +563,6 @@ export async function syncToDsh ({ dshHome, profileDir, engineText, extraProvide
   if (afterMap.size !== existing.size + missing.length) {
     return { ok: false, error: 'verify_failed', message: '写入后校验失败（供应商数量不符）' }
   }
-  const bak = found.path + '.bak-sync-' + Date.now()
-  await copyFile(found.path, bak)
-  await chmod(bak, 0o600).catch(() => {})
-  const tmp = found.path + '.tmp-' + process.pid + '-' + Date.now()
-  try {
-    await writeFile(tmp, after, { encoding: 'utf8', mode: 0o600 })
-    await rename(tmp, found.path)
-    await chmod(found.path, 0o600).catch(() => {})
-  } catch (e) {
-    await unlink(tmp).catch(() => {})
-    throw e
-  }
+  const bak = await writePatchWithBackup(found.path, after, '.bak-sync-')
   return { ok: true, applied: true, backup: bak, added: missing.length, ...preview }
 }

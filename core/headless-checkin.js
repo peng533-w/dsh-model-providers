@@ -7,9 +7,10 @@
 //   · 每次执行创建一次性临时 --user-data-dir，结束后在 finally 中彻底清理。
 import { existsSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { spawn } from 'node:child_process'
+import { spawn, execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { connectCdpSocket } from './providers/cdp-bridge-common.js'
 
 export function findHeadlessBrowser () {
   const override = String(process.env.DMP_CHROME_PATH || '').trim()
@@ -40,15 +41,21 @@ export function findHeadlessBrowser () {
   return ''
 }
 
-export function parseCookieHeader (cookieHeader, defaultUrl) {
-  let domain = ''
-  let secure = false
+function isAllowedDoubaoUrl (rawUrl) {
   try {
-    const u = new URL(defaultUrl)
+    const u = new URL(String(rawUrl || '').trim())
+    if (u.protocol !== 'https:' || u.username || u.password) return false
     const h = u.hostname.toLowerCase()
-    domain = (h === 'doubao.com' || h.endsWith('.doubao.com')) ? '.doubao.com' : h
-    secure = u.protocol === 'https:'
-  } catch { /* ignore */ }
+    return h === 'doubao.com' || h.endsWith('.doubao.com')
+  } catch {
+    return false
+  }
+}
+
+export function parseCookieHeader (cookieHeader, defaultUrl) {
+  if (!isAllowedDoubaoUrl(defaultUrl)) return []
+  const domain = '.doubao.com'
+  const secure = true
   const out = []
   const raw = String(cookieHeader || '').trim().replace(/^cookie:\s*/i, '').trim()
   if (!raw) return out
@@ -68,88 +75,71 @@ export function parseCookieHeader (cookieHeader, defaultUrl) {
   return out
 }
 
+const MAX_DEVTOOLS_BUF = 8 * 1024 * 1024
+
 async function waitForDevTools (proc, timeoutMs) {
   return new Promise((resolve, reject) => {
     let buf = ''
     let settled = false
+    const cleanup = () => {
+      clearTimeout(timer)
+      proc.stderr?.off?.('data', onData)
+      proc.stdout?.off?.('data', onData)
+      proc.off?.('exit', onExit)
+      proc.off?.('error', onError)
+    }
     const timer = setTimeout(() => {
-      if (!settled) { settled = true; reject(new Error('无头浏览器启动超时')) }
+      if (!settled) {
+        settled = true
+        cleanup()
+        reject(new Error('无头浏览器启动超时'))
+      }
     }, timeoutMs)
     const onData = (chunk) => {
+      if (settled) return
       buf += String(chunk || '')
+      if (buf.length > MAX_DEVTOOLS_BUF) buf = buf.slice(-MAX_DEVTOOLS_BUF)
       const m = /DevTools listening on (ws:\/\/127\.0\.0\.1:\d+\/[^\s]+)/.exec(buf)
-      if (m && !settled) {
+      if (m) {
         settled = true
-        clearTimeout(timer)
+        cleanup()
         resolve(m[1])
+      }
+    }
+    const onExit = (code) => {
+      if (!settled) {
+        settled = true
+        cleanup()
+        reject(new Error(`无头浏览器提前退出（code=${code ?? 'unknown'}）`))
+      }
+    }
+    const onError = (err) => {
+      if (!settled) {
+        settled = true
+        cleanup()
+        reject(err)
       }
     }
     proc.stderr?.on('data', onData)
     proc.stdout?.on('data', onData)
-    proc.once('exit', (code) => {
-      if (!settled) {
-        settled = true
-        clearTimeout(timer)
-        reject(new Error(`无头浏览器提前退出（code=${code ?? 'unknown'}）`))
-      }
-    })
-    proc.once('error', (err) => {
-      if (!settled) {
-        settled = true
-        clearTimeout(timer)
-        reject(err)
-      }
-    })
+    proc.once('exit', onExit)
+    proc.once('error', onError)
   })
 }
 
-function createCdpClient (wsUrl) {
-  return new Promise((resolve, reject) => {
-    const ws = new WebSocket(wsUrl)
-    let seq = 0
-    const pending = new Map()
-    const openTimer = setTimeout(() => {
-      try { ws.close() } catch { /* ignore */ }
-      reject(new Error('CDP 连接超时'))
-    }, 10000)
-    ws.addEventListener('open', () => {
-      clearTimeout(openTimer)
-      resolve({
-        send (method, params = {}, sessionId) {
-          return new Promise((res, rej) => {
-            const id = ++seq
-            const t = setTimeout(() => {
-              pending.delete(id)
-              rej(new Error(`CDP 调用超时: ${method}`))
-            }, 15000)
-            pending.set(id, { res, rej, t })
-            const msg = { id, method, params, ...(sessionId ? { sessionId } : {}) }
-            ws.send(JSON.stringify(msg))
-          })
-        },
-        close () {
-          for (const [, p] of pending) { clearTimeout(p.t); p.rej(new Error('CDP closed')) }
-          pending.clear()
-          try { ws.close() } catch { /* ignore */ }
-        },
-      })
-    })
-    ws.addEventListener('message', (ev) => {
-      let msg = null
-      try { msg = JSON.parse(String(ev.data)) } catch { return }
-      if (!msg || !msg.id) return
-      const slot = pending.get(msg.id)
-      if (!slot) return
-      pending.delete(msg.id)
-      clearTimeout(slot.t)
-      if (msg.error) slot.rej(new Error(msg.error.message || JSON.stringify(msg.error)))
-      else slot.res(msg.result)
-    })
-    ws.addEventListener('error', (err) => {
-      clearTimeout(openTimer)
-      reject(new Error(err?.message || 'CDP WebSocket 错误'))
-    })
-  })
+async function createCdpClient (wsUrl) {
+  const cdp = connectCdpSocket(wsUrl, { readyTimeoutMs: 10000 })
+  await cdp.ready
+  return {
+    async send (method, params = {}, sessionId) {
+      const msg = await cdp.send(method, params, 15000, sessionId || '')
+      if (msg?.error) throw new Error(msg.error.message || JSON.stringify(msg.error))
+      return msg?.result
+    },
+    close () {
+      cdp.close()
+    },
+  }
 }
 
 function sleep (ms) {
@@ -210,7 +200,9 @@ export const LOCATE_CHECKIN_TARGET_EXPR = `(() => {
   const target = btns.find((el) => {
     const t = (el.innerText || el.textContent || '').trim();
     const disabled = el.disabled || el.getAttribute('aria-disabled') === 'true';
-    return !disabled && re.test(t);
+    const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    const visible = rect && rect.width >= 4 && rect.height >= 4;
+    return !disabled && visible && re.test(t);
   });
   if (!target) return null;
   try { target.scrollIntoView({ block: 'center', inline: 'center' }); } catch {}
@@ -236,6 +228,9 @@ export async function runHeadlessDoubaoCheckin ({
   timeoutMs = 28000,
   waitMs = 3000,
 } = {}) {
+  if (!isAllowedDoubaoUrl(url)) {
+    return { state: 'failed', amount: 0, message: '拒绝向非 doubao.com HTTPS 地址注入 Cookie 或导航。' }
+  }
   const browser = findHeadlessBrowser()
   if (!browser) {
     return { state: 'failed', amount: 0, message: '未检测到本机 Chrome / Edge / Chromium，无法启动无头浏览器签到。' }
@@ -256,6 +251,7 @@ export async function runHeadlessDoubaoCheckin ({
       '--disable-extensions',
       '--disable-dev-shm-usage',
       '--remote-debugging-port=0',
+      '--remote-debugging-address=127.0.0.1',
       `--user-data-dir=${profileDir}`,
       'about:blank',
     ], { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
@@ -296,7 +292,17 @@ export async function runHeadlessDoubaoCheckin ({
     return { state: 'failed', amount: 0, message: '无头浏览器签到失败：' + String(e?.message || e).slice(0, 180) }
   } finally {
     try { if (cdp) cdp.close() } catch { /* ignore */ }
-    try { if (proc && !proc.killed) proc.kill() } catch { /* ignore */ }
+    if (proc && !proc.killed) {
+      if (process.platform === 'win32' && proc.pid) {
+        try {
+          execFileSync('taskkill', ['/T', '/F', '/PID', String(proc.pid)], { timeout: 3000, windowsHide: true, stdio: 'ignore' })
+        } catch {
+          try { proc.kill() } catch { /* ignore */ }
+        }
+      } else {
+        try { proc.kill() } catch { /* ignore */ }
+      }
+    }
     await sleep(250)
     await rm(profileDir, { recursive: true, force: true }).catch(() => {})
   }

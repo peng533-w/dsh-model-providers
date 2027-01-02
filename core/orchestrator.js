@@ -43,6 +43,10 @@ const DEFAULT_PRESET = Object.freeze({
   compactHandoff: true,
   dynamicEffort: false,
   simpleExecEffort: 'low',
+  structuredHandoff: true,
+  verifyOnFailure: true,
+  verifyFailureThreshold: 2,
+  alignSameProviderPrefix: true,
 })
 
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'shell', 'run_command'])
@@ -150,6 +154,10 @@ function normalizePreset(raw, index = 0) {
   const dynamicEffort = src.dynamicEffort === true
   const rawSimple = String(src.simpleExecEffort || 'low').trim().toLowerCase()
   const simpleExecEffort = ['off', 'low', 'medium'].includes(rawSimple) ? rawSimple : 'low'
+  const structuredHandoff = src.structuredHandoff !== false
+  const verifyOnFailure = src.verifyOnFailure !== false
+  const verifyFailureThreshold = clampInt(src.verifyFailureThreshold, 2, 1, 10)
+  const alignSameProviderPrefix = src.alignSameProviderPrefix !== false
   return {
     id,
     name,
@@ -165,6 +173,10 @@ function normalizePreset(raw, index = 0) {
     compactHandoff,
     dynamicEffort,
     simpleExecEffort,
+    structuredHandoff,
+    verifyOnFailure,
+    verifyFailureThreshold,
+    alignSameProviderPrefix,
   }
 }
 
@@ -242,7 +254,7 @@ export function isPresetConfigured(preset) {
 
 const MUTATING_VERBS = 'rm|rmdir|del|erase|mv|move|cp|copy|mkdir|md|touch|chmod|chown|truncate|tee|dd|mkfs|kill|taskkill|stop-process|remove-item|set-content|add-content|out-file|new-item|rename-item|move-item|copy-item|clear-content'
 const MUTATING_SHELL_CMD_RE = new RegExp(`(?:^|[;&|]\\s*|\\$\\(\\s*|\`\\s*|\\bxargs\\s+(?:-\\S+\\s+)*|\\s-exec\\s+|\\b(?:sudo|env)\\s+)(?:${MUTATING_VERBS})(?=\\s|$|[;&|)\`])`, 'i')
-const SUBSHELL_MUTATE_RE = new RegExp(`\\b(?:sh|bash|zsh|dash|ash|cmd(?:\\.exe)?|pwsh(?:\\.exe)?|powershell(?:\\.exe)?)\\s+(?:-c|\\/c|-command)\\b[\\s\\S]*\\b(?:${MUTATING_VERBS})\\b`, 'i')
+const SUBSHELL_INVOKE_RE = /\b(?:sh|bash|zsh|dash|ash|cmd(?:\.exe)?|pwsh(?:\.exe)?|powershell(?:\.exe)?)\s+(?:-[a-z]*c|\/c|-command)(?=\s|$)/i
 const FIND_DELETE_RE = /\bfind\b[^\n;|&]*\s-delete\b/i
 const MUTATING_GIT_RE = /\bgit\s+(commit|push|pull|merge|rebase|reset|checkout|switch|clean|cherry-pick|revert|stash\s+(?:pop|apply|drop)|tag\s+-d|branch\s+-[dD]|add|rm|mv)\b/i
 const MUTATING_PKG_RE = /\b(npm|pnpm|yarn|pip|pip3|cargo|apt|brew|winget|choco)\s+(install|uninstall|add|remove|upgrade|update|publish|init|ci)\b/i
@@ -250,8 +262,86 @@ const MUTATING_INPLACE_RE = /\bsed\s+-i\b|\bperl\s+-[a-z]*i\b/i
 const REMOTE_EXEC_PIPE_RE = /\|\s*(?:sudo\s+|env\s+)?(?:sh|bash|zsh|dash|ash|fish|ksh|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?|python3?|node|perl|ruby|iex|invoke-expression)\b/i
 const DOWNLOAD_WRITE_RE = /\b(?:curl\b[^\n;|&]*(?:\s-(?:o|O)\b|\s--output\b)|wget\b[^\n;|&]*(?:\s-O\b|\s--output-document\b)|(?:invoke-webrequest|iwr)\b[^\n;|&]*\s-outfile\b)/i
 
-export function isReadOnlyShellCommand(cmd) {
-  if (typeof cmd !== 'string') return false
+function extractSubshellPayloads(src) {
+  const payloads = []
+  let i = 0
+  const len = src.length
+  while (i < len) {
+    const ch = src[i]
+    if (ch === "'") {
+      // POSIX 与 PowerShell 的单引号内均不把反斜杠视为转义符；PowerShell 仅用 '' 转义单引号
+      i += 1
+      while (i < len) {
+        if (src[i] === "'") {
+          if (src[i + 1] === "'") { i += 2; continue }
+          i += 1
+          break
+        }
+        i += 1
+      }
+      continue
+    }
+    if (ch === '"') {
+      i += 1
+      while (i < len && src[i] !== '"') i += 1
+      if (i < len) i += 1
+      continue
+    }
+    const sub = src.slice(i)
+    const m = SUBSHELL_INVOKE_RE.exec(sub)
+    if (m && m.index === 0 && (i === 0 || /[\s;&|()]/.test(src[i - 1]))) {
+      let j = i + m[0].length
+      while (j < len && /\s/.test(src[j])) j += 1
+      if (j >= len) {
+        payloads.push(null)
+        break
+      }
+      const q = src[j]
+      if (q === "'") {
+        let k = j + 1
+        let inner = ''
+        let closed = false
+        while (k < len) {
+          if (src[k] === "'") {
+            if (src[k + 1] === "'") { inner += "'"; k += 2; continue }
+            closed = true
+            k += 1
+            break
+          }
+          inner += src[k++]
+        }
+        if (!closed) return null
+        payloads.push(inner)
+        i = k
+        continue
+      }
+      if (q === '"') {
+        let k = j + 1
+        let inner = ''
+        let closed = false
+        while (k < len) {
+          if (src[k] === '\\' && src[k + 1] === '"') { inner += '"'; k += 2; continue }
+          if (src[k] === '"') { closed = true; k += 1; break }
+          inner += src[k++]
+        }
+        if (!closed) return null
+        payloads.push(inner)
+        i = k
+        continue
+      }
+      let k = j
+      while (k < len && !/[;&|]/.test(src[k])) k += 1
+      payloads.push(src.slice(j, k))
+      i = k
+      continue
+    }
+    i += 1
+  }
+  return payloads
+}
+
+export function isReadOnlyShellCommand(cmd, depth = 0) {
+  if (typeof cmd !== 'string' || depth > 2) return false
   const text = cmd.trim()
   if (!text) return false
 
@@ -259,24 +349,29 @@ export function isReadOnlyShellCommand(cmd) {
   const strippedRedirects = text
     .replace(/\b\d+>&\d+\b/g, ' ')
     .replace(/(?:[12]?>>?|\*>?)\s*(?:\/dev\/null|\$null)\b/gi, ' ')
-  // 单引号内内容在 POSIX/PowerShell 中不会触发命令替换；双引号内 $(...) 与反引号仍会执行（CWE-78）
-  const withoutSingleQuoted = strippedRedirects.replace(/'[^']*'/g, "''")
+  // 单引号内内容在 POSIX/PowerShell 中不会触发命令替换；反斜杠不是单引号转义符（仅 '' 转义单引号）
+  const withoutSingleQuoted = strippedRedirects.replace(/'(?:''|[^'])*'/g, "''")
   if (/\$\(/.test(withoutSingleQuoted) || /`/.test(withoutSingleQuoted)) return false
 
-  // 去掉引号内字符串字面量再检测重定向符 `>` 与命令位动词，避免 grep "a>b" 或 type README.md 误报
+  // 去掉引号内字符串字面量再检测重定向符 `>` 与命令位动词；双引号不吞 `\"`，防止 PowerShell `C:\tmp\` 绕过
   const withoutQuoted = strippedRedirects
-    .replace(/'(?:\\.|[^'\\])*'/g, "''")
-    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/'(?:''|[^'])*'/g, "''")
+    .replace(/"[^"\\]*"/g, '""')
   if (/(^|[^<>])>>?(?!&)/.test(withoutQuoted)) return false
 
   if (REMOTE_EXEC_PIPE_RE.test(withoutQuoted)) return false
   if (DOWNLOAD_WRITE_RE.test(withoutQuoted)) return false
   if (FIND_DELETE_RE.test(withoutQuoted)) return false
   if (MUTATING_SHELL_CMD_RE.test(withoutQuoted)) return false
-  if (SUBSHELL_MUTATE_RE.test(text)) return false
-  if (MUTATING_GIT_RE.test(text)) return false
-  if (MUTATING_PKG_RE.test(text)) return false
-  if (MUTATING_INPLACE_RE.test(text)) return false
+  if (MUTATING_GIT_RE.test(withoutQuoted)) return false
+  if (MUTATING_PKG_RE.test(withoutQuoted)) return false
+  if (MUTATING_INPLACE_RE.test(withoutQuoted)) return false
+
+  const subPayloads = extractSubshellPayloads(strippedRedirects)
+  if (subPayloads === null) return false
+  for (const inner of subPayloads) {
+    if (inner === null || !isReadOnlyShellCommand(inner, depth + 1)) return false
+  }
   return true
 }
 
@@ -658,11 +753,19 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
   }
 
   function deliverExitNotice(agent, st) {
-    if (!st || st.everActive !== true) return
+    if (!st || (st.everActive !== true && !st.pendingExitNotice)) return
     st.everActive = false
     if (agent && typeof agent.inject === 'function') {
       try {
-        agent.inject(makeNoticeMessage(EXIT_ORCHESTRATOR_NOTICE, '[orchestrator off]'))
+        const res = agent.inject(makeNoticeMessage(EXIT_ORCHESTRATOR_NOTICE, '[orchestrator off]'))
+        if (res && typeof res.then === 'function') {
+          st.pendingExitNotice = EXIT_ORCHESTRATOR_NOTICE
+          void res.then(
+            () => { st.pendingExitNotice = null },
+            () => { st.pendingExitNotice = EXIT_ORCHESTRATOR_NOTICE }
+          )
+          return
+        }
         st.pendingExitNotice = null
         return
       } catch { /* fallback to pendingExitNotice */ }
@@ -674,7 +777,7 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
     const preset = getPresetById(presetId)
     await warmPresetEfforts(preset)
     const tasks = []
-    for (const [sid, st] of sessions.entries()) {
+    for (const [sid, st] of Array.from(sessions.entries())) {
       if (!config.enabled || !st.active) continue
       if (presetId && st.presetId !== presetId) continue
       const agent = findLiveAgent(sid)
@@ -719,6 +822,7 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         presetId: config.activePresetId,
         phase: 'plan',
         execSteps: 0,
+        consecutiveExecErrors: 0,
         replanCount: 0,
         reviewReason: '',
         currentPlan: '',
@@ -744,6 +848,7 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         presetId,
         phase: 'plan',
         execSteps: 0,
+        consecutiveExecErrors: 0,
         replanCount: 0,
         reviewReason: '',
         currentPlan: '',
@@ -753,9 +858,17 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         lastWarning: '',
         updatedAt: Date.now(),
       }
+      if (sessions.size >= MAX_SESSION_PREFS) {
+        const oldestSid = sessions.keys().next().value
+        if (oldestSid !== undefined) sessions.delete(oldestSid)
+      }
       sessions.set(sid, st)
-    } else if (!config.presets.some((p) => p.id === st.presetId)) {
-      st.presetId = config.activePresetId
+    } else {
+      sessions.delete(sid)
+      sessions.set(sid, st)
+      if (!config.presets.some((p) => p.id === st.presetId)) {
+        st.presetId = config.activePresetId
+      }
     }
     return st
   }
@@ -784,6 +897,34 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
     configLoaded = true
     syncRuntime()
     return getConfig()
+  }
+
+  async function mutateConfig(mutator) {
+    let outcome = { commit: true, next: null, meta: undefined }
+    let savedCfg = null
+    if (cfgPath && modelHome) {
+      await withFileLock(modelHome, async () => {
+        const diskRaw = await readJsonSafe(cfgPath, {})
+        const latest = normalizeOrchestratorConfig(diskRaw)
+        outcome = mutator(latest)
+        if (!outcome || outcome.commit === false) return
+        const next = normalizeOrchestratorConfig(outcome.next)
+        await writeBatchAtomic(modelHome, [[cfgPath, next]])
+        savedCfg = next
+      })
+    } else {
+      const latest = structuredClone(config)
+      outcome = mutator(latest)
+      if (outcome && outcome.commit !== false) {
+        savedCfg = normalizeOrchestratorConfig(outcome.next)
+      }
+    }
+    if (savedCfg) {
+      config = savedCfg
+      configLoaded = true
+      syncRuntime()
+    }
+    return { saved: savedCfg ? getConfig() : null, meta: outcome?.meta }
   }
 
   function getConfig() {
@@ -823,10 +964,11 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
 
   function unmountRuntime() {
     if (!disposed && !config.enabled) {
-      for (const st of sessions.values()) {
-        if (!st.active && !st.everActive) continue
+      for (const st of Array.from(sessions.values())) {
+        if (!st.active && !st.everActive && !st.pendingExitNotice) continue
         st.phase = 'plan'
         st.execSteps = 0
+        st.consecutiveExecErrors = 0
         st.replanCount = 0
         st.reviewReason = ''
         st.pendingReviewNotice = null
@@ -869,6 +1011,25 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
             type: 'string',
             description: 'Optional 1-line summary of the handoff.',
           },
+          files: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional exact list of target files to touch.',
+          },
+          steps: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional concise ordered checklist steps.',
+          },
+          verifyCmd: {
+            type: 'string',
+            description: 'Optional verification command to run after edits.',
+          },
+          replanIf: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'Optional concise re-plan trigger conditions.',
+          },
         },
         required: ['plan'],
       },
@@ -910,19 +1071,29 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         if (!plan) {
           throw new Error(`${EXIT_PLAN_TOOL} requires a non-empty plan string.`)
         }
+        const preset = getPresetById(st.presetId)
+        let compactContract = ''
+        if (preset.structuredHandoff !== false) {
+          const parts = []
+          if (Array.isArray(args?.files) && args.files.length) parts.push(`Files: ${args.files.slice(0, 12).join(', ')}`)
+          if (Array.isArray(args?.steps) && args.steps.length) parts.push(`Steps: ${args.steps.slice(0, 10).map((x, i) => `${i + 1}) ${x}`).join(' | ')}`)
+          if (args?.verifyCmd) parts.push(`Verify: ${String(args.verifyCmd).slice(0, 200)}`)
+          if (Array.isArray(args?.replanIf) && args.replanIf.length) parts.push(`Re-plan if: ${args.replanIf.slice(0, 6).join('; ')}`)
+          if (parts.length) compactContract = '\n' + parts.join('\n')
+        }
         st.phase = 'execute'
-        st.currentPlan = plan
+        st.currentPlan = plan + compactContract
         st.execSteps = 0
+        st.consecutiveExecErrors = 0
         st.reviewReason = ''
         st.pendingReviewNotice = null
         st.updatedAt = Date.now()
         await applyModelSelectionForAgent(agent, { signal: exec?.signal })
-        const preset = getPresetById(st.presetId)
         return {
           ok: true,
           phase: 'execute',
           message: preset.compactHandoff !== false
-            ? 'Plan accepted. Execution phase is active with full tools. Follow ONLY the distilled plan above and avoid re-reading files already summarized in planning.'
+            ? `Plan accepted. Execution phase is active with full tools. Follow ONLY the distilled plan above and avoid re-reading files already summarized in planning.${compactContract}`
             : 'Plan accepted. Execution phase is now active on the execution model with full tools; carry out the plan and verify.',
         }
       },
@@ -1024,6 +1195,8 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
       if (initSt.active) {
         initSt.everActive = true
         void applyModelSelectionForAgent(agent)
+      } else if (initSt.pendingExitNotice) {
+        deliverExitNotice(agent, initSt)
       }
     }
     if (agentDisposers.has(agent.id)) return
@@ -1134,11 +1307,35 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
       if (event.type === 'turn/end') {
         st.phase = 'plan'
         st.execSteps = 0
+        st.consecutiveExecErrors = 0
         st.replanCount = 0
         st.reviewReason = ''
         st.pendingReviewNotice = null
         st.updatedAt = Date.now()
         if (st.active) applyModelSelectionForAgent(agent, { syncOnly: true })
+        return
+      }
+      if (event.type === 'tool/result' && st.active && st.phase === 'execute') {
+        const preset = getPresetById(st.presetId)
+        const isErr = Boolean(event.isError || event.error || event.result?.isError || event.result?.ok === false)
+        if (isErr) {
+          st.consecutiveExecErrors = (Number(st.consecutiveExecErrors) || 0) + 1
+          const thr = clampInt(preset.verifyFailureThreshold, 2, 1, 10)
+          const maxR = clampInt(preset.maxReplans, 3, 0, 20)
+          if (preset.verifyOnFailure !== false && st.consecutiveExecErrors >= thr && (maxR === 0 || st.replanCount < maxR)) {
+            st.phase = 'plan'
+            st.consecutiveExecErrors = 0
+            st.replanCount += 1
+            st.reviewReason = 'verify-failure'
+            st.updatedAt = Date.now()
+            st.pendingReviewNotice =
+              `[verify review] Execution encountered ${thr} consecutive tool errors (review ${st.replanCount}/${maxR || '∞'}). ` +
+              'Inspect the error summary or git diff, correct the plan, and call dmp_exit_plan_mode with targeted fix steps.'
+            applyModelSelectionForAgent(agent, { syncOnly: true })
+          }
+        } else {
+          st.consecutiveExecErrors = 0
+        }
         return
       }
       if (event.type === 'step/end' && st.active && st.phase === 'execute') {
@@ -1248,9 +1445,15 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         const st = getSessionState(context.agent.id)
         if (!st.active) return ''
         const preset = getPresetById(st.presetId)
-        return st.phase === 'plan'
+        const pProv = String(preset.planner?.provider || '').toLowerCase().replace(/^dsh-model-/i, '')
+        const eProv = String(preset.executor?.provider || '').toLowerCase().replace(/^dsh-model-/i, '')
+        const sharedPrefix = (preset.alignSameProviderPrefix !== false && pProv && pProv === eProv)
+          ? '# Dual-Model Orchestrator (Shared KV Prefix)\nOperate precisely, prefer minimal targeted reads and diffs, preserve repository invariants, and verify changes before claiming completion.\n\n'
+          : ''
+        const body = st.phase === 'plan'
           ? buildPlannerPrompt(preset)
           : buildExecutorPrompt(preset, { directQa: st.reviewReason === 'qa-direct' })
+        return sharedPrefix + body
       },
     }))
 
@@ -1424,28 +1627,53 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
     if (!sid) return { ok: false, status: 400, code: 'missing_session', message: '缺少会话 ID。' }
     const st = getSessionState(sid)
     const wasActive = st.active
-    let nextPresetId = st.presetId
-    if (presetId !== undefined && presetId !== '') {
-      const hit = config.presets.find((p) => p.id === presetId)
-      if (!hit) return { ok: false, status: 404, code: 'preset_not_found', message: '指定的编排预设不存在。' }
-      nextPresetId = hit.id
-    }
-    const targetPreset = getPresetById(nextPresetId)
-    if (active === true && !isPresetConfigured(targetPreset)) {
-      return {
-        ok: false,
-        status: 400,
-        code: 'orchestrator_unconfigured',
-        message: '请先在「模型提供商中心 → 双模型编排」中配置规划模型与执行模型。',
+    const now = Date.now()
+    const { saved, meta } = await mutateConfig((latest) => {
+      let nextPresetId = latest.presets.some((p) => p.id === st.presetId) ? st.presetId : latest.activePresetId
+      if (presetId !== undefined && presetId !== '') {
+        const hit = latest.presets.find((p) => p.id === presetId)
+        if (!hit) {
+          return { commit: false, meta: { err: { ok: false, status: 404, code: 'preset_not_found', message: '指定的编排预设不存在。' } } }
+        }
+        nextPresetId = hit.id
       }
-    }
+      const targetPreset = latest.presets.find((p) => p.id === nextPresetId)
+        || latest.presets.find((p) => p.id === latest.activePresetId)
+        || latest.presets[0]
+      if (active === true && !isPresetConfigured(targetPreset)) {
+        return {
+          commit: false,
+          meta: {
+            err: {
+              ok: false,
+              status: 400,
+              code: 'orchestrator_unconfigured',
+              message: '请先在「模型提供商中心 → 双模型编排」中配置规划模型与执行模型。',
+            },
+          },
+        }
+      }
+      const nextActive = typeof active === 'boolean' ? active : st.active
+      const nextPrefs = {
+        ...latest.sessionPrefs,
+        [sid]: { active: nextActive, presetId: nextPresetId, updatedAt: now },
+      }
+      return {
+        commit: true,
+        next: { ...latest, sessionPrefs: nextPrefs },
+        meta: { nextPresetId, targetPreset, nextActive },
+      }
+    })
+    if (meta?.err) return meta.err
+    const { nextPresetId, targetPreset, nextActive } = meta
     st.presetId = nextPresetId
     if (typeof active === 'boolean') {
-      st.active = active
-      if (active) {
+      st.active = nextActive
+      if (nextActive) {
         st.everActive = true
         st.phase = 'plan'
         st.execSteps = 0
+        st.consecutiveExecErrors = 0
         st.replanCount = 0
         st.reviewReason = ''
         st.pendingReviewNotice = null
@@ -1454,6 +1682,7 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
       } else {
         st.phase = 'plan'
         st.execSteps = 0
+        st.consecutiveExecErrors = 0
         st.replanCount = 0
         st.reviewReason = ''
         st.pendingReviewNotice = null
@@ -1463,17 +1692,13 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
     if (resetPhase === true) {
       st.phase = 'plan'
       st.execSteps = 0
+      st.consecutiveExecErrors = 0
       st.reviewReason = 'manual-reset'
       st.pendingReviewNotice = null
     }
-    st.updatedAt = Date.now()
+    st.updatedAt = now
     const agent = findLiveAgent(sid)
-    if (st.active) {
-      const nextPrefs = {
-        ...config.sessionPrefs,
-        [sid]: { active: st.active, presetId: st.presetId, updatedAt: st.updatedAt },
-      }
-      await saveConfig({ ...config, sessionPrefs: nextPrefs })
+    if (saved && st.active) {
       await warmPresetEfforts(targetPreset)
       if (agent) {
         syncAgentToolRestriction(agent)
@@ -1488,11 +1713,6 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
         restoreSavedModel(null, st)
         if (wasActive) deliverExitNotice(null, st)
       }
-      const nextPrefs = {
-        ...config.sessionPrefs,
-        [sid]: { active: st.active, presetId: st.presetId, updatedAt: st.updatedAt },
-      }
-      await saveConfig({ ...config, sessionPrefs: nextPrefs })
     }
     return { ...getStatus(sid), presetName: targetPreset.name }
   }
@@ -1500,25 +1720,27 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
   async function updateConfig(patch = {}) {
     await ensureLoaded()
     const src = patch && typeof patch === 'object' ? patch : {}
-    const next = structuredClone(config)
-    if (typeof src.enabled === 'boolean') next.enabled = src.enabled
-    if (typeof src.defaultSessionActive === 'boolean') next.defaultSessionActive = src.defaultSessionActive
-    if (typeof src.showChip === 'boolean') next.showChip = src.showChip
-    if (typeof src.chipPosition === 'string') next.chipPosition = src.chipPosition
-    if (Array.isArray(src.presets)) {
-      next.presets = src.presets
-    }
-    if (typeof src.activePresetId === 'string' && src.activePresetId.trim()) {
-      next.activePresetId = src.activePresetId.trim()
-    }
-    if (src.preset && typeof src.preset === 'object') {
-      const targetId = sanitizePresetId(src.preset.id || next.activePresetId, next.activePresetId)
-      const idx = next.presets.findIndex((p) => p.id === targetId)
-      if (idx >= 0) next.presets[idx] = { ...next.presets[idx], ...src.preset, id: targetId }
-      else next.presets.push(normalizePreset({ ...src.preset, id: targetId }, next.presets.length))
-      if (src.setActive !== false) next.activePresetId = targetId
-    }
-    const saved = await saveConfig(next)
+    const { saved } = await mutateConfig((latest) => {
+      const next = structuredClone(latest)
+      if (typeof src.enabled === 'boolean') next.enabled = src.enabled
+      if (typeof src.defaultSessionActive === 'boolean') next.defaultSessionActive = src.defaultSessionActive
+      if (typeof src.showChip === 'boolean') next.showChip = src.showChip
+      if (typeof src.chipPosition === 'string') next.chipPosition = src.chipPosition
+      if (Array.isArray(src.presets)) {
+        next.presets = src.presets
+      }
+      if (typeof src.activePresetId === 'string' && src.activePresetId.trim()) {
+        next.activePresetId = src.activePresetId.trim()
+      }
+      if (src.preset && typeof src.preset === 'object') {
+        const targetId = sanitizePresetId(src.preset.id || next.activePresetId, next.activePresetId)
+        const idx = next.presets.findIndex((p) => p.id === targetId)
+        if (idx >= 0) next.presets[idx] = { ...next.presets[idx], ...src.preset, id: targetId }
+        else next.presets.push(normalizePreset({ ...src.preset, id: targetId }, next.presets.length))
+        if (src.setActive !== false) next.activePresetId = targetId
+      }
+      return { commit: true, next }
+    })
     if (saved.enabled) {
       await syncActiveAgentsForPreset(src.preset?.id || saved.activePresetId)
     }
@@ -1533,28 +1755,32 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
   async function upsertPreset(raw = {}) {
     await ensureLoaded()
     const src = raw && typeof raw === 'object' ? raw : {}
-    const next = structuredClone(config)
-    const rawId = String(src.id || '').trim()
-    const idx = rawId ? next.presets.findIndex((p) => p.id === rawId) : -1
-    let savedPreset
-    if (idx >= 0) {
-      savedPreset = normalizePreset({ ...next.presets[idx], ...src, id: next.presets[idx].id }, idx)
-      next.presets[idx] = savedPreset
-    } else {
-      if (next.presets.length >= MAX_PRESETS) {
-        return { ok: false, status: 400, code: 'preset_limit', message: `最多支持 ${MAX_PRESETS} 个编排预设。` }
+    const { saved, meta } = await mutateConfig((latest) => {
+      const next = structuredClone(latest)
+      const rawId = String(src.id || '').trim()
+      const idx = rawId ? next.presets.findIndex((p) => p.id === rawId) : -1
+      let savedPreset
+      if (idx >= 0) {
+        savedPreset = normalizePreset({ ...next.presets[idx], ...src, id: next.presets[idx].id }, idx)
+        next.presets[idx] = savedPreset
+      } else {
+        if (next.presets.length >= MAX_PRESETS) {
+          return { commit: false, meta: { err: { ok: false, status: 400, code: 'preset_limit', message: `最多支持 ${MAX_PRESETS} 个编排预设。` } } }
+        }
+        const existing = new Set(next.presets.map((p) => p.id))
+        let candidate = sanitizePresetId(rawId || src.name || `preset-${next.presets.length + 1}`, `preset-${next.presets.length + 1}`)
+        let seq = 2
+        while (existing.has(candidate)) {
+          candidate = `${candidate.slice(0, 42)}-${seq++}`
+        }
+        savedPreset = normalizePreset({ ...src, id: candidate }, next.presets.length)
+        next.presets.push(savedPreset)
       }
-      const existing = new Set(next.presets.map((p) => p.id))
-      let candidate = sanitizePresetId(rawId || src.name || `preset-${next.presets.length + 1}`, `preset-${next.presets.length + 1}`)
-      let seq = 2
-      while (existing.has(candidate)) {
-        candidate = `${candidate.slice(0, 42)}-${seq++}`
-      }
-      savedPreset = normalizePreset({ ...src, id: candidate }, next.presets.length)
-      next.presets.push(savedPreset)
-    }
-    if (src.setActive !== false) next.activePresetId = savedPreset.id
-    const saved = await saveConfig(next)
+      if (src.setActive !== false) next.activePresetId = savedPreset.id
+      return { commit: true, next, meta: { savedPreset } }
+    })
+    if (meta?.err) return meta.err
+    const savedPreset = meta.savedPreset
     if (saved.enabled) {
       await syncActiveAgentsForPreset(savedPreset.id)
     }
@@ -1569,15 +1795,18 @@ export function createOrchestrator({ modelHome, dshHome, getFallbackModels } = {
     await ensureLoaded()
     const targetId = String(id || '').trim()
     if (!targetId) return { ok: false, status: 400, code: 'missing_id', message: '缺少预设 ID。' }
-    if (config.presets.length <= 1) {
-      return { ok: false, status: 400, code: 'cannot_delete_last', message: '至少需要保留一个编排预设。' }
-    }
-    const nextPresets = config.presets.filter((p) => p.id !== targetId)
-    if (nextPresets.length === config.presets.length) {
-      return { ok: false, status: 404, code: 'preset_not_found', message: '未找到要删除的预设。' }
-    }
-    const nextActive = config.activePresetId === targetId ? nextPresets[0].id : config.activePresetId
-    const saved = await saveConfig({ ...config, presets: nextPresets, activePresetId: nextActive })
+    const { saved, meta } = await mutateConfig((latest) => {
+      if (latest.presets.length <= 1) {
+        return { commit: false, meta: { err: { ok: false, status: 400, code: 'cannot_delete_last', message: '至少需要保留一个编排预设。' } } }
+      }
+      const nextPresets = latest.presets.filter((p) => p.id !== targetId)
+      if (nextPresets.length === latest.presets.length) {
+        return { commit: false, meta: { err: { ok: false, status: 404, code: 'preset_not_found', message: '未找到要删除的预设。' } } }
+      }
+      const nextActive = latest.activePresetId === targetId ? nextPresets[0].id : latest.activePresetId
+      return { commit: true, next: { ...latest, presets: nextPresets, activePresetId: nextActive } }
+    })
+    if (meta?.err) return meta.err
     return { ok: true, config: saved }
   }
 

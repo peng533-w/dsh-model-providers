@@ -93,7 +93,7 @@ function reply(res, status, data) {
   res.end(JSON.stringify(data))
 }
 
-async function bodyJson(req, cap = 1048576) {
+async function bodyJsonWithSize(req, cap = 1048576) {
   const chunks = []
   let total = 0
   for await (const part of req) {
@@ -104,8 +104,13 @@ async function bodyJson(req, cap = 1048576) {
     }
     chunks.push(Buffer.from(part))
   }
-  const text = Buffer.concat(chunks).toString('utf8')
-  return text ? JSON.parse(text) : {}
+  const buf = Buffer.concat(chunks)
+  const text = buf.toString('utf8')
+  return { data: text ? JSON.parse(text) : {}, bytes: total }
+}
+
+async function bodyJson(req, cap = 1048576) {
+  return (await bodyJsonWithSize(req, cap)).data
 }
 
 /* ───────── 放行名单（字符串声明正则，避免转义噪音） ───────── */
@@ -123,7 +128,7 @@ const ALLOW = [
     '^/usage(\\?refresh=1)?$',
     '^/stats$',
     '^/requests$',
-    '^/keys$',
+    '^/keys(?:\\?all=1)?$',
     '^/endpoints$',
     '^/failures(?:\\?limit=[0-9]{1,3})?$',
     '^/models/health$',
@@ -137,7 +142,7 @@ const ALLOW = [
     '^/web-bridge/config$',
     '^/web-bridge/models(?:\\?refresh=1)?$',
     '^/token-saver/config$',
-    '^/token-saver/audit$',
+    '^/token-saver/audit(?:\\?[^\\s]*)?$',
     '^/token-saver/memo$',
     '^/token-saver/compact/preview(?:\\?[^\\s]*)?$',
     '^/original-accounts/status$',
@@ -145,6 +150,7 @@ const ALLOW = [
     '^/overview$',
     '^/providers/status$',
     '^/providers/trae-cdp/status$',
+    '^/providers/doubao-cdp/status$',
     '^/providers/selftest$',
     '^/usage/query(?:\\?[A-Za-z0-9._=&%:+\\-]{0,300})?$',
     '^/credit/lines(?:\\?.*)?$',
@@ -153,14 +159,36 @@ const ALLOW = [
     '^/checkin/manual$',
     '^/automation$',
     '^/login/[A-Za-z0-9._-]{1,120}$',
+    '^/keys/[A-Za-z0-9._-]{1,64}$',
     `^/sources/${SRC}/models(?:\\?refresh=1)?$`,
     `^/sources/${SRC}/auth-methods$`,
+    `^/sources/${SRC}/quota(?:\\?refresh=1)?$`,
     `^/sources/${SRC}/connectivity$`,
     `^/channels/${CH}/auth-methods$`,
     '^/channels/xiaohuanxiong/loopback-login/status$',
     '^/channels/github-copilot/device-login/status$',
     '^/gateway/traces(?:\\?limit=[0-9]{1,3})?$',
     '^/smart-router/status$',
+    '^/events/poll(?:\\?since=[0-9]{1,12})?$',
+    '^/gateway/budget$',
+    '^/gateway/kv-inspector(?:\\?limit=[0-9]{1,3})?$',
+    '^/gateway/subtask-cache$',
+    '^/account-pool/status$',
+    '^/ecosystem/status$',
+    '^/arena/presets$',
+    '^/web-cdp/profiles$',
+    '^/gateway/privacy$',
+    '^/catalog-radar/status$',
+    '^/strategy/status$',
+    '^/hooks/rules$',
+    '^/attribution/report$',
+    '^/replay/status$',
+    '^/notifications/status$',
+    '^/lan-gateway/status$',
+    '^/quota-drainer/status$',
+    '^/diagnostics/health-check$',
+    '^/diagnostics/bundle$',
+    '^/aliases$',
   ]),
   ...routes('POST', [
     '^/checkin$',
@@ -174,6 +202,9 @@ const ALLOW = [
     '^/checkin/(trae|qoder|officeace|codearts|minimax|lobsterai|workbuddy|workbuddy-ai)$',
     '^/engine/regenerate$',
     '^/engine/gateway-key$',
+    '^/engine/gateway-key/rotate$',
+    '^/keys$',
+    '^/keys/[A-Za-z0-9._-]{1,64}/revoke$',
     '^/codex/sync$',
     '^/codex/unsync$',
     '^/codex/no-proxy$',
@@ -183,6 +214,10 @@ const ALLOW = [
     '^/providers/trae-cdp/config$',
     '^/providers/trae-cdp/model$',
     '^/providers/trae-cdp/models/refresh$',
+    '^/providers/doubao-cdp/open$',
+    '^/providers/doubao-cdp/config$',
+    '^/providers/doubao-cdp/model$',
+    '^/providers/doubao-cdp/models/refresh$',
     '^/codex/model-map$',
     '^/codex/reasoning-map$',
     '^/orchestrator/config$',
@@ -204,7 +239,7 @@ const ALLOW = [
     '^/token-saver/memo$',
     '^/token-saver/compact/run$',
     '^/token-saver/compact/clear$',
-    '^/original-accounts/(qwenwork|doubao)/(authorize|callback|disconnect)$',
+    '^/original-accounts/(qwenwork|doubao)/(authorize|callback|cancel|disconnect)$',
     '^/original-accounts/(qwenwork|trae|qoder|doubao)/(models|select|test)$',
     '^/original-accounts/(trae|qoder)/(acp-config|acp-detect|acp-install|acp-uninstall)$',
     '^/dsh/sync$',
@@ -236,9 +271,49 @@ const ALLOW = [
     '^/backup/export$',
     '^/backup/import$',
     '^/channels/load-batch$',
+    '^/gateway/budget/config$',
+    '^/gateway/budget/reset$',
+    '^/gateway/kv-inspector/clear$',
+    '^/gateway/subtask-cache/config$',
+    '^/gateway/subtask-cache/clear$',
+    '^/account-pool/upsert$',
+    '^/account-pool/remove$',
+    '^/account-pool/cooldown/clear$',
+    '^/ecosystem/sync$',
+    '^/ecosystem/unsync$',
+    '^/arena/run$',
+    '^/arena/apply$',
+    '^/web-cdp/profiles/upsert$',
+    '^/web-cdp/profiles/delete$',
+    '^/web-cdp/profiles/test$',
+    '^/gateway/privacy/config$',
+    '^/gateway/privacy/reset$',
+    '^/catalog-radar/scan$',
+    '^/catalog-radar/clear$',
+    '^/strategy/apply$',
+    '^/hooks/upsert$',
+    '^/hooks/delete$',
+    '^/attribution/clear$',
+    '^/replay/config$',
+    '^/replay/run$',
+    '^/replay/clear$',
+    '^/notifications/config$',
+    '^/notifications/test$',
+    '^/lan-gateway/config$',
+    '^/lan-gateway/token/create$',
+    '^/lan-gateway/token/revoke$',
+    '^/quota-drainer/config$',
+    '^/quota-drainer/enqueue$',
+    '^/quota-drainer/remove$',
+    '^/quota-drainer/run$',
+    '^/diagnostics/health-check/clean-revoked$',
+    '^/aliases/upsert$',
+    '^/aliases/delete$',
+    '^/models/probe-capabilities$',
   ]),
   ...routes('DELETE', [
     '^/login/[A-Za-z0-9._-]{1,120}$',
+    '^/keys/[A-Za-z0-9._-]{1,64}$',
     '^/orchestrator/preset/[A-Za-z0-9._-]{1,64}$',
     '^/vision-bridge/preset/[A-Za-z0-9._-]{1,64}$',
     `^/checkin/manual/[A-Za-z][A-Za-z0-9_-]{1,31}/[A-Za-z0-9._-]{1,120}$`,
@@ -327,7 +402,10 @@ async function readQwenWork(slot) {
     if (!encKey) throw new Error('no encrypted_key')
     const key = await dpapiUnprotect(encKey, { stripPrefix5: true })
     const auth = JSON.parse(aesGcmOpenV10(await readFile(authFile), key).toString('utf8'))
-    const origin = (auth.endpoints && auth.endpoints.apiOrigin) || 'https://gateway.qwenwork.cn'
+    const rawOrigin = auth.endpoints && auth.endpoints.apiOrigin
+    const origin = (rawOrigin && isOfficialHttps(rawOrigin, 'qwenwork.cn'))
+      ? rawOrigin.replace(/\/+$/, '')
+      : 'https://gateway.qwenwork.cn'
     const { balance, wallets } = await qwenFetchPair(origin, auth.token, auth.loginDeviceId)
     const u = auth.user || {}
     return {
@@ -507,6 +585,9 @@ export function apply(ctx) {
   } catch { /* 宿主无 effect 时忽略 */ }
   const core = createLocalControl({ modelHome: mh, dshHome: dh, profileDir: profileDir(), localGateway })
   try {
+    ctx.effect?.(() => () => { void core.close?.().catch?.(() => {}) }, 'dsh-model-providers: core')
+  } catch { /* 宿主无 effect 时忽略 */ }
+  try {
     core.orchestrator?.attachHost?.(ctx)
     ctx.effect?.(() => () => { try { core.orchestrator?.dispose?.() } catch { /* ignore */ } }, 'dsh-model-providers: orchestrator')
   } catch { /* 可选双模型编排挂载失败不影响核心插件 */ }
@@ -531,9 +612,15 @@ export function apply(ctx) {
 
   async function dispatchCall(req, res) {
     let envelope
+    let rawBytes = 0
     try {
-      envelope = await bodyJson(req)
-    } catch {
+      const parsed = await bodyJsonWithSize(req, 2621440)
+      envelope = parsed.data
+      rawBytes = parsed.bytes
+    } catch (e) {
+      if (e && e.message === 'body too large') {
+        return reply(res, 413, { error: { code: 'body_too_large', message: '请求体超过 2.5 MB 上限' } })
+      }
       return reply(res, 400, { error: { code: 'invalid_json', message: 'invalid JSON' } })
     }
     if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
@@ -541,6 +628,9 @@ export function apply(ctx) {
     }
     const method = String(envelope.method || 'GET').toUpperCase()
     const path = String(envelope.path || '')
+    if (path !== '/backup/import' && rawBytes > 1048576) {
+      return reply(res, 413, { error: { code: 'body_too_large', message: '请求体超过 1 MB 上限' } })
+    }
     if (path.startsWith('/original-accounts/') && method === 'POST') {
       // Only the local settings UI may manage grants or launch a billable account probe.
       const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket?.remoteAddress)
@@ -614,6 +704,13 @@ export function apply(ctx) {
 
   const table = [
     { path: PREFIX + '/call', needToken: true, run: dispatchCall },
+    {
+      path: PREFIX + '/events', needToken: true,
+      run: async (req, res) => {
+        await bodyJson(req, 4096).catch(() => ({}))
+        return core.attachEventStream(req, res)
+      },
+    },
     { path: PREFIX + '/host', needToken: true, run: async (req, res) => reply(res, 200, await core.hostInfo()) },
     { path: PREFIX + '/token', needToken: false, run: (req, res) => reply(res, 200, { token }) },
     {

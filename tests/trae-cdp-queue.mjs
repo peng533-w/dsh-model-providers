@@ -8,9 +8,17 @@ import {
   buildTraeTurnPrompt,
   deriveTraeConvKey,
   buildTraeNewChatPrompt,
+  sanitizeTraeSystemText,
   detectTitleGeneration,
+  detectUnsupportedToolRequest,
+  estimateTraeTokens,
+  _resetTraeConvStateForTest,
   TRAE_BUSY_WAIT_MS,
+  TRAE_APPROVAL_ABORT_MS,
 } from '../core/providers/trae-cdp.js'
+import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 let pass = 0
 let fail = 0
@@ -28,7 +36,15 @@ t('running icon: chat-icon-task-state-running = 忙', classifyTraeState({ ...idl
 t('connecting 类名 = 忙', classifyTraeState({ ...idleState, btnCls: 'chat-input-v2-send-button disabled connecting' }).running === true)
 t('「正在思考」状态文案 = 忙（旧实现只看「思考中」会漏）', classifyTraeState({ ...idleState, statusTexts: ['正在思考 U'] }).running === true)
 t('「思考中」状态文案 = 忙', classifyTraeState({ ...idleState, statusTexts: ['TRAE 思考中'] }).running === true)
-t('「等待审批」状态文案 = 忙', classifyTraeState({ ...idleState, statusTexts: ['等待审批'] }).busy === true)
+t('「等待审批」状态文案 = 忙且 approval=true, reason=waiting_approval', (() => {
+  const r = classifyTraeState({ ...idleState, statusTexts: ['等待审批'] })
+  return r.busy === true && r.approval === true && r.reason === 'waiting_approval'
+})())
+t('独立 approval 字段 = busy 且 reason=waiting_approval', (() => {
+  const r = classifyTraeState({ ...idleState, approval: true })
+  return r.busy === true && r.approval === true && r.reason === 'waiting_approval'
+})())
+t('APPROVAL 早停阈值合理（>=2s 且 <=10s）', TRAE_APPROVAL_ABORT_MS >= 2000 && TRAE_APPROVAL_ABORT_MS <= 10000)
 t('等待发送队列 = busy 且 reason=queued_pending', (() => {
   const r = classifyTraeState({ ...idleState, pending: true })
   return r.busy === true && r.pending === true && r.reason === 'queued_pending'
@@ -77,7 +93,7 @@ function makeFakePage ({ mode = 'normal' } = {}) {
     s.btnCls = 'chat-input-v2-send-button'
     s.statusTexts = ['TRAE 思考中']
     s.timers.push(setTimeout(() => { s.agents.push({ text: '收到', seen: false }); s.statusTexts = ['正在思考 U'] }, 600))
-    s.timers.push(setTimeout(() => { s.statusTexts = [] }, 1400))
+    s.timers.push(setTimeout(() => { s.statusTexts = []; s.icon = 'chat-icon-arrow-up'; s.btnCls = 'chat-input-v2-send-button disabled' }, 1400))
   }
 
   const handle = (method, params = {}) => {
@@ -117,6 +133,7 @@ function makeFakePage ({ mode = 'normal' } = {}) {
     }
     if (method === 'Runtime.evaluate') {
       const expr = String(params.expression || '')
+      if (expr === 'document.visibilityState') return 'visible'
       if (expr.includes('statusTexts') && expr.includes('btnCls')) return ui()
       if (expr.includes('setAttribute') && expr.includes('data-cdp-seen')) {
         for (const a of s.agents) a.seen = true
@@ -241,6 +258,33 @@ try {
     t('abort 触发了停止按钮点击并清空残留草稿', page.state.stopClicks >= 1 && page.state.composerText === '', JSON.stringify({ stopClicks: page.state.stopClicks, composer: page.state.composerText }))
   }
 
+  // 8b. 生成中出现「等待审批」：在 ~4s 后主动停止并早退 waiting_approval（远小于 180s 超时）
+  {
+    const page = makeFakePage()
+    const origHandle = page.handle
+    page.handle = (method, params) => {
+      if (method === 'Runtime.evaluate' && String(params?.expression || '').includes('statusTexts') && page.state.userCount > 0 && page.state.stopClicks === 0) {
+        page.state.statusTexts = ['等待审批']
+        page.state.icon = 'chat-icon-stop'
+      }
+      return origHandle(method, params)
+    }
+    const restore = installFakeCdp(page)
+    const cap = { status: 0, body: null }
+    const t0 = Date.now()
+    await serveTraeCdpChat({
+      payload: { model: 'trae-solo', messages: [{ role: 'user', content: '执行一下' }] },
+      entry: { name: 'trae-cdp', adapter: { credentials: { port: 9322 } } },
+      res: { writableEnded: false, writeHead () {}, write () {}, end () {} },
+      writeJson: (r, s, o) => { cap.status = s; cap.body = o },
+    })
+    const elapsed = Date.now() - t0
+    restore()
+    page.dispose()
+    t('等待审批早停返回 503 bridge_waiting_approval', cap.status === 503 && cap.body?.error?.type === 'bridge_waiting_approval' && cap.body?.error?.code === 'waiting_approval', JSON.stringify(cap))
+    t('等待审批在 ~4-12s 内早退并点击停止', elapsed < 15000 && page.state.stopClicks >= 1, JSON.stringify({ elapsed, stopClicks: page.state.stopClicks }))
+  }
+
   // 8. serveTraeCdpChat 对 trae_busy 输出 503 bridge_busy + code=trae_busy（且非 502）
   {
     const page = makeFakePage()
@@ -333,7 +377,119 @@ t('标题生成旁路识别：命中系统提示且不误判普通提问', (() =
   ])
   return hit === true && miss === false
 })())
-t('serveTraeCdpChat：标题旁路请求本地直接返回且完全不碰 CDP 端口', (async () => {
+t('系统提示净化：剔除 DSH 宿主样板与旧模型名，保留用户规则并补纯文本提示', (() => {
+  const raw = [
+    '<system-reminder>UI note</system-reminder>',
+    'You are an AI agent powered by DeepSeek Harness.',
+    'You are a coding agent powered by the deepseek-v4.1-flash-1017 model.',
+    'When the user asks for a Word document, use office_create_docx to create a real .docx file.',
+    '## Task planning with Timeline\nBefore substantive multi-step work, use timeline_tree and timeline_tasks.',
+    '请始终用简洁中文回答。',
+  ].join('\n\n')
+  const out = sanitizeTraeSystemText(raw)
+  return !out.includes('DeepSeek Harness') &&
+    !out.includes('deepseek-v4.1-flash-1017') &&
+    !out.includes('office_create_docx') &&
+    !out.includes('timeline_tree') &&
+    !out.includes('<system-reminder>') &&
+    out.includes('请始终用简洁中文回答。') &&
+    out.includes('纯文本桥接')
+})())
+t('系统提示净化：普通短系统指令原样保留', sanitizeTraeSystemText('你是编程助手') === '你是编程助手')
+t('系统提示净化：超长非 DSH 系统提示截断在 2500 字内', (() => {
+  const out = sanitizeTraeSystemText('A'.repeat(4000))
+  return out.length < 2500 && out.includes('已省略过长系统指令')
+})())
+
+t('工具请求拦截：强制 tool_choice 或工具历史返回 unsupported，纯问答带 passive tools 放行', (() => {
+  const passive = detectUnsupportedToolRequest({ tools: [{ type: 'function', function: { name: 'read' } }], tool_choice: 'auto', messages: [{ role: 'user', content: '你好' }] })
+  const reqChoice = detectUnsupportedToolRequest({ tools: [{ type: 'function', function: { name: 'read' } }], tool_choice: 'required', messages: [{ role: 'user', content: '读文件' }] })
+  const fnChoice = detectUnsupportedToolRequest({ tools: [{ type: 'function', function: { name: 'read' } }], tool_choice: { type: 'function', function: { name: 'read' } }, messages: [{ role: 'user', content: '读文件' }] })
+  const toolHist = detectUnsupportedToolRequest({ messages: [{ role: 'tool', tool_call_id: '1', content: 'ok' }] })
+  const callHist = detectUnsupportedToolRequest({ messages: [{ role: 'assistant', tool_calls: [{ id: '1', type: 'function', function: { name: 'read', arguments: '{}' } }] }] })
+  return passive.unsupported === false &&
+    reqChoice.unsupported === true && reqChoice.reason === 'tool_choice_required' &&
+    fnChoice.unsupported === true &&
+    toolHist.unsupported === true && toolHist.reason === 'tool_history_present' &&
+    callHist.unsupported === true && callHist.reason === 'tool_calls_history_present'
+})())
+
+t('serveTraeCdpChat：强制工具调用直接 400 tools_not_supported 且不碰 CDP', await (async () => {
+  let cap = null
+  await serveTraeCdpChat({
+    payload: { model: 'trae-cdp/GLM-5.3', tools: [{ type: 'function', function: { name: 'edit_file' } }], tool_choice: 'required', messages: [{ role: 'user', content: '改代码' }] },
+    entry: { name: 'trae-cdp', adapter: { credentials: { port: 59999 } } },
+    res: { writableEnded: false, writeHead () {}, write () {}, end () {} },
+    writeJson: (_r, status, obj) => { cap = { status, obj } },
+  })
+  return cap?.status === 400 && cap?.obj?.error?.code === 'tools_not_supported'
+})())
+
+t('Token 估算：中英文均返回正整数且中文密度高于英文', (() => {
+  const cn = estimateTraeTokens('你好世界你好世界')
+  const en = estimateTraeTokens('hello world ok')
+  return cn > 0 && en > 0 && estimateTraeTokens('') === 0 && cn > Math.round(en * 0.8)
+})())
+
+t('增量伪流式：SSE 边生成边推送分片并附带估算 usage 供 stats.json 采集', await (async () => {
+  const page = makeFakePage()
+  const origHandle = page.handle
+  let pollStep = 0
+  page.handle = (method, params) => {
+    if (method === 'Runtime.evaluate' && String(params?.expression || '') === 'document.title') return '渐进会话标题'
+    if (method === 'Runtime.evaluate' && String(params?.expression || '').includes('found: false') && page.state.userCount > 0) {
+      const unseen = page.state.agents.filter((a) => !a.seen)
+      if (!unseen.length) return { found: false, body: '', thinking: false }
+      pollStep++
+      const text = pollStep === 1 ? '收到' : (pollStep === 2 ? '收到，开始' : '收到，开始回复')
+      unseen[unseen.length - 1].text = text
+      return { found: true, body: text, thinking: pollStep < 3 || page.state.statusTexts.length > 0 }
+    }
+    return origHandle(method, params)
+  }
+  const restore = installFakeCdp(page)
+  const chunks = []
+  let headStatus = 0
+  let ended = false
+  const tmpHome = mkdtempSync(join(tmpdir(), 'dmp-trae-sess-'))
+  try {
+    _resetTraeConvStateForTest()
+    const fakeRes = {
+      get writableEnded () { return ended },
+      writeHead (s) { headStatus = s },
+      write (c) { chunks.push({ t: Date.now(), s: String(c) }) },
+      end () { ended = true },
+    }
+    await serveTraeCdpChat({
+      payload: { model: 'trae-solo', stream: true, messages: [{ role: 'user', content: '增量流式测试消息' }] },
+      entry: { name: 'trae-cdp', adapter: { modelHome: tmpHome, credentials: { port: 9322 } } },
+      res: fakeRes,
+    })
+    const joined = chunks.map((c) => c.s).join('')
+    const dataLines = joined.split('\n').filter((l) => l.startsWith('data: ') && !l.includes('[DONE]')).map((l) => JSON.parse(l.slice(6)))
+    const contentText = dataLines.map((d) => d.choices?.[0]?.delta?.content || '').join('')
+    const contentChunks = dataLines.filter((d) => d.choices?.[0]?.delta?.content)
+    const usageLine = dataLines.find((d) => d.usage)
+    const sessFile = join(tmpHome, 'trae-cdp-sessions.json')
+    const saved = existsSync(sessFile) ? JSON.parse(readFileSync(sessFile, 'utf8')) : null
+    const savedRaw = existsSync(sessFile) ? readFileSync(sessFile, 'utf8') : ''
+    const ok = headStatus === 200 && ended === true && contentText === '收到，开始回复' &&
+      contentChunks.length >= 2 &&
+      usageLine?.usage?.prompt_tokens > 0 && usageLine?.usage?.completion_tokens > 0 &&
+      joined.includes('data: [DONE]') &&
+      saved?.bindings && Object.values(saved.bindings).some((b) => b.title === '渐进会话标题') &&
+      !savedRaw.includes('增量流式测试消息')
+    if (!ok) console.log('STREAM_DIAG:', JSON.stringify({ headStatus, ended, contentText, chunksLen: contentChunks.length, usage: usageLine?.usage, hasDone: joined.includes('data: [DONE]'), saved }))
+    return ok
+  } finally {
+    restore()
+    page.dispose()
+    _resetTraeConvStateForTest()
+    rmSync(tmpHome, { recursive: true, force: true })
+  }
+})())
+
+t('serveTraeCdpChat：标题旁路请求本地直接返回且完全不碰 CDP 端口', await (async () => {
   let body = null
   const fakeRes = { writableEnded: false, writeHead () {}, write () {}, end () {} }
   const r = await serveTraeCdpChat({
