@@ -7,6 +7,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLocalGateway } from '../core/local-gateway.js'
+import { createLocalControl } from '../core/index.js'
+import { createChannelAccess } from '../channels.js'
 import { classifyDoubaoCheckinSnapshot, dispatchNativeClick } from '../core/headless-checkin.js'
 
 let pass = 0
@@ -122,6 +124,136 @@ await test('/v1/responses 桥接到 adapterName 渠道（mock 上游返回标准
   } finally {
     globalThis.fetch = origFetch
     if (gw) await gw.stop().catch(() => {})
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('Qoder checkin 使用 camp.campaignId、发送 JSON content-type，且 HTTP 400 失败时 amount=0', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dmp-qoder-ck-'))
+  const origFetch = globalThis.fetch
+  const origEnv = process.env.DSH_QODER_DATA_DIR
+  const captured = []
+  try {
+    process.env.DSH_QODER_DATA_DIR = dir
+    writeFileSync(join(dir, '.qoder-auth.json'), JSON.stringify({
+      credentials: [{ id: 'acc-1', label: 'test-user', pat: 'pat-fake-123' }],
+    }), 'utf8')
+    let returnOk = false
+    globalThis.fetch = async (url, opts = {}) => {
+      const s = String(url)
+      captured.push({ url: s, method: opts.method || 'GET', headers: opts.headers || {} })
+      if (s.includes('/api/v1/jobToken/exchange')) {
+        return new Response(JSON.stringify({ token: 'jt-fake' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (s.includes('/sash/api/v1/me/campaigns/')) {
+        if (!returnOk) {
+          return new Response(JSON.stringify({ message: 'bad campaign request' }), { status: 400, headers: { 'content-type': 'application/json' } })
+        }
+        return new Response(JSON.stringify({ code: 0, success: true, message: '签到成功' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (s.includes('/sash/api/v1/me/campaigns')) {
+        return new Response(JSON.stringify({
+          data: {
+            campaigns: [{ campaignId: 'camp-real-001', actionType: 'CLAIM_BENEFIT', claimStatus: 'CLAIMABLE', benefit: { amount: 100 } }],
+          },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (s.includes('/api/v1/userinfo')) {
+        return new Response(JSON.stringify({ name: 'user-test' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('not found', { status: 404 })
+    }
+    const ca = createChannelAccess({ dshHome: dir, profileDir: dir, modelHome: dir })
+    const rFail = await ca.action('qoder', 'checkin', { region: 'cn' })
+    assert.equal(rFail.length, 1)
+    assert.equal(rFail[0].state, 'failed')
+    assert.equal(rFail[0].amount, 0)
+    assert.equal(rFail[0].credit, 0)
+    assert.ok(rFail[0].message.includes('bad campaign request'))
+    const claimCall = captured.find((c) => c.url.includes('/claim'))
+    assert.ok(claimCall, 'expected claim POST call')
+    assert.ok(claimCall.url.includes('/campaigns/camp-real-001/claim'), `unexpected claim URL: ${claimCall.url}`)
+    assert.ok(!claimCall.url.includes('/undefined/'), 'must not send /undefined/')
+    assert.equal(claimCall.headers['content-type'], 'application/json')
+
+    returnOk = true
+    const rOk = await ca.action('qoder', 'checkin', { region: 'cn' })
+    assert.equal(rOk[0].state, 'signed')
+    assert.equal(rOk[0].amount, 100)
+    assert.equal(rOk[0].credit, 100)
+  } finally {
+    globalThis.fetch = origFetch
+    if (origEnv === undefined) delete process.env.DSH_QODER_DATA_DIR
+    else process.env.DSH_QODER_DATA_DIR = origEnv
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+await test('control.js: isSettledCheckinState 不跳过 none 占位，且 summarizeCheckinResult 排除失败账号积分', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dmp-ck-settled-'))
+  const origFetch = globalThis.fetch
+  const origEnv = process.env.DSH_QODER_DATA_DIR
+  try {
+    process.env.DSH_QODER_DATA_DIR = dir
+    writeFileSync(join(dir, '.qoder-auth.json'), JSON.stringify({
+      credentials: [{ id: 'acc-1', label: 'q1', pat: 'pat-fake-456' }],
+    }), 'utf8')
+    globalThis.fetch = async (url) => {
+      const s = String(url)
+      if (s.includes('/api/v1/jobToken/exchange')) {
+        return new Response(JSON.stringify({ token: 'jt-fake' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (s.includes('/sash/api/v1/me/campaigns/')) {
+        return new Response(JSON.stringify({ message: 'claim denied' }), { status: 400, headers: { 'content-type': 'application/json' } })
+      }
+      if (s.includes('/sash/api/v1/me/campaigns')) {
+        return new Response(JSON.stringify({
+          data: { campaigns: [{ campaignId: 'camp-002', actionType: 'CLAIM_BENEFIT', claimStatus: 'CLAIMABLE', benefit: { amount: 100 } }] },
+        }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      if (s.includes('/api/v1/userinfo')) {
+        return new Response(JSON.stringify({ name: 'q1' }), { status: 200, headers: { 'content-type': 'application/json' } })
+      }
+      return new Response('not found', { status: 404 })
+    }
+    const core = createLocalControl({ modelHome: dir, dshHome: dir })
+    const nowDate = new Date()
+    const today = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`
+    writeFileSync(join(dir, 'checkin.json'), JSON.stringify({
+      auto: true,
+      date: today,
+      providers: {
+        trae: { enabled: true, time: '00:00' },
+        workbuddy: { enabled: true, time: '00:00' },
+        codearts: { enabled: true, time: '00:00' },
+        qoder: { enabled: true, time: '00:00' },
+        doubao: { enabled: false, time: '09:25' },
+        lobsterai: { enabled: false, time: '09:30' },
+      },
+      attempts: { trae: { count: 1, lastAt: Date.now() } },
+      results: [
+        { id: 'trae', label: 'Trae', state: 'signed', amount: 50, message: 'ok', accounts: [], at: new Date().toISOString() },
+        { id: 'workbuddy', label: 'WorkBuddy', state: 'none', amount: 0, message: '今日尚未执行', accounts: [], at: '' },
+        { id: 'codearts', label: 'CodeArts', state: 'none', amount: 0, message: '今日尚未执行', accounts: [], at: '' },
+        { id: 'qoder', label: 'Qoder', state: 'none', amount: 0, message: '今日尚未执行', accounts: [], at: '' },
+      ],
+    }), 'utf8')
+    const res = await core.handle('POST', '/checkin', { provider: 'qoder' }, 'zh')
+    assert.equal(res.status, 200)
+    const qRow = res.body.results?.find((r) => r.id === 'qoder')
+    assert.ok(qRow, 'missing qoder result row')
+    assert.equal(qRow.state, 'failed')
+    assert.equal(qRow.amount, 0, 'failed account amount must not be summed into total')
+
+    const { readFileSync } = await import('node:fs')
+    const ctrlSrc = readFileSync(new URL('../core/control.js', import.meta.url), 'utf8')
+    const mFn = /function isSettledCheckinState\s*\([^)]*\)\s*\{([^}]*)\}/.exec(ctrlSrc)
+    assert.ok(mFn, 'missing isSettledCheckinState')
+    assert.ok(!mFn[1].includes("'none'"), 'isSettledCheckinState must NOT treat none as settled')
+  } finally {
+    globalThis.fetch = origFetch
+    if (origEnv === undefined) delete process.env.DSH_QODER_DATA_DIR
+    else process.env.DSH_QODER_DATA_DIR = origEnv
     rmSync(dir, { recursive: true, force: true })
   }
 })

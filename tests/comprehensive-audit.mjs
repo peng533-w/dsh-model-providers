@@ -1034,13 +1034,13 @@ try {
   t('codex status does not leak raw dshm_ key', !/dshm_[A-Za-z0-9]{20,}/.test(cdxJ))
 
   // Credit config independent toggles
-  await ctrl.handle('POST', '/credit/config', { showWasteTab: false }, 'zh')
+  await ctrl.handle('POST', '/credit/config', { showWasteTab: false, showCodexTab: false }, 'zh')
   const cc1 = (await ctrl.handle('GET', '/credit/current', undefined, 'zh')).body
   t('credit/config showWasteTab=false independent of showCodexTab', cc1.showWasteTab === false && cc1.showCodexTab === false)
   await ctrl.handle('POST', '/credit/config', { showCodexTab: true }, 'zh')
   const cc2 = (await ctrl.handle('GET', '/credit/current', undefined, 'zh')).body
   t('credit/config showCodexTab=true independent of showWasteTab', cc2.showWasteTab === false && cc2.showCodexTab === true)
-  await ctrl.handle('POST', '/credit/config', { showWasteTab: true, showCodexTab: false }, 'zh')
+  await ctrl.handle('POST', '/credit/config', { showWasteTab: true, showCodexTab: true }, 'zh')
 
   // Unknown routes / bad inputs
   t('control unknown GET -> 404', (await ctrl.handle('GET', '/no-such-route', undefined, 'zh')).status === 404)
@@ -1300,13 +1300,24 @@ t('reportActiveModelSelection dispatches event', heard?.provider === 'dsh-model-
 const hs = makeClientHost()
 const sTree = hs.render(hs.ui.SettingsSection)
 const sTexts = hs.texts(sTree)
-t('SettingsSection hides codex/orchestrator/vision by default', !sTexts.includes('导入到 Codex') && !sTexts.includes('双模型编排') && !sTexts.includes('视觉桥接'))
-t('SettingsSection exposes window.__dmpSetCodexEnabled / Vision / Orchestrator', typeof hs.win.__dmpSetCodexEnabled === 'function' && typeof hs.win.__dmpSetVisionEnabled === 'function' && typeof hs.win.__dmpSetOrchestratorEnabled === 'function')
+t('SettingsSection shows optional tabs by default', sTexts.includes('外部工具接入') && sTexts.includes('双模型编排') && sTexts.includes('视觉桥接') && sTexts.includes('路由') && sTexts.includes('成本安全') && sTexts.includes('网关增强'))
+t('SettingsSection exposes window.__dmpSetCodexEnabled / Vision / Orchestrator', typeof hs.win.__dmpSetCodexEnabled === 'function' && typeof hs.win.__dmpSetVisionEnabled === 'function' && typeof hs.win.__dmpSetOrchestratorEnabled === 'function' && typeof hs.win.__dmpSetRoutingEnabled === 'function' && typeof hs.win.__dmpSetGuardEnabled === 'function' && typeof hs.win.__dmpSetGatewayEnabled === 'function')
+hs.win.__dmpSetCodexEnabled(false)
+hs.win.__dmpSetOrchestratorEnabled(false)
+hs.win.__dmpSetVisionEnabled(false)
+hs.win.__dmpSetRoutingEnabled(false)
+hs.win.__dmpSetGuardEnabled(false)
+hs.win.__dmpSetGatewayEnabled(false)
+const sTextsOff = hs.texts(hs.render(hs.ui.SettingsSection))
+t('SettingsSection hides optional tabs when toggled off', !sTextsOff.includes('外部工具接入') && !sTextsOff.includes('双模型编排') && !sTextsOff.includes('视觉桥接') && !sTextsOff.includes('路由') && !sTextsOff.includes('成本安全') && !sTextsOff.includes('网关增强'))
 hs.win.__dmpSetCodexEnabled(true)
 hs.win.__dmpSetOrchestratorEnabled(true)
 hs.win.__dmpSetVisionEnabled(true)
+hs.win.__dmpSetRoutingEnabled(true)
+hs.win.__dmpSetGuardEnabled(true)
+hs.win.__dmpSetGatewayEnabled(true)
 const sTexts2 = hs.texts(hs.render(hs.ui.SettingsSection))
-t('SettingsSection shows optional tabs when enabled & codex precedes diag', sTexts2.includes('导入到 Codex') && sTexts2.includes('双模型编排') && sTexts2.includes('视觉桥接') && sTexts2.indexOf('导入到 Codex') < sTexts2.indexOf('诊断'))
+t('SettingsSection shows optional tabs when enabled & codex precedes diag', sTexts2.includes('外部工具接入') && sTexts2.includes('双模型编排') && sTexts2.includes('视觉桥接') && sTexts2.indexOf('外部工具接入') < sTexts2.indexOf('诊断'))
 
 /* ════════════════════════════════════════════════════════════════
  * 17. 深度全量矩阵：逐供应商 control.js / dsh-sync / 安全护栏 / Responses / Codex / 网关 / 渠道编解码 / 积分

@@ -166,6 +166,192 @@ export async function testWebCdpPort (port) {
   }
 }
 
+export function deriveProfileIdFromOrigin (origin) {
+  try {
+    const host = new URL(String(origin || '')).hostname.toLowerCase().replace(/^(?:www|chat|ai)\./, '')
+    const slug = host.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24).replace(/-+$/g, '')
+    return slug.length >= 2 ? slug : 'web-ai'
+  } catch {
+    return 'web-ai'
+  }
+}
+
+function isPublicHttpUrl (raw) {
+  try {
+    const u = new URL(String(raw || ''))
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return null
+    if (u.username || u.password) return null
+    const h = u.hostname.toLowerCase()
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1') return null
+    return u
+  } catch { return null }
+}
+
+export async function listWebCdpTabs (port, { listFn = cdpListOnPort } = {}) {
+  const p = Number(port)
+  if (!Number.isInteger(p) || p < 9222 || p > 65535) {
+    return { ok: false, error: '无效端口（需 9222–65535）', tabs: [] }
+  }
+  try {
+    const list = await listFn(p, 2500)
+    const tabs = []
+    for (const t of (Array.isArray(list) ? list : [])) {
+      if (!t || t.type !== 'page' || !t.webSocketDebuggerUrl) continue
+      const u = isPublicHttpUrl(t.url)
+      if (!u) continue
+      tabs.push({
+        id: String(t.id || '').slice(0, 80),
+        title: String(t.title || u.hostname).trim().slice(0, 60),
+        url: u.origin + u.pathname,
+        origin: u.origin,
+      })
+    }
+    return { ok: true, port: p, tabs: tabs.slice(0, 20) }
+  } catch (e) {
+    return { ok: false, port: p, error: String(e?.message || e), tabs: [] }
+  }
+}
+
+// 固定只读 DOM 探测脚本：绝不点击/输入/读取 Cookie 或对话正文，仅提取语义化 CSS 选择器与元素数量
+function buildDetectDomExpr () {
+  return `(() => {
+    const vh = window.innerHeight || 768;
+    const isVis = (el) => {
+      if (!el || !el.getBoundingClientRect) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width < 12 || r.height < 12) return false;
+      const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      return !st || (st.display !== 'none' && st.visibility !== 'hidden' && st.opacity !== '0');
+    };
+    const isSafeVal = (v) => Boolean(v && v.length <= 48 && /^[A-Za-z0-9\\u4e00-\\u9fff_\\-\\s.]+$/.test(v));
+    const isHashed = (s) => /[a-f0-9]{7,}|^css-|__[A-Za-z0-9]{5,}/.test(String(s || ''));
+    const verifySel = '[class*="captcha"], iframe[src*="captcha"], [id*="captcha"], [class*="geetest"], [class*="cf-turnstile"]';
+    const verifyEls = Array.from(document.querySelectorAll(verifySel)).filter(isVis);
+    if (verifyEls.length) {
+      return { verify: true, origin: location.origin, title: String(document.title || '').slice(0, 60) };
+    }
+    const buildSel = (el, tagFallback) => {
+      const tag = (el.tagName || '').toLowerCase() || tagFallback;
+      const tid = el.getAttribute('data-testid');
+      if (isSafeVal(tid)) return tag + '[data-testid="' + tid + '"]';
+      const id = el.id;
+      if (isSafeVal(id) && !isHashed(id) && /^[A-Za-z][A-Za-z0-9_-]{1,36}$/.test(id)) return '#' + id;
+      const al = el.getAttribute('aria-label');
+      if (isSafeVal(al)) return tag + '[aria-label="' + al + '"]';
+      const ph = el.getAttribute('placeholder');
+      if (ph && ph.length >= 2 && ph.length <= 20 && isSafeVal(ph)) return tag + '[placeholder*="' + ph.slice(0, 12) + '"]';
+      if (el.getAttribute('contenteditable') === 'true') return tag + '[contenteditable="true"]';
+      if (el.getAttribute('role') === 'textbox') return '[role="textbox"]';
+      if (tag === 'button' && el.getAttribute('type') === 'submit') return 'button[type="submit"]';
+      return tagFallback;
+    };
+    const hintRe = /问|输入|聊|说|发送|消息|ask|prompt|message|chat|type|anything/i;
+    const inputs = Array.from(document.querySelectorAll('textarea, div[contenteditable="true"], [role="textbox"]')).filter((el) => {
+      if (!isVis(el) || el.disabled || el.readOnly) return false;
+      const r = el.getBoundingClientRect();
+      return r.width >= 120 && r.height >= 20 && (el.getAttribute('type') || '').toLowerCase() !== 'search';
+    });
+    let bestIn = null, bestInScore = -1;
+    for (const el of inputs) {
+      const r = el.getBoundingClientRect();
+      let sc = (r.top > vh * 0.45 ? 4 : 1) + Math.min(3, r.width / 250);
+      if (el.tagName === 'TEXTAREA' || el.getAttribute('contenteditable') === 'true') sc += 2;
+      if (hintRe.test((el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || ''))) sc += 4;
+      if (sc > bestInScore) { bestInScore = sc; bestIn = el; }
+    }
+    const inputSel = bestIn ? buildSel(bestIn, bestIn.tagName === 'TEXTAREA' ? 'textarea' : 'div[contenteditable="true"]') : '';
+    const sendRe = /发送|提交|send|submit/i;
+    const stopRe = /停止|终止|暂停|stop|abort/i;
+    let sendBtn = null, sendCount = 0;
+    if (bestIn) {
+      let box = bestIn.parentElement;
+      for (let hop = 0; hop < 4 && box && box !== document.body; hop++, box = box.parentElement) {
+        const btns = Array.from(box.querySelectorAll('button, [role="button"]')).filter(isVis);
+        const hits = btns.filter((b) => b.getAttribute('type') === 'submit' || sendRe.test((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '').slice(0, 12)));
+        if (hits.length) { sendBtn = hits[hits.length - 1]; sendCount = hits.length; break; }
+      }
+    }
+    const sendSel = sendBtn ? buildSel(sendBtn, 'button[type="submit"]') : '';
+    const allBtns = Array.from(document.querySelectorAll('button, [role="button"]')).filter(isVis);
+    const stopHits = allBtns.filter((b) => stopRe.test((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.innerText || '').slice(0, 12) + ' ' + (b.className || '')));
+    const stopSel = stopHits.length ? buildSel(stopHits[0], 'button[class*="stop"]') : '';
+    const msgCandidates = ['[data-message-author-role="assistant"]', '.markdown-body', '[class*="markdown"]', '[class*="assistant"]', '[class*="answer"]', '[class*="prose"]', '[class*="message-content"]', '[class*="reply"]'];
+    let msgSel = '', msgCount = 0;
+    for (const c of msgCandidates) {
+      const list = Array.from(document.querySelectorAll(c)).filter((el) => isVis(el) && String(el.textContent || '').trim().length > 0);
+      if (list.length > 0) { msgSel = c; msgCount = list.length; break; }
+    }
+    return {
+      verify: false,
+      origin: location.origin,
+      title: String(document.title || '').slice(0, 60),
+      selectors: { input: inputSel, sendBtn: sendSel, stopBtn: stopSel, assistantMsg: msgSel, verifyModal: verifySel },
+      matched: { input: Boolean(inputSel), sendBtn: Boolean(sendSel), stopBtn: Boolean(stopSel), assistantMsg: Boolean(msgSel), verifyModal: true },
+      counts: { input: inputs.length, sendBtn: sendCount, stopBtn: stopHits.length, assistantMsg: msgCount },
+    };
+  })()`
+}
+
+function safeOrFallback (raw, fallback) {
+  try { return sanitizeCssSelector(raw, fallback) || fallback } catch { return fallback }
+}
+
+export async function detectWebCdpProfile ({ port, targetId = '', targetOrigin = '', listFn = cdpListOnPort, connectFn = connectCdpSocket } = {}) {
+  const p = Number(port)
+  if (!Number.isInteger(p) || p < 9222 || p > 65535) {
+    return { ok: false, error: '无效端口（需 9222–65535）' }
+  }
+  let cdp = null
+  try {
+    const list = await listFn(p, 3000)
+    const pages = (Array.isArray(list) ? list : []).filter((t) => t && t.type === 'page' && t.webSocketDebuggerUrl && isPublicHttpUrl(t.url))
+    let page = null
+    if (targetId) page = pages.find((t) => String(t.id || '') === String(targetId))
+    if (!page && targetOrigin) page = pages.find((t) => isPublicHttpUrl(t.url)?.origin === String(targetOrigin))
+    if (!page) page = pages[0] || null
+    if (!page) {
+      return { ok: false, code: 'cdp_target_missing', error: `端口 ${p} 未找到已打开的公网网页标签页，请先登录目标 AI 网页` }
+    }
+    const pageUrl = isPublicHttpUrl(page.url)
+    cdp = connectFn(cdpTargetWsUrl(page, p), { readyTimeoutMs: 4000 })
+    await cdp.ready
+    await cdp.send('Runtime.enable').catch(() => {})
+    const raw = await cdp.evaluate(buildDetectDomExpr())
+    if (raw?.verify) {
+      return { ok: false, code: 'verify_required', error: '目标页面触发人机验证，请在浏览器手动完成后重试' }
+    }
+    const origin = isPublicHttpUrl(raw?.origin)?.origin || pageUrl.origin
+    const id = deriveProfileIdFromOrigin(origin)
+    const title = String(raw?.title || page.title || id).trim().slice(0, 32) || id
+    const sel = raw?.selectors || {}
+    const profile = normalizeWebCdpProfile({
+      id,
+      label: `${title}（自动识别）`.slice(0, 48),
+      enabled: false,
+      port: p,
+      urlOrigin: origin,
+      models: [id],
+      emulateTools: true,
+      selectors: {
+        input: safeOrFallback(sel.input, 'textarea, div[contenteditable="true"]'),
+        sendBtn: safeOrFallback(sel.sendBtn, 'button[type="submit"], button[aria-label*="发送"]'),
+        stopBtn: safeOrFallback(sel.stopBtn, 'button[aria-label*="停止"], button[aria-label*="Stop"], button[class*="stop"]'),
+        assistantMsg: safeOrFallback(sel.assistantMsg, '[class*="markdown"]'),
+        verifyModal: safeOrFallback(sel.verifyModal, '[class*="captcha"], iframe[src*="captcha"]'),
+      },
+    })
+    const matched = raw?.matched || {}
+    const warns = []
+    if (!matched.input) warns.push('未精准命中输入框（已填通用兜底选择器）')
+    if (!matched.assistantMsg) warns.push('当前页面暂无 AI 回复，建议发一句测试回复后再重扫以精准识别 assistantMsg')
+    return { ok: true, profile, matched, counts: raw?.counts || {}, ...(warns.length ? { warning: warns.join('；') } : {}) }
+  } catch (e) {
+    return { ok: false, error: String(e?.message || e) }
+  } finally {
+    try { cdp?.close?.() } catch { /* ignore */ }
+  }
+}
+
 export function loadWebCdpGatewayEntriesSync (modelHome, readJsonSyncFn) {
   if (!modelHome || typeof readJsonSyncFn !== 'function') return []
   const doc = readJsonSyncFn(join(modelHome, PROFILES_FILE), null)

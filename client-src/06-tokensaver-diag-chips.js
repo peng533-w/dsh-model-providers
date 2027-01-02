@@ -1,3 +1,65 @@
+    const SB = { type: 'button', className: 'dmp-btn sm' }
+    const PB = { type: 'button', className: 'dmp-btn primary sm' }
+    const NM = { className: 'dmp-note', style: { margin: 0 } }
+    const AOK = { className: 'dmp-alert ok', style: { margin: 0 } }
+    const AER = { className: 'dmp-alert err', style: { margin: 0 } }
+    let _gDict = null
+    let _gLoad = null
+    let _tipFn = null
+    const ensureGlossary = () => {
+      if (_gDict) return Promise.resolve(_gDict)
+      if (!_gLoad) _gLoad = api('GET', '/ui/glossary').then((r) => { _gDict = r?.items || {}; return _gDict }).catch(() => { _gLoad = null; return {} })
+      return _gLoad
+    }
+    const gTerm = (k, lb) => h('span', {
+      className: 'dmp-term', role: 'button', tabIndex: 0,
+      onMouseEnter: (e) => _tipFn?.('open', k, e.currentTarget),
+      onMouseLeave: () => _tipFn?.('close'),
+      onClick: (e) => { e.preventDefault?.(); e.stopPropagation?.(); _tipFn?.('pin', k, e.currentTarget) },
+      onKeyDown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault?.(); _tipFn?.('pin', k, e.currentTarget) } },
+    }, lb, h('span', { className: 'dmp-term-q', 'aria-hidden': 'true' }, '?'))
+    function GlobalTipCard () {
+      const [tip, setTip] = useState(null)
+      const [dict, setDict] = useState(() => _gDict || {})
+      const tmRef = useRef(null)
+      const cardRef = useRef(null)
+      useEffect(() => {
+        let on = true
+        void ensureGlossary().then((d) => { if (on) setDict(d) })
+        const clr = () => { if (tmRef.current) { clearTimeout(tmRef.current); tmRef.current = null } }
+        _tipFn = (act, k, el) => {
+          if (act === 'close') { clr(); tmRef.current = setTimeout(() => { tmRef.current = null; setTip((p) => (p && !p.pinned ? null : p)) }, 160); return }
+          void ensureGlossary().then((d) => { if (on && d !== dict) setDict(d) })
+          clr()
+          const vw = (typeof window !== 'undefined' && window.innerWidth) || 1024
+          const vh = (typeof window !== 'undefined' && window.innerHeight) || 768
+          const r = el?.getBoundingClientRect?.() || { left: 24, top: 80, bottom: 100 }
+          const left = Math.max(12, Math.min(r.left, vw - Math.min(340, vw - 24) - 12))
+          const xy = r.bottom + 210 < vh ? { left, top: Math.max(12, r.bottom + 8), bottom: 'auto' } : { left, top: 'auto', bottom: Math.max(12, vh - r.top + 8) }
+          setTip((p) => (act === 'pin' ? (p && p.pinned && p.key === k ? null : { key: k, pinned: true, ...xy }) : (!p?.pinned || p.key === k ? { key: k, pinned: Boolean(p?.pinned), ...xy } : p)))
+        }
+        return () => { on = false; clr(); _tipFn = null }
+      }, [])
+      useEffect(() => {
+        if (!tip) return undefined
+        const onDoc = (e) => { const t = e?.target; if (!cardRef.current?.contains?.(t) && !t?.closest?.('.dmp-term,.dmp-term-q')) setTip(null) }
+        const onKey = (e) => { if (e?.key === 'Escape') setTip(null) }
+        document?.addEventListener?.('mousedown', onDoc); window?.addEventListener?.('keydown', onKey)
+        return () => { document?.removeEventListener?.('mousedown', onDoc); window?.removeEventListener?.('keydown', onKey) }
+      }, [tip])
+      const it = tip ? (dict[tip.key] || getTokenSaverGlossary()[tip.key]) : null
+      if (!tip || !it) return null
+      return h('div', {
+        ref: cardRef, className: 'dmp-tip-card', role: 'tooltip',
+        style: { left: tip.left, ...(tip.top !== 'auto' ? { top: tip.top } : { bottom: tip.bottom }) },
+        onMouseEnter: () => { if (tmRef.current) { clearTimeout(tmRef.current); tmRef.current = null } },
+        onMouseLeave: () => _tipFn?.('close'),
+      },
+      h('div', { className: 'dmp-tip-head' }, h('span', null, it.title), it.tag ? h('span', { className: 'dmp-tag ' + (it.tagTone || '') }, it.tag) : null, h('span', GRW), h('button', { type: 'button', className: 'dmp-tip-close', onClick: () => setTip(null) }, '×')),
+      h('div', null, it.summary),
+      it.detail ? h('div', { className: 'dmp-sub', style: { fontSize: 11.5, lineHeight: 1.5 } }, it.detail) : null,
+      it.advice ? h('div', { className: 'dmp-tip-advice' }, h('strong', null, L('建议：', 'Tip: ')), it.advice) : null)
+    }
     /* ───────── Token节省（全链路省流 + 低频提醒） ───────── */
     function TokenSaverTab () {
       const [status, setStatus] = useState(null)
@@ -408,7 +470,7 @@
         alerts.length ? h('div', { className: 'dmp-alert warn', style: { display: 'grid', gap: 6 } },
           h('div', { className: 'dmp-inline', style: { justifyContent: 'space-between' } },
             h('strong', null, L(`待处理省流提醒（${alerts.length}）`, `Token-saving alerts (${alerts.length})`)),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void dismissAlerts('all') }, L('全部忽略', 'Dismiss all'))),
+            h('button', { ...SB, onClick: () => void dismissAlerts('all') }, L('全部忽略', 'Dismiss all'))),
           alerts.slice(0, 4).map((a) => h('div', { key: a.id, style: { fontSize: 12 } },
             `${a.message} — ${a.hint}`))) : null,
 
@@ -421,7 +483,7 @@
             h('label', { className: 'dmp-inline', style: { gap: 5, cursor: 'pointer', fontSize: 11.5 } },
               h(Switch, { on: draft.telemetryEnabled !== false, onClick: () => patchDraft({ telemetryEnabled: draft.telemetryEnabled === false }) }),
               h('span', null, L('记录画像', 'Profile'))),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !report?.samples, onClick: () => void clearProfileData() }, L('清空画像', 'Clear'))),
+            h('button', { ...SB, disabled: busy || !report?.samples, onClick: () => void clearProfileData() }, L('清空画像', 'Clear'))),
           h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
             report && report.samples > 0 ? h(React.Fragment, null,
               h('div', { className: 'dmp-occ-bar', title: L('各部分历史累计估算 Token 占比（不含任何原文）', 'Historical share by token category (zero text stored)') },
@@ -452,7 +514,7 @@
                     h('td', null, `${g.callsCount} / ${g.seenReqs}`),
                     h('td', null, g.alreadyFiltered
                       ? h('span', { className: 'dmp-tag ok' }, L('已过滤', 'Filtered'))
-                      : h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => addUnusedPrefix(g.prefix) }, L('一键加入过滤', 'Filter'))))))))) : null,
+                      : h('button', { ...SB, onClick: () => addUnusedPrefix(g.prefix) }, L('一键加入过滤', 'Filter'))))))))) : null,
               report.recommendations?.length ? h('div', { style: { display: 'grid', gap: 6 } },
                 h('div', { className: 'dmp-sub', style: { fontWeight: 600 } }, L('针对性优化建议（按预计省流比例排序，点击只改草稿需点保存）：', 'Targeted recommendations (updates draft only):')),
                 report.recommendations.map((rec) => h('div', { key: rec.id, className: 'dmp-rec-item' },
@@ -465,8 +527,8 @@
                     type: 'button',
                     className: 'dmp-btn sm primary',
                     onClick: () => applyOptimizerRec(rec),
-                  }, rec.actionType === 'run_audit' ? L('立即扫描', 'Scan') : L('一键应用到草稿', 'Apply to draft')) : null))) : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('当前各模块配置已较均衡，暂无明显可优化大户。', 'No major unoptimized bottlenecks detected right now.')))
-              : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无历史画像样本；通过本机网关正常对话几轮后，这里会自动展示 Token 占比条与针对性优化建议（只统计数字占比，绝不保存任何聊天文字）。', 'No samples yet. After a few gateway-routed turns, occupancy shares and targeted tips will appear here (numbers only, zero text stored).')))),
+                  }, rec.actionType === 'run_audit' ? L('立即扫描', 'Scan') : L('一键应用到草稿', 'Apply to draft')) : null))) : h('div', NM, L('当前各模块配置已较均衡，暂无明显可优化大户。', 'No major unoptimized bottlenecks detected right now.')))
+              : h('div', NM, L('暂无历史画像样本；通过本机网关正常对话几轮后，这里会自动展示 Token 占比条与针对性优化建议（只统计数字占比，绝不保存任何聊天文字）。', 'No samples yet. After a few gateway-routed turns, occupancy shares and targeted tips will appear here (numbers only, zero text stored).')))),
 
         h('section', { className: 'dmp-section', style: { borderColor: 'rgba(245,158,11,.45)' } },
           h('div', { className: 'dmp-section-title' },
@@ -564,9 +626,9 @@
             renderTerm('compact', L('会话历史压缩（网关 Compact 检查点）', 'Session Compact Checkpoint (Gateway)')),
             activeCp ? h('span', { className: 'dmp-tag ok' }, L(`已锚定 ~${fmtTokens(activeCp.beforeTokens)} → ~${fmtTokens(activeCp.afterTokens)}`, `Anchored ~${fmtTokens(activeCp.beforeTokens)} → ~${fmtTokens(activeCp.afterTokens)}`)) : null,
             h('span', { className: 'dmp-grow' }),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: compactBusy, onClick: () => void loadCompactPreview(compactSession) }, L('刷新预览', 'Refresh'))),
+            h('button', { ...SB, disabled: compactBusy, onClick: () => void loadCompactPreview(compactSession) }, L('刷新预览', 'Refresh'))),
           h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 10 } },
-            h('div', { className: 'dmp-note', style: { margin: 0 } },
+            h('div', NM,
               L('独立于宿主原生 /compact（即使 billion-context 等插件禁用了原生 /compact 也可用）。把早期对话浓缩为固定锚点摘要，后续每轮稳定重放，不重复摘要抖动缓存，并可随时「撤销压缩」恢复原文。',
                 'Works even when native /compact is disabled by plugins like billion-context. Anchors early history into a stable summary checkpoint replayed verbatim every turn, undoable anytime.')),
             h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
@@ -586,7 +648,7 @@
                 disabled: compactBusy || !compactPreview?.canCompact,
                 onClick: confirmAndCompact,
               }, compactBusy ? L('压缩中…', 'Compacting…') : L('预览并压缩 (Compact)', 'Preview & Compact')),
-              activeCp ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: compactBusy, onClick: () => setShowCompactSummary((v) => !v) },
+              activeCp ? h('button', { ...SB, disabled: compactBusy, onClick: () => setShowCompactSummary((v) => !v) },
                 showCompactSummary ? L('收起摘要', 'Hide summary') : L('查看摘要', 'View summary')) : null,
               activeCp ? h('button', { type: 'button', className: 'dmp-btn sm danger', disabled: compactBusy, onClick: () => void undoCompact() }, L('撤销压缩（恢复原文）', 'Undo')) : null),
             compactPreview?.canCompact ? h('div', { className: 'dmp-sub', style: { fontSize: 12 } },
@@ -633,7 +695,7 @@
               h('input', { type: 'number', min: 600, max: 40000, className: 'dmp-input', style: { width: 92 }, value: draft.cliCompressThresholdChars ?? 2500, onChange: (e) => patchDraft({ cliCompressThresholdChars: Number(e.target.value) || 2500 }) })),
             h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
               h(Switch, { on: draft.fileReadDedupEnabled === true, onClick: () => patchDraft({ fileReadDedupEnabled: draft.fileReadDedupEnabled !== true }) }),
-              h('span', { style: { fontSize: 12.5, fontWeight: 500 } }, L('重复读文件智能去重（磁盘未改动自动折叠）', 'File-read deduplication (fold unchanged re-reads)')),
+              renderTerm('file_read_dedup', L('重复读文件智能去重（磁盘未改动自动折叠）', 'File-read deduplication (fold unchanged re-reads)'), { fontSize: 12.5, fontWeight: 500 }),
               h('span', { className: 'dmp-tag ok' }, L('零破缓存', '0-break')),
               h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L(`已去重 ${st.fileReadDedupCount || 0} 次`, `Deduped ${st.fileReadDedupCount || 0}`))),
             h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap', alignItems: 'center' } },
@@ -687,7 +749,7 @@
               h('span', { className: 'dmp-tag warn' }, L('可能漏细节', 'May omit lines')),
               h('span', { className: 'dmp-sub', style: { fontSize: 11.5 } }, L('上限(字)：', 'Max chars:')),
               h('input', { type: 'number', min: 800, max: 20000, className: 'dmp-input', style: { width: 88 }, value: draft.extractiveMaxChars ?? 3200, onChange: (e) => patchDraft({ extractiveMaxChars: Number(e.target.value) || 3200 }) })),
-            h('div', { className: 'dmp-note', style: { margin: 0 } },
+            h('div', NM,
               L(`已累计：RTK 压缩 ${st.cliCompressed || 0} 次 · 折叠旧输出 ${st.obsFolded || 0} 次（分块 ${st.blocksFolded || 0} 批）· 提取压缩 ${st.extractiveCompressed || 0} 次 · Schema 瘦身省 ~${fmtTokens(Math.ceil((st.schemaSlimSavedChars || 0) * 0.28))} · 休眠代理 ${st.lazyProxyActiveCount || 0} 次（查 Schema ${st.lazyToolSearches || 0} / 还原调用 ${st.lazyProxyCalls || 0}）· 缓存保护拦截 ${st.cacheGuardBlocked || 0} 次（避免浪费 ~${fmtTokens(st.cacheSavedEstTokens || 0)} Token）· 过滤工具 ${st.toolsRemoved || 0} 个 · 累计节省率 ${st.savedRatioPct || 0}%${st.lastSavedRatioPct > 0 ? `（最近一轮 ${st.lastSavedRatioPct}%）` : ''}。`,
                 `Stats: RTK ${st.cliCompressed || 0} · Mask ${st.obsFolded || 0} (blocks ${st.blocksFolded || 0}) · Slim ~${fmtTokens(Math.ceil((st.schemaSlimSavedChars || 0) * 0.28))} · Lazy ${st.lazyProxyActiveCount || 0} (search ${st.lazyToolSearches || 0}/call ${st.lazyProxyCalls || 0}) · Guard ${st.cacheGuardBlocked || 0} · Saved ${st.savedRatioPct || 0}%.`)),
             st.lastCacheDecision ? h('div', { className: 'dmp-inline', style: { gap: 6, fontSize: 11.5 } },
@@ -772,7 +834,7 @@
           h('div', { className: 'dmp-section-title' },
             renderTerm('memory_audit', L('MEMORY.md / 全局规则文件体积审计（只读检查）', 'Context & rules bloat audit')),
             h('span', { className: 'dmp-grow' }),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void runAudit() }, L('立即扫描', 'Scan now'))),
+            h('button', { ...SB, disabled: busy, onClick: () => void runAudit() }, L('立即扫描', 'Scan now'))),
           h('div', { className: 'dmp-section-body' },
             audit ? (audit.files?.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
               h('thead', null, h('tr', null, h('th', null, L('文件', 'File')), h('th', null, L('行数', 'Lines')), h('th', null, L('大小', 'Bytes')), h('th', null, L('估算 Token/轮', 'Est. tok/turn')), h('th', null, L('状态', 'Status')))),
@@ -791,12 +853,14 @@
             h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
               h('input', { className: 'dmp-input', style: { width: 160 }, placeholder: L('键名 key', 'Key'), value: newMemoKey, onChange: (e) => setNewMemoKey(e.target.value) }),
               h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 180 }, placeholder: L('精炼事实内容…', 'Concise fact…'), value: newMemoVal, onChange: (e) => setNewMemoVal(e.target.value) }),
-              h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !newMemoKey.trim() || !newMemoVal.trim(), onClick: () => void addMemo() }, L('添加', 'Add'))),
+              h('button', { ...SB, disabled: busy || !newMemoKey.trim() || !newMemoVal.trim(), onClick: () => void addMemo() }, L('添加', 'Add'))),
             memos.length ? h('div', { style: { display: 'grid', gap: 4 } }, memos.slice(0, 15).map((m) => h('div', { key: m.key, className: 'dmp-inline', style: { gap: 8, border: '1px solid var(--dmp-line)', borderRadius: 7, padding: '5px 8px', fontSize: 12 } },
               h('strong', null, m.key),
               h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: m.value }, m.value),
-              h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void delMemo(m.key) }, L('删', 'Del')))))
-              : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无条目；开启 dmp_fact_memo 后模型也可按需写入和检索。', 'No memos yet.')))),
+              h('button', { ...SB, onClick: () => void delMemo(m.key) }, L('删', 'Del')))))
+              : h('div', NM, L('暂无条目；开启 dmp_fact_memo 后模型也可按需写入和检索。', 'No memos yet.')))),
+
+        h(KvCacheInspectorCard),
 
         err ? h('div', { className: 'dmp-alert err' }, err) : null,
         msg ? h('div', { className: 'dmp-alert ok' }, msg) : null,
@@ -858,13 +922,13 @@
       const items = Array.isArray(trace?.items) ? trace.items : []
       return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
         h('div', { className: 'dmp-section-title' },
-          h('span', null, L('最近 30 次网关请求实时流水（零隐私纯内存环形队列）', 'Live gateway trace (last 30 requests, memory-only)')),
+          gTerm('gateway_trace', L('最近 30 次网关请求实时流水（零隐私纯内存环形队列）', 'Live gateway trace (last 30 requests, memory-only)')),
           h('span', { className: 'dmp-grow' }),
           h('span', { className: 'dmp-row-meta' },
             L(`共 ${sum.total || 0} · 成功 ${sum.okCount || 0} · 切流 ${sum.failoverCount || 0} · 均值 TTFT ${sum.avgTtftMs || 0}ms · 缓存命中 ${sum.cacheHitPct || 0}%`,
               `Total ${sum.total || 0} · OK ${sum.okCount || 0} · Failover ${sum.failoverCount || 0} · TTFT ${sum.avgTtftMs || 0}ms · Hit ${sum.cacheHitPct || 0}%`)),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void load() }, L('刷新', 'Refresh')),
-          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void clear() }, L('清空', 'Clear'))),
+          h('button', { ...SB, onClick: () => void load() }, L('刷新', 'Refresh')),
+          h('button', { ...SB, disabled: busy, onClick: () => void clear() }, L('清空', 'Clear'))),
         h('div', { className: 'dmp-section-body' },
           items.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('thead', null, h('tr', null,
@@ -888,7 +952,7 @@
                 x.anthropicCache > 0 ? h(Tag, { key: 'ac', text: L(`断点${x.anthropicCache}`, `BP${x.anthropicCache}`), tone: 'accent' }) : null,
                 x.error ? h('span', { key: 'er', className: 'dmp-row-meta' }, ' ' + String(x.error).slice(0, 60)) : null,
               ]))))))
-            : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无请求记录；通过本机网关发起对话后会实时显示（重启即清，不记录正文）。', 'No gateway requests yet (memory-only, no message bodies).'))))
+            : h('div', NM, L('暂无请求记录；通过本机网关发起对话后会实时显示（重启即清，不记录正文）。', 'No gateway requests yet (memory-only, no message bodies).'))))
     }
 
     function SmartRouterCard () {
@@ -935,35 +999,35 @@
       const syn = st?.synergy
       return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
         h('div', { className: 'dmp-section-title' },
-          h('span', null, L('虚拟兜底模型组（smart/*）& 临期积分联动路由', 'Smart fallback router & expiring credit synergy')),
+          gTerm('smart_router', L('虚拟兜底模型组（smart/*）& 临期积分联动路由', 'Smart fallback router & expiring credit synergy')),
           h('span', { className: 'dmp-grow' }),
           h(Switch, { on: !!draft.enabled, disabled: busy, onClick: () => void save({ enabled: !draft.enabled }) })),
         h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
           h('div', { className: 'dmp-inline', style: { flexWrap: 'wrap', gap: 12 } },
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h('input', { type: 'checkbox', checked: draft.stickyEnabled !== false, onChange: (e) => setDraft({ ...draft, stickyEnabled: e.target.checked }) }),
-              L('会话粘性（保 KV 缓存不乱跳）', 'Session stickiness (preserve KV cache)')),
+              gTerm('sticky_session', L('会话粘性（保 KV 缓存不乱跳）', 'Session stickiness (preserve KV cache)'))),
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h('input', { type: 'checkbox', checked: draft.preferExpiringCredits !== false, onChange: (e) => setDraft({ ...draft, preferExpiringCredits: e.target.checked }) }),
-              L('优先消耗临期积分池', 'Prefer expiring credits')),
+              gTerm('prefer_expiring', L('优先消耗临期积分池', 'Prefer expiring credits'))),
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h('input', { type: 'checkbox', checked: draft.freeFallbackOnSafe !== false, onChange: (e) => setDraft({ ...draft, freeFallbackOnSafe: e.target.checked }) }),
-              L('无临期压力优先 0x 免费模型', 'Prefer 0x/free when safe')),
+              gTerm('free_on_safe', L('无临期压力优先 0x 免费模型', 'Prefer 0x/free when safe'))),
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h('input', { type: 'checkbox', checked: draft.anthropicCacheBreakpoints === true, onChange: (e) => setDraft({ ...draft, anthropicCacheBreakpoints: e.target.checked }) }),
-              L('兼容源注入显式 cache_control 断点', 'Inject cache_control breakpoints')),
+              gTerm('cache_control_bp', L('兼容源注入显式 cache_control 断点', 'Inject cache_control breakpoints'))),
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h('input', { type: 'checkbox', checked: draft.subTaskCacheEnabled === true, onChange: (e) => setDraft({ ...draft, subTaskCacheEnabled: e.target.checked }) }),
-              L('temperature=0 确定性子任务本地秒回缓存', 'Deterministic temp=0 local cache')),
+              gTerm('subtask_cache', L('temperature=0 确定性子任务本地秒回缓存', 'Deterministic temp=0 local cache'))),
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h('input', { type: 'checkbox', checked: draft.semanticSubTaskCacheEnabled === true, onChange: (e) => setDraft({ ...draft, semanticSubTaskCacheEnabled: e.target.checked }) }),
-              L('归一化/SimHash 近似子任务缓存', 'Normalized/SimHash cache')),
+              gTerm('simhash_cache', L('归一化/SimHash 近似子任务缓存', 'Normalized/SimHash cache'))),
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h('input', { type: 'checkbox', checked: draft.cacheAwareFailoverEnabled !== false, onChange: (e) => setDraft({ ...draft, cacheAwareFailoverEnabled: e.target.checked }) }),
-              L('缓存感知故障转移（热缓存优先同渠退避）', 'Cache-aware failover')),
+              gTerm('cache_failover', L('缓存感知故障转移（热缓存优先同渠退避）', 'Cache-aware failover'))),
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h('input', { type: 'checkbox', checked: draft.qualityGuardEnabled === true, onChange: (e) => setDraft({ ...draft, qualityGuardEnabled: e.target.checked }) }),
-              L('输出质量守卫（空回复/复读/坏 JSON 自动重跑）', 'Output quality gate (auto-retry bad responses)')),
+              gTerm('quality_guard', L('输出质量守卫（空回复/复读/坏 JSON 自动重跑）', 'Output quality gate (auto-retry bad responses)'))),
             h('label', { className: 'dmp-inline', style: { gap: 6, fontSize: 12 } },
               L('首包超时切流 (ms)', 'TTFT stall failover (ms)'),
               h('input', {
@@ -992,9 +1056,9 @@
           syn?.recommendedModel ? h('div', { className: 'dmp-alert ok', style: { margin: 0, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             h('span', null, syn.reason),
             h('span', { className: 'dmp-grow' }),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void applySynergy() }, L('一键联动至编排执行轨', 'Apply to orchestrator'))) : null,
+            h('button', { ...SB, disabled: busy, onClick: () => void applySynergy() }, L('一键联动至编排执行轨', 'Apply to orchestrator'))) : null,
           (draft.groups || []).map((g) => h('div', { key: g.id, className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
-            h('span', { style: { minWidth: 110, fontSize: 12, fontWeight: 600 } }, `smart/${g.id}`),
+            h('span', { style: { minWidth: 110, fontSize: 12, fontWeight: 600 } }, gTerm('smart_' + g.id, `smart/${g.id}`)),
             h('input', {
               className: 'dmp-input',
               style: { flex: 1, minWidth: 220 },
@@ -1003,7 +1067,7 @@
               onChange: (e) => updateGroupCandidates(g.id, e.target.value),
             }))),
           h('div', { className: 'dmp-inline', style: { gap: 8 } },
-            h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: () => void save() }, L('保存路由配置', 'Save routing config')),
+            h('button', { ...PB, disabled: busy, onClick: () => void save() }, L('保存路由配置', 'Save routing config')),
             h('span', { className: 'dmp-row-meta' }, L(`当前粘性会话：${st?.stickyCount || 0}`, `Sticky sessions: ${st?.stickyCount || 0}`)),
             msg ? h('span', { className: 'dmp-row-meta' }, msg) : null)))
     }
@@ -1132,10 +1196,10 @@
               value: passphrase, onChange: (e) => setPassphrase(e.target.value),
             }) : null,
             h('input', { ref: fileRef, type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: onPickFile }),
-            h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: () => void doExport() }, L('导出 JSON', 'Export JSON')),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => fileRef.current && fileRef.current.click() }, L('选择 JSON 文件', 'Choose JSON file')),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !rawJson.trim(), onClick: () => void doImport(true) }, L('校验预览', 'Preview')),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !rawJson.trim(), onClick: () => void doImport(false) }, L('导入恢复', 'Restore')),
+            h('button', { ...PB, disabled: busy, onClick: () => void doExport() }, L('导出 JSON', 'Export JSON')),
+            h('button', { ...SB, disabled: busy, onClick: () => fileRef.current && fileRef.current.click() }, L('选择 JSON 文件', 'Choose JSON file')),
+            h('button', { ...SB, disabled: busy || !rawJson.trim(), onClick: () => void doImport(true) }, L('校验预览', 'Preview')),
+            h('button', { ...SB, disabled: busy || !rawJson.trim(), onClick: () => void doImport(false) }, L('导入恢复', 'Restore')),
             fileName ? h('span', { className: 'dmp-sub', style: { fontSize: 12 } }, L(`已选文件：${fileName}`, `File: ${fileName}`)) : null),
           h('div', {
             onDragOver: (e) => { e.preventDefault(); e.stopPropagation(); if (!dragging) setDragging(true) },
@@ -1150,9 +1214,14 @@
               value: rawJson,
               onChange: (e) => applyBackupText(e.target.value, ''),
             })),
-          msg ? h('div', { className: 'dmp-alert ok', style: { margin: 0 } }, msg) : null,
-          err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null))
+          msg ? h('div', AOK, msg) : null,
+          err ? h('div', AER, err) : null))
     }
+
+    const S12 = { className: 'dmp-section', style: { marginBottom: 12 } }
+    const ST = { className: 'dmp-section-title' }
+    const SBG = { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } }
+    const GRW = { className: 'dmp-grow' }
 
     function BudgetGuardCard () {
       const [open, setOpen] = useState(false)
@@ -1184,13 +1253,13 @@
         finally { setBusy(false) }
       }
       const u = st?.usage || {}
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('预算护栏与异常烧钱自动熔断（Budget Guard）', 'Budget guard & burn-rate breaker')),
+      return h('section', S12,
+        h('div', ST,
+          gTerm('budget_guard', L('预算护栏与异常烧钱自动熔断（Budget Guard）', 'Budget guard & burn-rate breaker')),
           st?.config?.enabled ? h(Tag, { text: L('已开启', 'ON'), tone: 'ok' }) : h(Tag, { text: L('默认关', 'OFF') }),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
-        open && draft ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
+        open && draft ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap' } },
             h(Switch, { on: draft.enabled === true, disabled: busy, onClick: () => void save({ enabled: draft.enabled !== true }) }),
             h('span', { className: 'dmp-sub' }, L(`今日估算：${u.dailyCredits || 0} · 分钟速率：${u.burnLastMin || 0}/min · 活跃会话：${u.activeSessions || 0}`, `Today: ${u.dailyCredits || 0} · Rate: ${u.burnLastMin || 0}/min`))),
@@ -1210,10 +1279,10 @@
             h('label', { style: { display: 'grid', gap: 4, fontSize: 12 } }, L('降级目标模型', 'Fallback model'),
               h('input', { className: 'dmp-input', value: draft.fallbackModel || 'smart/free', onChange: (e) => setDraft({ ...draft, fallbackModel: e.target.value }) }))),
           h('div', { className: 'dmp-inline', style: { gap: 8 } },
-            h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: () => void save() }, L('保存护栏', 'Save')),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void reset() }, L('清零计数', 'Reset counters')),
+            h('button', { ...PB, disabled: busy, onClick: () => void save() }, L('保存护栏', 'Save')),
+            h('button', { ...SB, disabled: busy, onClick: () => void reset() }, L('清零计数', 'Reset counters')),
             msg ? h('span', { className: 'dmp-row-meta' }, msg) : null),
-          (st?.alerts || []).length ? h('div', { className: 'dmp-note', style: { margin: 0 } },
+          (st?.alerts || []).length ? h('div', NM,
             (st.alerts || []).slice(0, 3).map((a, i) => h('div', { key: i }, `${fmtTime(a.ts)} · ${a.action} · ${a.reason}`))) : null) : null)
     }
 
@@ -1225,17 +1294,17 @@
       }, [])
       useEffect(() => { if (open) void load() }, [open, load])
       const items = Array.isArray(data?.items) ? data.items : []
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('KV 缓存打穿定位器（零正文分段哈希）', 'KV cache breakpoint inspector')),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开诊断', 'Inspect'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+      return h('section', S12,
+        h('div', ST,
+          gTerm('kv_inspector', L('KV 缓存打穿定位器（零正文分段哈希）', 'KV cache breakpoint inspector')),
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开诊断', 'Inspect'))),
+        open ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 8 } },
             h('span', { className: 'dmp-sub' }, L(`跟踪会话轨道：${data?.trackedSessions || 0} · 打穿记录：${items.length}`, `Tracked: ${data?.trackedSessions || 0} · Events: ${items.length}`)),
             h('span', { className: 'dmp-grow' }),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void load() }, L('刷新', 'Refresh')),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/gateway/kv-inspector/clear', {}).then(load) }, L('清空', 'Clear'))),
+            h('button', { ...SB, onClick: () => void load() }, L('刷新', 'Refresh')),
+            h('button', { ...SB, onClick: () => void api('POST', '/gateway/kv-inspector/clear', {}).then(load) }, L('清空', 'Clear'))),
           items.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('thead', null, h('tr', null, h('th', null, L('时间', 'Time')), h('th', null, L('模型', 'Model')), h('th', null, L('打穿位置与诊断', 'Diagnosis')), h('th', null, L('修复建议', 'Fix tip')))),
             h('tbody', null, items.map((x, i) => h('tr', { key: i },
@@ -1243,7 +1312,7 @@
               h('td', null, x.model || ''),
               h('td', null, x.diagnosis || ''),
               h('td', { className: 'dmp-sub' }, x.fixTip || ''))))))
-            : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂未检测到 KV 缓存前缀打穿事件。', 'No KV cache break events recorded.'))) : null)
+            : h('div', NM, L('暂未检测到 KV 缓存前缀打穿事件。', 'No KV cache break events recorded.'))) : null)
     }
 
     function ModelArenaCard () {
@@ -1280,12 +1349,12 @@
         } catch (e) { setErr(e.message) }
       }
       const rows = Array.isArray(res?.results) ? res.results : []
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('本机模型赛马场 / 同屏基准测试台（Model Arena）', 'Side-by-side model arena')),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开对比', 'Open arena'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+      return h('section', S12,
+        h('div', ST,
+          gTerm('model_arena', L('本机模型赛马场 / 同屏基准测试台（Model Arena）', 'Side-by-side model arena')),
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开对比', 'Open arena'))),
+        open ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
             h('select', {
               className: 'dmp-select', style: { width: 'auto' }, value: presetId,
@@ -1300,7 +1369,7 @@
               placeholder: L('填入 2–4 个已接入模型别名（逗号分隔）', 'Enter 2-4 model aliases, comma-separated'),
               value: modelsText, onChange: (e) => setModelsText(e.target.value),
             }),
-            h('button', { type: 'button', className: 'dmp-btn primary sm', disabled: busy, onClick: () => void runBench() }, busy ? L('并发测速中…', 'Running…') : L('开始同屏测试', 'Run benchmark'))),
+            h('button', { ...PB, disabled: busy, onClick: () => void runBench() }, busy ? L('并发测速中…', 'Running…') : L('开始同屏测试', 'Run benchmark'))),
           h('textarea', { className: 'dmp-input', rows: 2, value: prompt, onChange: (e) => setPrompt(e.target.value), placeholder: L('输入测试题目…', 'Benchmark prompt…') }),
           rows.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('thead', null, h('tr', null, h('th', null, L('模型', 'Model')), h('th', null, 'TTFT'), h('th', null, L('速度', 'Speed')), h('th', null, L('总耗时', 'Total')), h('th', null, L('预览', 'Preview')), h('th', null, L('应用', 'Apply')))),
@@ -1311,10 +1380,10 @@
               h('td', null, `${r.totalMs}ms`),
               h('td', { className: 'dmp-sub', style: { maxWidth: 240, whiteSpace: 'pre-wrap' } }, String(r.preview || '').slice(0, 140)),
               h('td', null, r.ok ? h('div', { className: 'dmp-inline', style: { gap: 4 } },
-                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void applyWinner(r.model, 'smart-coding') }, 'smart/coding'),
-                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void applyWinner(r.model, 'orchestrator-executor') }, L('编排执行', 'Exec'))) : '—')))))) : null,
-          msg ? h('div', { className: 'dmp-alert ok', style: { margin: 0 } }, msg) : null,
-          err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null) : null)
+                h('button', { ...SB, onClick: () => void applyWinner(r.model, 'smart-coding') }, 'smart/coding'),
+                h('button', { ...SB, onClick: () => void applyWinner(r.model, 'orchestrator-executor') }, L('编排执行', 'Exec'))) : '—')))))) : null,
+          msg ? h('div', AOK, msg) : null,
+          err ? h('div', AER, err) : null) : null)
     }
 
     function AccountPoolCard () {
@@ -1348,20 +1417,20 @@
       for (const [pid, list] of Object.entries(st?.providers || {})) {
         for (const a of (Array.isArray(list) ? list : [])) rows.push({ pid, ...a })
       }
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('多账号临期优先轮询池（Account Pool）', 'Multi-account rotation pool')),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开管理', 'Manage pool'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+      return h('section', S12,
+        h('div', ST,
+          gTerm('account_pool', L('多账号临期优先轮询池（Account Pool）', 'Multi-account rotation pool')),
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开管理', 'Manage pool'))),
+        open ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
             h('input', { className: 'dmp-input', style: { width: 120 }, placeholder: 'provider (如 deepseek)', value: provider, onChange: (e) => setProvider(e.target.value) }),
             h('input', { className: 'dmp-input', style: { width: 110 }, placeholder: L('别名', 'Label'), value: label, onChange: (e) => setLabel(e.target.value) }),
             h('input', { type: 'password', className: 'dmp-input', style: { flex: 1, minWidth: 160 }, placeholder: 'API Key', value: keyVal, onChange: (e) => setKeyVal(e.target.value) }),
             h('input', { className: 'dmp-input', style: { width: 85 }, placeholder: L('临期分', 'Expiring'), value: expiring, onChange: (e) => setExpiring(e.target.value) }),
             h('input', { className: 'dmp-input', style: { width: 120 }, placeholder: 'YYYY-MM-DD', value: expiry, onChange: (e) => setExpiry(e.target.value) }),
-            h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => void add() }, L('添加', 'Add')),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/account-pool/cooldown/clear', {}).then(load) }, L('清冷却', 'Clear cooldown'))),
+            h('button', { ...PB, onClick: () => void add() }, L('添加', 'Add')),
+            h('button', { ...SB, onClick: () => void api('POST', '/account-pool/cooldown/clear', {}).then(load) }, L('清冷却', 'Clear cooldown'))),
           rows.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('thead', null, h('tr', null, h('th', null, L('渠道', 'Provider')), h('th', null, L('账号', 'Account')), h('th', null, L('凭据(脱敏)', 'Masked')), h('th', null, L('临期 / 状态', 'Expiry / State')), h('th', null, ''))),
             h('tbody', null, rows.map((r) => h('tr', { key: r.pid + ':' + r.id },
@@ -1369,58 +1438,91 @@
               h('td', null, r.label),
               h('td', { className: 'dmp-sub' }, r.keyMasked || r.akMasked || (r.hasToken ? 'token' : '—')),
               h('td', null, r.cooling ? h(Tag, { text: L(`冷却 ${r.cooldownSec}s`, `Cool ${r.cooldownSec}s`), tone: 'warn' }) : (r.expiring > 0 ? `${r.expiring} (${r.expiry || ''})` : h(Tag, { text: L('健康', 'OK'), tone: 'ok' }))),
-              h('td', null, h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void remove(r.pid, r.id) }, L('移除', 'Remove'))))))))
-            : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('尚未添加额外轮询账号；主账号限流 429 时会自动切池内下一个健康账号。', 'No extra pool accounts yet.')),
-          msg ? h('div', { className: 'dmp-alert ok', style: { margin: 0 } }, msg) : null,
-          err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null) : null)
+              h('td', null, h('button', { ...SB, onClick: () => void remove(r.pid, r.id) }, L('移除', 'Remove'))))))))
+            : h('div', NM, L('尚未添加额外轮询账号；主账号限流 429 时会自动切池内下一个健康账号。', 'No extra pool accounts yet.')),
+          msg ? h('div', AOK, msg) : null,
+          err ? h('div', AER, err) : null) : null)
     }
 
     function WebCdpProfilesCard () {
       const [open, setOpen] = useState(false)
       const [profiles, setProfiles] = useState([])
+      const [port, setPort] = useState('9222')
+      const [tabs, setTabs] = useState([])
+      const [draft, setDraft] = useState(null)
       const [msg, setMsg] = useState('')
       const [err, setErr] = useState('')
       const load = useCallback(async () => {
-        try {
-          const r = await api('GET', '/web-cdp/profiles')
-          setProfiles(Array.isArray(r?.profiles) ? r.profiles : [])
-        } catch { /* ignore */ }
+        try { setProfiles((await api('GET', '/web-cdp/profiles'))?.profiles || []) } catch { /* ignore */ }
       }, [])
       useEffect(() => { if (open) void load() }, [open, load])
-      const toggle = async (prof) => {
-        setErr(''); setMsg('')
-        try {
-          await api('POST', '/web-cdp/profiles/upsert', { ...prof, enabled: !prof.enabled })
-          setMsg(L(`已${prof.enabled ? '停用' : '启用'} ${prof.label}。`, `Updated ${prof.label}.`))
-          await load()
-        } catch (e) { setErr(e.message) }
-      }
-      const probe = async (port) => {
-        setErr(''); setMsg('')
-        try {
-          const r = await api('POST', '/web-cdp/profiles/test', { port })
-          if (r?.ok) setMsg(L(`端口 ${port} 已就绪：${r.browser || 'CDP OK'}`, `Port ${port} ready: ${r.browser || 'OK'}`))
-          else setErr(L(`端口 ${port} 未检测到 CDP：${r?.error || ''}`, `Port ${port} unreachable: ${r?.error || ''}`))
-        } catch (e) { setErr(e.message) }
-      }
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('声明式通用网页 CDP 模板（Declarative Web-CDP Profiles）', 'Declarative Web-CDP profiles')),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开模板', 'View profiles'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
-          h('div', { className: 'dmp-note', style: { margin: 0 } }, L('仅允许 CSS 选择器（零任意脚本注入）并严格连接 127.0.0.1 回环端口；默认全关，启用后注册为 webcdp-<id>/<model>。', 'CSS selectors only over loopback CDP; disabled by default.')),
+      const run = async (fn) => { setErr(''); setMsg(''); try { await fn() } catch (e) { setErr(e.message) } }
+      const scanTabs = () => run(async () => {
+        const r = await api('POST', '/web-cdp/profiles/tabs', { port: Number(port) })
+        if (!r?.ok) return setErr(r?.error || L('未检测到端口', 'Port unreachable'))
+        setTabs(r.tabs || [])
+        setMsg(r.tabs?.length ? L(`发现 ${r.tabs.length} 个网页`, `Found ${r.tabs.length} tabs`) : L('无可用公网网页标签', 'No public tabs'))
+      })
+      const detect = (t) => run(async () => {
+        const r = await api('POST', '/web-cdp/profiles/detect', { port: Number(port), targetId: t?.id || '', targetOrigin: t?.origin || '' })
+        setDraft({ ...r.profile, modelsText: (r.profile.models || []).join(',') })
+        setMsg(L('已自动生成模板（未保存）' + (r.warning ? '：' + r.warning : ''), 'Template generated'))
+      })
+      const saveDraft = () => run(async () => {
+        const p = { ...draft, port: Number(draft.port), models: String(draft.modelsText || draft.id).split(/[,，\n]+/).map((s) => s.trim()).filter(Boolean) }
+        delete p.modelsText
+        await api('POST', '/web-cdp/profiles/upsert', p)
+        setDraft(null); setMsg(L('已保存模板', 'Saved')); await load()
+      })
+      const del = (id) => run(async () => { await api('POST', '/web-cdp/profiles/delete', { id }); await load() })
+      const toggle = (prof) => run(async () => { await api('POST', '/web-cdp/profiles/upsert', { ...prof, enabled: !prof.enabled }); await load() })
+      const probe = (p2) => run(async () => {
+        const r = await api('POST', '/web-cdp/profiles/test', { port: p2 })
+        if (r?.ok) setMsg(L(`端口 ${p2} 就绪：${r.browser || 'OK'}`, `Port ${p2} ready`))
+        else setErr(L(`端口 ${p2} 不可达：${r?.error || ''}`, `Port ${p2} unreachable`))
+      })
+      const dInp = (ph, v, fn, w) => h('input', { className: 'dmp-input', style: w ? { width: w } : { flex: 1, minWidth: 140 }, placeholder: ph, value: v || '', onChange: (e) => fn(e.target.value) })
+      return h('section', S12,
+        h('div', ST,
+          gTerm('web_cdp', L('声明式通用网页 CDP 模板（Declarative Web-CDP Profiles）', 'Declarative Web-CDP profiles')),
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开模板', 'View profiles'))),
+        open ? h('div', SBG,
+          h('div', NM, L('小贴士：先让网页里有至少 1 条 AI 回复再点「自动生成」更准；stopBtn 仅在输出中出现，静息态会填通用兜底。', 'Tip: have at least 1 AI reply visible before Auto-detect; stopBtn falls back to a generic selector when idle.')),
+          h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+            dInp(L('CDP端口', 'Port'), port, setPort, 84),
+            h('button', { ...PB, onClick: () => void scanTabs() }, L('扫描网页', 'Scan tabs')),
+            h('button', { ...SB, onClick: () => setDraft({ id: '', label: '', enabled: false, port: Number(port) || 9222, urlOrigin: '', modelsText: '', emulateTools: true, selectors: { input: '', sendBtn: '', stopBtn: '', assistantMsg: '', verifyModal: '[class*="captcha"], iframe[src*="captcha"]' } }) }, L('新增模板', 'New'))),
+          tabs.length ? h('div', { style: { display: 'grid', gap: 4 } }, tabs.map((t) => h('div', { key: t.id || t.origin, className: 'dmp-inline', style: { gap: 6, fontSize: 12 } },
+            h('span', { style: { flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: t.url }, `${t.title} (${t.origin})`),
+            h('button', { ...SB, onClick: () => void detect(t) }, L('自动生成', 'Auto-detect'))))) : null,
+          draft ? h('div', { style: { display: 'grid', gap: 6, padding: 8, border: '1px dashed var(--dmp-line)', borderRadius: 8 } },
+            h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+              dInp('id', draft.id, (v) => setDraft({ ...draft, id: v }), 110),
+              dInp(L('名称', 'Label'), draft.label, (v) => setDraft({ ...draft, label: v })),
+              dInp(L('端口', 'Port'), String(draft.port || ''), (v) => setDraft({ ...draft, port: v }), 74)),
+            h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+              dInp('https://example.com', draft.urlOrigin, (v) => setDraft({ ...draft, urlOrigin: v })),
+              dInp(L('模型名', 'Models'), draft.modelsText, (v) => setDraft({ ...draft, modelsText: v }), 150)),
+            ...['input', 'sendBtn', 'stopBtn', 'assistantMsg', 'verifyModal'].map((k) => h('div', { key: k, className: 'dmp-inline', style: { gap: 6 } },
+              h('span', { className: 'dmp-sub', style: { width: 88, fontSize: 11.5 } }, k),
+              dInp(k, draft.selectors?.[k], (v) => setDraft({ ...draft, selectors: { ...(draft.selectors || {}), [k]: v } })))),
+            h('div', { className: 'dmp-inline', style: { gap: 6 } },
+              h('button', { ...PB, onClick: () => void saveDraft() }, L('保存模板', 'Save')),
+              h('button', { ...SB, onClick: () => setDraft(null) }, L('取消', 'Cancel')))) : null,
           profiles.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('thead', null, h('tr', null, h('th', null, L('名称', 'Label')), h('th', null, L('端口 / 域名', 'Port / Origin')), h('th', null, L('模型', 'Models')), h('th', null, L('操作', 'Action')))),
             h('tbody', null, profiles.map((p) => h('tr', { key: p.id },
               h('td', null, p.label),
               h('td', { className: 'dmp-sub' }, `${p.port} · ${p.urlOrigin}`),
               h('td', { className: 'dmp-sub' }, (p.models || []).join(', ')),
-              h('td', null, h('div', { className: 'dmp-inline', style: { gap: 6 } },
+              h('td', null, h('div', { className: 'dmp-inline', style: { gap: 4 } },
                 h(Switch, { on: p.enabled === true, onClick: () => void toggle(p) }),
-                h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void probe(p.port) }, L('测端口', 'Probe'))))))))) : null,
-          msg ? h('div', { className: 'dmp-alert ok', style: { margin: 0 } }, msg) : null,
-          err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null) : null)
+                h('button', { ...SB, onClick: () => void probe(p.port) }, L('测', 'Ping')),
+                h('button', { ...SB, onClick: () => setDraft({ ...p, modelsText: (p.models || []).join(',') }) }, L('改', 'Edit')),
+                h('button', { ...SB, onClick: () => void del(p.id) }, L('删', 'Del'))))))))) : null,
+          msg ? h('div', AOK, msg) : null,
+          err ? h('div', AER, err) : null) : null)
     }
 
     function PrivacyGuardCard () {
@@ -1439,22 +1541,22 @@
         } catch (e) { setMsg(e.message) }
       }
       const stats = st?.stats || {}
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('出站隐私脱敏护栏（Secret / PII Redaction）', 'Outbound secret / PII redaction')),
+      return h('section', S12,
+        h('div', ST,
+          gTerm('privacy_guard', L('出站隐私脱敏护栏（Secret / PII Redaction）', 'Outbound secret / PII redaction')),
           st?.config?.enabled ? h(Tag, { text: L('已开启', 'ON'), tone: 'ok' }) : h(Tag, { text: L('默认关', 'OFF') }),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
-        open && draft ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
+        open && draft ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap' } },
             h(Switch, { on: draft.enabled === true, onClick: () => void save({ enabled: draft.enabled !== true }) }),
             h('span', { className: 'dmp-sub' }, L(`累计脱敏 ${stats.totalRedacted || 0} 处 · 覆盖 ${stats.requestsTouched || 0} 请求 · 仅本机内存可逆还原，绝不落盘原文`, `Redacted ${stats.totalRedacted || 0} items across ${stats.requestsTouched || 0} requests`))),
           h('div', { className: 'dmp-inline', style: { gap: 12, flexWrap: 'wrap', fontSize: 12 } },
-            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactApiKeys !== false, onChange: (e) => void save({ redactApiKeys: e.target.checked }) }), 'API Key / JWT'),
-            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactPrivateKeys !== false, onChange: (e) => void save({ redactPrivateKeys: e.target.checked }) }), L('PEM 私钥', 'Private keys')),
-            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactConnectionStrings !== false, onChange: (e) => void save({ redactConnectionStrings: e.target.checked }) }), L('数据库连接串', 'DB URLs')),
+            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactApiKeys !== false, onChange: (e) => void save({ redactApiKeys: e.target.checked }) }), gTerm('redact_apikey', 'API Key / JWT')),
+            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactPrivateKeys !== false, onChange: (e) => void save({ redactPrivateKeys: e.target.checked }) }), gTerm('redact_pem', L('PEM 私钥', 'Private keys'))),
+            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactConnectionStrings !== false, onChange: (e) => void save({ redactConnectionStrings: e.target.checked }) }), gTerm('redact_db', L('数据库连接串', 'DB URLs'))),
             h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.redactPii === true, onChange: (e) => void save({ redactPii: e.target.checked }) }), L('手机/身份证号', 'CN PII')),
-            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.skipLocalHosts !== false, onChange: (e) => void save({ skipLocalHosts: e.target.checked }) }), L('跳过本机模型', 'Skip localhost'))),
+            h('label', { className: 'dmp-inline', style: { gap: 6 } }, h('input', { type: 'checkbox', checked: draft.skipLocalHosts !== false, onChange: (e) => void save({ skipLocalHosts: e.target.checked }) }), gTerm('redact_skip_local', L('跳过本机模型', 'Skip localhost')))),
           msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
     }
 
@@ -1472,24 +1574,24 @@
         await load()
       }
       const events = Array.isArray(st?.events) ? st.events : []
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('模型倍率 / 上下架变更雷达（Catalog Radar）', 'Rate drift & catalog radar')),
+      return h('section', S12,
+        h('div', ST,
+          gTerm('catalog_radar', L('模型倍率 / 上下架变更雷达（Catalog Radar）', 'Rate drift & catalog radar')),
           (st?.demotedFromFree?.length || 0) > 0 ? h(Tag, { text: L(`拦截变收费 ${st.demotedFromFree.length}`, `Demoted ${st.demotedFromFree.length}`), tone: 'bad' }) : null,
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开巡检', 'Inspect'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开巡检', 'Inspect'))),
+        open ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 8 } },
             h('span', { className: 'dmp-sub' }, L(`基线模型数：${st?.baselineModels || 0} · 变收费自动剔除：${(st?.demotedFromFree || []).join(', ') || '无'}`, `Baseline: ${st?.baselineModels || 0}`)),
             h('span', { className: 'dmp-grow' }),
-            h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => void scan() }, L('立即对比巡检', 'Scan now')),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/catalog-radar/clear', {}).then(load) }, L('清空告警', 'Clear'))),
+            h('button', { ...PB, onClick: () => void scan() }, L('立即对比巡检', 'Scan now')),
+            h('button', { ...SB, onClick: () => void api('POST', '/catalog-radar/clear', {}).then(load) }, L('清空告警', 'Clear'))),
           msg ? h('div', { className: 'dmp-row-meta' }, msg) : null,
           events.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('tbody', null, events.slice(0, 15).map((e, i) => h('tr', { key: i },
               h('td', null, fmtTime(e.ts)),
               h('td', null, h(Tag, { text: e.kind, tone: e.severity === 'critical' ? 'bad' : (e.severity === 'warn' ? 'warn' : 'ok') })),
-              h('td', null, e.detail)))))) : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无倍率或上下架变动记录。', 'No drift events.'))) : null)
+              h('td', null, e.detail)))))) : h('div', NM, L('暂无倍率或上下架变动记录。', 'No drift events.'))) : null)
     }
 
     function HooksRulesCard () {
@@ -1515,23 +1617,23 @@
         await load()
       }
       const rules = Array.isArray(data?.rules) ? data.rules : []
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('轻量化声明式规则中间件钩子（hooks/rules.json）', 'Declarative middleware hooks')),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开规则', 'Manage rules'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+      return h('section', S12,
+        h('div', ST,
+          gTerm('hooks_rules', L('轻量化声明式规则中间件钩子（hooks/rules.json）', 'Declarative middleware hooks')),
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开规则', 'Manage rules'))),
+        open ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
             h('input', { className: 'dmp-input', style: { width: 160 }, placeholder: L('匹配模型(支持*)', 'Match model (*)'), value: matchModel, onChange: (e) => setMatchModel(e.target.value) }),
             h('input', { className: 'dmp-input', style: { width: 160 }, placeholder: L('重定向模型(可选)', 'Rewrite model'), value: rewriteModel, onChange: (e) => setRewriteModel(e.target.value) }),
             h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 160 }, placeholder: L('剔除字段(如 reasoning_effort)', 'Drop fields'), value: dropCsv, onChange: (e) => setDropCsv(e.target.value) }),
-            h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => void add() }, L('添加', 'Add'))),
+            h('button', { ...PB, onClick: () => void add() }, L('添加', 'Add'))),
           rules.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('tbody', null, rules.map((r) => h('tr', { key: r.id },
               h('td', null, r.matchModel || r.matchProvider || '*'),
               h('td', null, [r.rewriteModel ? `→ ${r.rewriteModel}` : '', (r.dropFields || []).length ? `drop:${r.dropFields.join(',')}` : ''].filter(Boolean).join(' · ')),
-              h('td', null, h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/hooks/delete', { id: r.id }).then(load) }, L('删', 'Del'))))))))
-            : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无自定义钩子规则；零 eval 安全执行。', 'No rules yet.')),
+              h('td', null, h('button', { ...SB, onClick: () => void api('POST', '/hooks/delete', { id: r.id }).then(load) }, L('删', 'Del'))))))))
+            : h('div', NM, L('暂无自定义钩子规则；零 eval 安全执行。', 'No rules yet.')),
           msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
     }
 
@@ -1543,23 +1645,23 @@
       }, [])
       useEffect(() => { if (open) void load() }, [open, load])
       const bySrc = Array.isArray(data?.bySource) ? data.bySource : []
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('按来源 / 工作区成本归因账单（Cost Attribution）', 'Source & workspace attribution')),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开账单', 'View report'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+      return h('section', S12,
+        h('div', ST,
+          gTerm('cost_attribution', L('按来源 / 工作区成本归因账单（Cost Attribution）', 'Source & workspace attribution')),
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开账单', 'View report'))),
+        open ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 8 } },
             h('span', { className: 'dmp-grow' }),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void load() }, L('刷新', 'Refresh')),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/attribution/clear', {}).then(load) }, L('清零', 'Clear'))),
+            h('button', { ...SB, onClick: () => void load() }, L('刷新', 'Refresh')),
+            h('button', { ...SB, onClick: () => void api('POST', '/attribution/clear', {}).then(load) }, L('清零', 'Clear'))),
           bySrc.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('thead', null, h('tr', null, h('th', null, L('来源', 'Source')), h('th', null, L('请求', 'Req')), h('th', null, L('入/缓/出 Token', 'Tokens')), h('th', null, L('估算消耗', 'Est.')))),
             h('tbody', null, bySrc.map((r) => h('tr', { key: r.key },
               h('td', null, r.key),
               h('td', null, `${r.requests}`),
               h('td', null, `${r.promptTokens} / ${r.cachedTokens} / ${r.outputTokens}`),
-              h('td', null, `${r.estCredits}`)))))) : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('暂无归因统计数据。', 'No attribution data yet.'))) : null)
+              h('td', null, `${r.estCredits}`)))))) : h('div', NM, L('暂无归因统计数据。', 'No attribution data yet.'))) : null)
     }
 
     function TraceReplayCard () {
@@ -1580,24 +1682,24 @@
         try { setReplayOut(await api('POST', '/replay/run', { id, models })) } catch (e) { setReplayOut({ error: e.message }) }
       }
       const items = Array.isArray(st?.items) ? st.items : []
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('临时内存请求回放沙盒（默认关 · 最多 5 条 · 重启即清）', 'In-memory trace replay sandbox')),
+      return h('section', S12,
+        h('div', ST,
+          gTerm('trace_replay', L('临时内存请求回放沙盒（默认关 · 最多 5 条 · 重启即清）', 'In-memory trace replay sandbox')),
           st?.enabled ? h(Tag, { text: L('录制中', 'REC'), tone: 'warn' }) : h(Tag, { text: L('默认关', 'OFF') }),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开沙盒', 'Open sandbox'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开沙盒', 'Open sandbox'))),
+        open ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
             h(Switch, { on: st?.enabled === true, onClick: () => void toggle() }),
             h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 180 }, placeholder: L('回放对比模型(逗号分隔，留空用原模型)', 'Replay models (comma-separated)'), value: overrideModels, onChange: (e) => setOverrideModels(e.target.value) }),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void load() }, L('刷新', 'Refresh')),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/replay/clear', {}).then(load) }, L('清空', 'Clear'))),
+            h('button', { ...SB, onClick: () => void load() }, L('刷新', 'Refresh')),
+            h('button', { ...SB, onClick: () => void api('POST', '/replay/clear', {}).then(load) }, L('清空', 'Clear'))),
           items.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('tbody', null, items.map((x) => h('tr', { key: x.id },
               h('td', null, fmtTime(x.ts)),
               h('td', null, `${x.model} (${x.status})`),
-              h('td', null, h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void runReplay(x.id) }, L('回放', 'Replay'))))))))
-            : h('div', { className: 'dmp-note', style: { margin: 0 } }, L('当前无临时回放样本（仅在开关开启期间于纯内存记录）。', 'No replay samples.')),
+              h('td', null, h('button', { ...SB, onClick: () => void runReplay(x.id) }, L('回放', 'Replay'))))))))
+            : h('div', NM, L('当前无临时回放样本（仅在开关开启期间于纯内存记录）。', 'No replay samples.')),
           replayOut ? h('div', { className: 'dmp-pre' }, JSON.stringify(replayOut, null, 2).slice(0, 1500)) : null) : null)
     }
 
@@ -1614,17 +1716,17 @@
         await api('POST', '/notifications/config', patch)
         await load()
       }
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('Windows 原生低打扰通知（Toast Alerts）', 'Native Toast alerts')),
+      return h('section', S12,
+        h('div', ST,
+          gTerm('toast_alerts', L('Windows 原生低打扰通知（Toast Alerts）', 'Native Toast alerts')),
           cfg.enabled ? h(Tag, { text: L('已开启', 'ON'), tone: 'ok' }) : h(Tag, { text: L('默认关', 'OFF') }),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
+        open ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 10, flexWrap: 'wrap' } },
             h(Switch, { on: cfg.enabled === true, onClick: () => void save({ enabled: cfg.enabled !== true }) }),
             h('span', { className: 'dmp-sub' }, L('临期积分 <24h、预算熔断、免费变收费、验证提醒（按冷却限频）', 'Throttled alerts for expiry, budget, drift & verify')),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: async () => { const r = await api('POST', '/notifications/test', {}); setMsg(r?.sent ? L('已发送测试通知。', 'Test sent.') : String(r?.error || r?.reason || '')) } }, L('发测试通知', 'Send test'))),
+            h('button', { ...SB, onClick: async () => { const r = await api('POST', '/notifications/test', {}); setMsg(r?.sent ? L('已发送测试通知。', 'Test sent.') : String(r?.error || r?.reason || '')) } }, L('发测试通知', 'Send test'))),
           msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
     }
 
@@ -1651,26 +1753,26 @@
         } catch (e) { setErr(e.message) }
       }
       const tokens = Array.isArray(st?.tokens) ? st.tokens : []
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('受控局域网共享网关（独立端口 · 默认严格关）', 'Controlled LAN gateway')),
+      return h('section', S12,
+        h('div', ST,
+          gTerm('lan_gateway', L('受控局域网共享网关（独立端口 · 默认严格关）', 'Controlled LAN gateway')),
           st?.running ? h(Tag, { text: L(`监听 :${st.port}`, `:${st.port}`), tone: 'warn' }) : h(Tag, { text: L('已关闭', 'OFF') }),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
+        open ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
             h(Switch, { on: st?.enabled === true, onClick: () => void toggle() }),
             h('span', { className: 'dmp-sub' }, L('仅转发 /v1/* 推理端点，绝不暴露管理后台；每设备独立哈希令牌 + IP 白名单 + RPM 限流', 'Proxies /v1/* only with scoped hashed tokens, IP allowlist & RPM caps'))),
           h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
             h('input', { className: 'dmp-input', style: { width: 180 }, placeholder: L('设备名（如 Laptop）', 'Device label'), value: label, onChange: (e) => setLabel(e.target.value) }),
-            h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => void createTok() }, L('签发设备令牌', 'Issue token'))),
+            h('button', { ...PB, onClick: () => void createTok() }, L('签发设备令牌', 'Issue token'))),
           newToken ? h('div', { className: 'dmp-alert ok', style: { margin: 0, wordBreak: 'break-all' } }, L('仅显示一次，请立即复制保存：', 'Shown once — copy now: ') + newToken) : null,
           tokens.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('tbody', null, tokens.map((t) => h('tr', { key: t.id },
               h('td', null, t.label),
               h('td', { className: 'dmp-sub' }, `${t.tokenPrefix} · ${t.rpmLimit}/m · ${t.dailyRequestLimit}/d`),
-              h('td', null, h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/lan-gateway/token/revoke', { id: t.id }).then(load) }, L('吊销', 'Revoke')))))))) : null,
-          err ? h('div', { className: 'dmp-alert err', style: { margin: 0 } }, err) : null) : null)
+              h('td', null, h('button', { ...SB, onClick: () => void api('POST', '/lan-gateway/token/revoke', { id: t.id }).then(load) }, L('吊销', 'Revoke')))))))) : null,
+          err ? h('div', AER, err) : null) : null)
     }
 
     function QuotaDrainerCard () {
@@ -1695,24 +1797,24 @@
         await load()
       }
       const jobs = Array.isArray(st?.jobs) ? st.jobs : []
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('临期额度闲时批处理排空器（Quota Drainer）', 'Idle-time quota drainer')),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开队列', 'Open queue'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8 } },
+      return h('section', S12,
+        h('div', ST,
+          gTerm('quota_drainer', L('临期额度闲时批处理排空器（Quota Drainer）', 'Idle-time quota drainer')),
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开队列', 'Open queue'))),
+        open ? h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
             h('input', { className: 'dmp-input', style: { width: 130 }, placeholder: L('任务名称', 'Label'), value: label, onChange: (e) => setLabel(e.target.value) }),
             h('input', { className: 'dmp-input', style: { width: 150 }, placeholder: 'smart/coding', value: model, onChange: (e) => setModel(e.target.value) }),
-            h('button', { type: 'button', className: 'dmp-btn primary sm', onClick: () => void enqueue() }, L('入队', 'Enqueue')),
-            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void runNow() }, L('立即跑一条', 'Run next'))),
+            h('button', { ...PB, onClick: () => void enqueue() }, L('入队', 'Enqueue')),
+            h('button', { ...SB, onClick: () => void runNow() }, L('立即跑一条', 'Run next'))),
           h('textarea', { className: 'dmp-input', rows: 2, placeholder: L('低优先级批处理提示词…', 'Low-priority batch prompt…'), value: prompt, onChange: (e) => setPrompt(e.target.value) }),
           jobs.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
             h('tbody', null, jobs.slice(0, 10).map((j) => h('tr', { key: j.id },
               h('td', null, j.label),
               h('td', null, h(Tag, { text: j.status, tone: j.status === 'done' ? 'ok' : (j.status === 'failed' ? 'bad' : '') })),
               h('td', { className: 'dmp-sub' }, String(j.resultPreview || j.error || '').slice(0, 80)),
-              h('td', null, h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void api('POST', '/quota-drainer/remove', { id: j.id }).then(load) }, L('删', 'Del')))))))) : null,
+              h('td', null, h('button', { ...SB, onClick: () => void api('POST', '/quota-drainer/remove', { id: j.id }).then(load) }, L('删', 'Del')))))))) : null,
           msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
     }
 
@@ -1766,14 +1868,14 @@
       const cap = probeRes?.capabilities || probeRes
       const capTone = (v) => (v === true ? 'ok' : (v === false ? 'bad' : ''))
       const ttft = probeRes?.ttftMs ?? cap?.ttftMs ?? probeRes?.ttft
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('健康体检', 'Health Check')),
+      return h('section', S12,
+        h('div', ST,
+          gTerm('health_check', L('健康体检', 'Health Check')),
           sc != null ? h(Tag, { text: `${sc}/100`, tone: scTone }) : null,
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void copyBundle() }, L('复制脱敏诊断报告', 'Copy report')),
-          h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: busy, onClick: () => void run() }, L('立即体检', 'Check now')),
-          data ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Hide') : L('展开', 'Show')) : null),
+          h('span', GRW),
+          h('button', { ...SB, disabled: busy, onClick: () => void copyBundle() }, L('复制脱敏诊断报告', 'Copy report')),
+          h('button', { ...PB, disabled: busy, onClick: () => void run() }, L('立即体检', 'Check now')),
+          data ? h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Hide') : L('展开', 'Show')) : null),
         open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 6 } },
           busy && !checks.length ? h('div', { className: 'dmp-sub' }, L('体检中…', 'Checking…')) : null,
           checks.map((c) => h('div', { key: c.id, className: 'dmp-inline', style: { gap: 8, fontSize: 12, flexWrap: 'wrap' } },
@@ -1781,12 +1883,12 @@
             h('strong', null, c.label),
             h('span', { className: 'dmp-sub' }, c.message),
             c.id === 'revoked_keys_in_engine' && c.status === 'fail'
-              ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void cleanRevoked() }, L('一键清理残留', 'Clean leftovers'))
+              ? h('button', { ...SB, disabled: busy, onClick: () => void cleanRevoked() }, L('一键清理残留', 'Clean leftovers'))
               : null)),
           h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap', paddingTop: 4, borderTop: '1px solid var(--dmp-line)' } },
             h('span', { className: 'dmp-sub', style: { fontSize: 12 } }, L('模型能力实测探针', 'Capability Probe')),
             h('input', { className: 'dmp-input', style: { width: 180 }, placeholder: 'provider/model', value: probeModel, onChange: (e) => setProbeModel(e.target.value) }),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: probeBusy || !probeModel.trim(), onClick: () => void probeCap() }, probeBusy ? L('实测中…', 'Probing…') : L('实测能力', 'Probe')),
+            h('button', { ...SB, disabled: probeBusy || !probeModel.trim(), onClick: () => void probeCap() }, probeBusy ? L('实测中…', 'Probing…') : L('实测能力', 'Probe')),
             cap ? h('span', { className: 'dmp-inline', style: { gap: 4, flexWrap: 'wrap' } },
               h(Tag, { text: 'Tools', tone: capTone(cap.tools ?? cap.toolCalling) }),
               h(Tag, { text: 'JSON', tone: capTone(cap.json ?? cap.jsonMode) }),
@@ -1829,17 +1931,17 @@
         } catch (e) { setMsg(e?.message || L('删除失败', 'Delete failed')) }
         finally { setBusy(false) }
       }
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('模型别名与通配映射', 'Model Aliases')),
+      return h('section', S12,
+        h('div', ST,
+          gTerm('model_aliases', L('模型别名与通配映射', 'Model Aliases')),
           items.length ? h(Tag, { text: String(items.length) }) : null,
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Hide') : L('展开配置', 'Configure'))),
+          h('span', GRW),
+          h('button', { ...SB, onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Hide') : L('展开配置', 'Configure'))),
         open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 6 } },
           h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
             h('input', { className: 'dmp-input', style: { width: 140 }, placeholder: 'gpt-4o* / alias/daily', value: alias, onChange: (e) => setAlias(e.target.value) }),
             h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 160 }, placeholder: 'p1/m1@70,p2/m2@30', value: targetsInput, onChange: (e) => setTargetsInput(e.target.value) }),
-            h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: busy || !alias.trim() || !targetsInput.trim(), onClick: () => void save() }, L('保存', 'Save'))),
+            h('button', { ...PB, disabled: busy || !alias.trim() || !targetsInput.trim(), onClick: () => void save() }, L('保存', 'Save'))),
           items.length ? items.map((x) => {
             const tg = Array.isArray(x?.targets) ? x.targets : (x?.target ? [x.target] : [])
             return h('div', { key: x.alias, className: 'dmp-inline', style: { gap: 6, fontSize: 12, flexWrap: 'wrap' } },
@@ -1847,83 +1949,131 @@
               x.isWildcard ? h(Tag, { text: L('通配', 'wildcard'), tone: 'warn' }) : null,
               h('span', { className: 'dmp-sub' }, `-> ${tg.join(' → ')}`),
               h('span', { className: 'dmp-grow' }),
-              h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void del(x.alias) }, L('删除', 'Delete')))
+              h('button', { ...SB, disabled: busy, onClick: () => void del(x.alias) }, L('删除', 'Delete')))
           }) : h('div', { className: 'dmp-sub', style: { fontSize: 12 } }, L('暂无别名映射。', 'No aliases configured.')),
           msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
     }
 
-    function V126GatewaySuiteCard () {
-      const [open, setOpen] = useState(false)
+    function CacheKeepAliveCard () {
       const [ka, setKa] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [msg, setMsg] = useState('')
+      const load = useCallback(async () => { api('GET', '/gateway/keepalive').then(setKa).catch(() => {}) }, [])
+      useEffect(() => { void load() }, [load])
+      const toggle = async () => {
+        setBusy(true); setMsg('')
+        try { await api('POST', '/gateway/keepalive/config', { enabled: !ka?.config?.enabled }); setMsg(L('已更新保活开关', 'Updated')); await load() }
+        catch (e) { setMsg(e?.message || L('操作失败', 'Failed')) }
+        finally { setBusy(false) }
+      }
+      return h('section', S12,
+        h('div', ST, gTerm('cache_keepalive', L('Prompt Cache 保活（默认关）', 'Prompt Cache Keep-Alive')), ka?.config?.enabled ? h(Tag, { text: L('已开启', 'ON'), tone: 'ok' }) : h(Tag, { text: L('默认关', 'OFF') }), h('span', GRW), h(Switch, { on: !!ka?.config?.enabled, disabled: busy, onClick: () => void toggle() })),
+        h('div', SBG,
+          h('div', { className: 'dmp-sub', style: { fontSize: 12 } }, L(`已发:${ka?.stats?.pingsSent || 0} · 活跃会话:${ka?.activeSessions || 0}`, `pings:${ka?.stats?.pingsSent || 0} · active:${ka?.activeSessions || 0}`)),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null))
+    }
+
+    function PricingCard () {
       const [pr, setPr] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [msg, setMsg] = useState('')
+      const load = useCallback(async () => { api('GET', '/pricing/report').then(setPr).catch(() => {}) }, [])
+      useEffect(() => { void load() }, [load])
+      const act = async (fn, okTxt) => {
+        setBusy(true); setMsg('')
+        try { await fn(); setMsg(okTxt); await load() }
+        catch (e) { setMsg(e?.message || L('操作失败', 'Failed')) }
+        finally { setBusy(false) }
+      }
+      const tot = pr?.totals || {}
+      return h('section', S12,
+        h('div', ST, gTerm('pricing_fiat', L('法币账单与省钱估算', 'Fiat Pricing & Savings')), h('span', GRW),
+          h('button', { ...SB, disabled: busy, onClick: () => void act(() => api('POST', '/pricing/sync', { source: 'openrouter' }), L('已同步 OpenRouter 价格', 'Synced')) }, L('同步价格', 'Sync')),
+          h('button', { ...SB, disabled: busy, onClick: () => void act(() => api('POST', '/pricing/reset', {}), L('已重置账单', 'Reset')) }, L('重置', 'Reset'))),
+        h('div', SBG,
+          h('div', { className: 'dmp-sub', style: { fontSize: 12 } }, `$${Number(tot.spendUsd || 0).toFixed(4)} / ¥${Number(tot.spendCny || 0).toFixed(4)} · ${L('累计省', 'saved')}: $${Number(tot.totalSavingsUsd || 0).toFixed(4)}`),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null))
+    }
+
+    function InboundGuardCard () {
       const [ig, setIg] = useState(null)
-      const [cs, setCs] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [msg, setMsg] = useState('')
+      const load = useCallback(async () => { api('GET', '/gateway/inbound-guard').then(setIg).catch(() => {}) }, [])
+      useEffect(() => { void load() }, [load])
+      const save = async (patch) => {
+        setBusy(true); setMsg('')
+        try { await api('POST', '/gateway/inbound-guard/config', patch); setMsg(L('已更新入站护栏', 'Updated')); await load() }
+        catch (e) { setMsg(e?.message || L('操作失败', 'Failed')) }
+        finally { setBusy(false) }
+      }
+      return h('section', S12,
+        h('div', ST, gTerm('inbound_guard', L('入站工具输出注入护栏', 'Inbound Injection Guard')), ig?.config?.enabled ? h(Tag, { text: L('已开启', 'ON'), tone: 'ok' }) : h(Tag, { text: L('默认关', 'OFF') }), h('span', GRW), h(Switch, { on: !!ig?.config?.enabled, disabled: busy, onClick: () => void save({ enabled: !ig?.config?.enabled }) })),
+        h('div', SBG,
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+            h('select', { className: 'dmp-input', style: { width: 92 }, value: ig?.config?.mode || 'warn', onChange: (e) => void save({ mode: e.target.value }) },
+              h('option', { value: 'warn' }, 'warn'), h('option', { value: 'wrap' }, 'wrap'), h('option', { value: 'block' }, 'block')),
+            h('span', { className: 'dmp-sub', style: { fontSize: 12 } }, L(`命中:${ig?.stats?.flagged || 0} · 阻断:${ig?.stats?.blocked || 0}`, `flag:${ig?.stats?.flagged || 0} · block:${ig?.stats?.blocked || 0}`))),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null))
+    }
+
+    function ProtocolMetricsCard () {
       const [ms, setMs] = useState(null)
+      useEffect(() => { api('GET', '/gateway/metrics/summary').then(setMs).catch(() => {}) }, [])
+      return h('section', S12,
+        h('div', ST, gTerm('protocol_metrics', L('扩展协议端点与 Prometheus 指标', 'Protocols & Metrics'))),
+        h('div', SBG,
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+            h(Tag, { text: '/v1beta/models/*:generateContent', tone: 'ok' }),
+            h(Tag, { text: '/v1/audio/transcriptions' }),
+            h(Tag, { text: '/v1/images/generations' }),
+            h(Tag, { text: `GET /metrics (${ms?.totalRequests || 0} req)` }))))
+    }
+
+    function CloudSyncCard () {
+      const [cs, setCs] = useState(null)
       const [folder, setFolder] = useState('')
       const [pw, setPw] = useState('')
       const [busy, setBusy] = useState(false)
       const [msg, setMsg] = useState('')
       const load = useCallback(async () => {
         try {
-          const [a, b, c, d, e] = await Promise.all([
-            api('GET', '/gateway/keepalive').catch(() => null),
-            api('GET', '/pricing/report').catch(() => null),
-            api('GET', '/gateway/inbound-guard').catch(() => null),
-            api('GET', '/cloud-sync/status').catch(() => null),
-            api('GET', '/gateway/metrics/summary').catch(() => null),
-          ])
-          if (a) setKa(a)
-          if (b) setPr(b)
-          if (c) setIg(c)
-          if (d) { setCs(d); if (!folder && d?.config?.folderPath) setFolder(d.config.folderPath) }
-          if (e) setMs(e)
-        } catch (err) { setMsg(err?.message || 'load failed') }
+          const d = await api('GET', '/cloud-sync/status')
+          setCs(d)
+          if (!folder && d?.config?.folderPath) setFolder(d.config.folderPath)
+        } catch { /* ignore */ }
       }, [folder])
-      useEffect(() => { if (open) void load() }, [open, load])
-      const act = async (fn, okText) => {
+      useEffect(() => { void load() }, [load])
+      const act = async (fn, okTxt) => {
         setBusy(true); setMsg('')
-        try { await fn(); if (okText) setMsg(okText); await load() }
-        catch (err) { setMsg(err?.message || L('操作失败', 'Failed')) }
+        try { await fn(); setMsg(okTxt); await load() }
+        catch (e) { setMsg(e?.message || L('操作失败', 'Failed')) }
         finally { setBusy(false) }
       }
-      const tot = pr?.totals || {}
-      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
-        h('div', { className: 'dmp-section-title' },
-          h('span', null, L('网关增强套件（Gemini / 保活 / 法币账单 / 注入防护 / 云同步 / Metrics）', 'Gateway Suite v1.26')),
-          h('span', { className: 'dmp-grow' }),
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Hide') : L('展开配置', 'Configure'))),
-        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8, fontSize: 12 } },
-          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
-            h(Tag, { text: '/v1beta/models/*:generateContent', tone: 'ok' }),
-            h(Tag, { text: '/v1/audio/transcriptions' }),
-            h(Tag, { text: '/v1/images/generations' }),
-            h(Tag, { text: `GET /metrics (${ms?.totalRequests || 0} req)` })),
-          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
-            h('strong', null, L('Prompt Cache 保活', 'Cache Keep-Alive')),
-            h(Switch, { on: !!ka?.config?.enabled, disabled: busy, onClick: () => void act(() => api('POST', '/gateway/keepalive/config', { enabled: !ka?.config?.enabled }), L('已更新保活开关', 'Updated')) }),
-            h('span', { className: 'dmp-sub' }, L(`已发:${ka?.stats?.pingsSent || 0} 活跃:${ka?.activeSessions || 0}`, `pings:${ka?.stats?.pingsSent || 0} active:${ka?.activeSessions || 0}`))),
-          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
-            h('strong', null, L('法币账单', 'Pricing')),
-            h('span', { className: 'dmp-sub' }, `$${Number(tot.spendUsd || 0).toFixed(4)} / ¥${Number(tot.spendCny || 0).toFixed(4)} · ${L('省', 'saved')}: $${Number(tot.totalSavingsUsd || 0).toFixed(4)}`),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void act(() => api('POST', '/pricing/sync', { source: 'openrouter' }), L('已同步 OpenRouter 价格', 'Synced')) }, L('同步价格', 'Sync')),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void act(() => api('POST', '/pricing/reset', {}), L('已重置账单', 'Reset')) }, L('重置', 'Reset'))),
-          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
-            h('strong', null, L('入站注入护栏', 'Inbound Guard')),
-            h(Switch, { on: !!ig?.config?.enabled, disabled: busy, onClick: () => void act(() => api('POST', '/gateway/inbound-guard/config', { enabled: !ig?.config?.enabled }), L('已更新护栏开关', 'Updated')) }),
-            h('select', { className: 'dmp-input', style: { width: 92 }, value: ig?.config?.mode || 'warn', onChange: (e) => void act(() => api('POST', '/gateway/inbound-guard/config', { mode: e.target.value })) },
-              h('option', { value: 'warn' }, 'warn'),
-              h('option', { value: 'wrap' }, 'wrap'),
-              h('option', { value: 'block' }, 'block')),
-            h('span', { className: 'dmp-sub' }, L(`命中:${ig?.stats?.flagged || 0} 阻断:${ig?.stats?.blocked || 0}`, `flag:${ig?.stats?.flagged || 0} block:${ig?.stats?.blocked || 0}`))),
+      return h('section', S12,
+        h('div', ST, gTerm('cloud_sync', L('加密云目录同步（OneDrive / Syncthing）', 'Encrypted Cloud Sync')), cs?.remoteNewer ? h(Tag, { text: L('远端有更新', 'Remote newer'), tone: 'warn' }) : null),
+        h('div', SBG,
           h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
-            h('strong', null, L('加密云目录同步', 'Cloud Sync')),
             h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 160 }, placeholder: L('同步文件夹路径', 'Sync folder path'), value: folder, onChange: (e) => setFolder(e.target.value) }),
             h('input', { type: 'password', className: 'dmp-input', style: { width: 120 }, placeholder: L('口令(≥8位)', 'Passphrase'), value: pw, onChange: (e) => setPw(e.target.value) }),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !folder.trim(), onClick: () => void act(() => api('POST', '/cloud-sync/config', { enabled: true, folderPath: folder.trim() }), L('已保存目录', 'Saved')) }, L('保存目录', 'Save')),
-            h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: busy, onClick: () => void act(() => api('POST', '/cloud-sync/push', { passphrase: pw }), L('已加密推送', 'Pushed')) }, L('推送', 'Push')),
-            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void act(() => api('POST', '/cloud-sync/pull', { passphrase: pw }), L('已拉取恢复', 'Pulled')) }, L('拉取', 'Pull')),
-            cs?.remoteNewer ? h(Tag, { text: L('远端有更新', 'Remote newer'), tone: 'warn' }) : null),
-          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
+            h('button', { ...SB, disabled: busy || !folder.trim(), onClick: () => void act(() => api('POST', '/cloud-sync/config', { enabled: true, folderPath: folder.trim() }), L('已保存目录', 'Saved')) }, L('保存目录', 'Save')),
+            h('button', { ...PB, disabled: busy, onClick: () => void act(() => api('POST', '/cloud-sync/push', { passphrase: pw }), L('已加密推送', 'Pushed')) }, L('推送', 'Push')),
+            h('button', { ...SB, disabled: busy, onClick: () => void act(() => api('POST', '/cloud-sync/pull', { passphrase: pw }), L('已拉取恢复', 'Pulled')) }, L('拉取', 'Pull'))),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null))
+    }
+
+    function RoutingTab () {
+      return h('div', null, h(SmartRouterCard), h(ModelArenaCard), h(ModelAliasesCard), h(CacheKeepAliveCard), h(HooksRulesCard), h(AccountPoolCard), h(QuotaDrainerCard))
+    }
+    function GuardTab () {
+      return h('div', null, h(BudgetGuardCard), h(PricingCard), h(CostAttributionCard), h(CatalogRadarCard), h(PrivacyGuardCard), h(InboundGuardCard))
+    }
+    function GatewayExtTab () {
+      return h('div', null,
+        h(ProtocolMetricsCard),
+        h(GatewayTraceCard),
+        h('section', S12, h('div', ST, h('span', null, L('网关配置与同步', 'Gateway config & sync'))), h('div', { className: 'dmp-section-body' }, h(EngineTab))),
+        h(ConfigBackupCard), h(CloudSyncCard), h(LanGatewayCard), h(WebCdpProfilesCard), h(NotificationsCard))
     }
 
     function DiagTab () {
@@ -1931,11 +2081,14 @@
       const [hl, setHl] = useState(null)
       const [ep, setEp] = useState(null)
       const [showWaste, setShowWaste] = useState(true)
-      const [showCodex, setShowCodex] = useState(false)
-      const [showOrch, setShowOrch] = useState(false)
-      const [showVision, setShowVision] = useState(false)
-      const [showWeb, setShowWeb] = useState(false)
+      const [showCodex, setShowCodex] = useState(true)
+      const [showOrch, setShowOrch] = useState(true)
+      const [showVision, setShowVision] = useState(true)
+      const [showWeb, setShowWeb] = useState(true)
       const [showTokenSaver, setShowTokenSaver] = useState(true)
+      const [showRouting, setShowRouting] = useState(true)
+      const [showGuard, setShowGuard] = useState(true)
+      const [showGateway, setShowGateway] = useState(true)
       const [showRawHealth, setShowRawHealth] = useState(false)
       useEffect(() => {
         let alive = true
@@ -1945,68 +2098,28 @@
         api('GET', '/credit/current').then((r) => {
           if (!alive) return
           setShowWaste(!r || r.showWasteTab !== false)
-          setShowCodex(r?.showCodexTab === true)
+          setShowCodex(!r || r.showCodexTab !== false)
+          setShowRouting(!r || r.showRoutingTab !== false)
+          setShowGuard(!r || r.showGuardTab !== false)
+          setShowGateway(!r || r.showGatewayTab !== false)
         }).catch(() => {})
-        api('GET', '/orchestrator/config').then((r) => { if (alive) setShowOrch(r?.config?.enabled === true) }).catch(() => {})
-        api('GET', '/vision-bridge/config').then((r) => { if (alive) setShowVision(r?.config?.enabled === true) }).catch(() => {})
-        api('GET', '/web-bridge/config').then((r) => { if (alive) setShowWeb(r?.config?.enabled === true) }).catch(() => {})
-        api('GET', '/token-saver/config').then((r) => { if (alive) setShowTokenSaver(r?.config?.enabled !== false) }).catch(() => {})
+        for (const [ep2, set] of [['/orchestrator/config', setShowOrch], ['/vision-bridge/config', setShowVision], ['/web-bridge/config', setShowWeb], ['/token-saver/config', setShowTokenSaver]]) {
+          api('GET', ep2).then((r) => { if (alive) set(r?.config?.enabled !== false) }).catch(() => {})
+        }
         return () => { alive = false }
       }, [])
-      const toggleWaste = async (on) => {
-        setShowWaste(on)
-        try { await api('POST', '/credit/config', { showWasteTab: on }) } catch { /* ignore */ }
-        if (window.__dmpHideWaste) window.__dmpHideWaste(!on)
+      const togUi = async (set, key, on, winFn) => {
+        set(on)
+        try { await api('POST', '/credit/config', { [key]: on }); if (window[winFn]) window[winFn](winFn === '__dmpHideWaste' ? !on : on) } catch { set(!on) }
       }
-      const toggleCodex = async (on) => {
-        setShowCodex(on)
-        try {
-          await api('POST', '/credit/config', { showCodexTab: on })
-          if (window.__dmpSetCodexEnabled) window.__dmpSetCodexEnabled(on)
-        } catch {
-          setShowCodex(!on)
-        }
+      const togMod = async (set, ep2, on, winFn, nFn) => {
+        set(on)
+        try { await api('POST', ep2, { enabled: on }); if (window[winFn]) window[winFn](on); else nFn(on) } catch { set(!on) }
       }
-      const toggleOrch = async (on) => {
-        setShowOrch(on)
-        try {
-          await api('POST', '/orchestrator/config', { enabled: on })
-          if (window.__dmpSetOrchestratorEnabled) window.__dmpSetOrchestratorEnabled(on)
-          else notifyOrchestratorChanged(on)
-        } catch {
-          setShowOrch(!on)
-        }
-      }
-      const toggleVision = async (on) => {
-        setShowVision(on)
-        try {
-          await api('POST', '/vision-bridge/config', { enabled: on })
-          if (window.__dmpSetVisionEnabled) window.__dmpSetVisionEnabled(on)
-          else notifyVisionChanged(on)
-        } catch {
-          setShowVision(!on)
-        }
-      }
-      const toggleWeb = async (on) => {
-        setShowWeb(on)
-        try {
-          await api('POST', '/web-bridge/config', { enabled: on })
-          if (window.__dmpSetWebEnabled) window.__dmpSetWebEnabled(on)
-          else notifyWebChanged(on)
-        } catch {
-          setShowWeb(!on)
-        }
-      }
-      const toggleTokenSaver = async (on) => {
-        setShowTokenSaver(on)
-        try {
-          await api('POST', '/token-saver/config', { enabled: on })
-          if (window.__dmpSetTokenSaverEnabled) window.__dmpSetTokenSaverEnabled(on)
-          else notifyTokenSaverChanged(on)
-        } catch {
-          setShowTokenSaver(!on)
-        }
-      }
+      const tRow = (on, fn, zh, en, goFn, gZh, gEn) => h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
+        h(Switch, { on, onClick: () => void fn(!on) }),
+        h('span', NM, L(zh, en)),
+        on && goFn ? h('button', { ...SB, onClick: goFn }, L(gZh, gEn)) : null)
       const items = normalizeFailures(f)
       const brokenCount = hl?.broken ? Object.keys(hl.broken).length : 0
       const proofCount = hl?.proof ? Object.keys(hl.proof).length : 0
@@ -2017,26 +2130,9 @@
           h('div', { className: 'dmp-stat' }, h('b', null, String(brokenCount)), h('span', null, L('异常模型', 'Broken models'))),
           h('div', { className: 'dmp-stat' }, h('b', null, String(proofCount)), h('span', null, L('健康记录', 'Health records')))),
         h(HealthCheckCard),
-        h(ModelAliasesCard),
-        h(V126GatewaySuiteCard),
-        h(GatewayTraceCard),
-        h(SmartRouterCard),
-        h(BudgetGuardCard),
-        h(PrivacyGuardCard),
-        h(CatalogRadarCard),
-        h(KvCacheInspectorCard),
-        h(ModelArenaCard),
-        h(HooksRulesCard),
-        h(CostAttributionCard),
         h(TraceReplayCard),
-        h(AccountPoolCard),
-        h(WebCdpProfilesCard),
-        h(NotificationsCard),
-        h(LanGatewayCard),
-        h(QuotaDrainerCard),
-        h(ConfigBackupCard),
         h('section', { className: 'dmp-section' },
-          h('div', { className: 'dmp-section-title' }, h('span', null, L('最近失败请求', 'Recent failures'))),
+          h('div', ST, h('span', null, L('最近失败请求', 'Recent failures'))),
           h('div', { className: 'dmp-section-body' },
             items.length ? h('div', { className: 'dmp-scroll' }, h('table', { className: 'dmp-table' },
               h('thead', null, h('tr', null, h('th', null, L('时间', 'Time')), h('th', null, L('来源', 'Provider')), h('th', null, L('模型', 'Model')), h('th', null, L('错误', 'Error')))),
@@ -2047,38 +2143,21 @@
                 h('td', null, String(x.message || x.error || x.e || '').slice(0, 100)))))))
               : h('div', { className: 'dmp-note' }, L('没有失败记录。', 'No failures.')))),
         h('section', { className: 'dmp-section' },
-          h('div', { className: 'dmp-section-title' },
+          h('div', ST,
             h('span', null, L('模型健康明细', 'Model health')),
-            h('span', { className: 'dmp-grow' }),
+            h('span', GRW),
             h('button', { className: 'dmp-btn sm', onClick: () => setShowRawHealth((v) => !v) }, showRawHealth ? L('收起 JSON', 'Hide JSON') : L('查看 JSON', 'View JSON'))),
           showRawHealth ? h('div', { className: 'dmp-section-body' },
             h('div', { className: 'dmp-pre' }, hl ? JSON.stringify(hl, null, 2).slice(0, 3000) : '—')) : null),
-        h('section', { className: 'dmp-section' },
-          h('div', { className: 'dmp-section-title' }, h('span', null, L('网关配置与同步', 'Gateway config & sync'))),
-          h('div', { className: 'dmp-section-body' }, h(EngineTab))),
-        h('div', { className: 'dmp-inline', style: { marginTop: 12 } },
-          h(Switch, { on: showWaste, onClick: () => void toggleWaste(!showWaste) }),
-          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('显示「减少积分浪费」页签（可选功能）', 'Show the "Save credits" tab (optional)'))),
-        h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
-          h(Switch, { on: showCodex, onClick: () => void toggleCodex(!showCodex) }),
-          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('显示「导入到 Codex」页签（可选功能，开启后可将已接入供应商导入到 Codex；关闭仅隐藏页签）', 'Show the "Import to Codex" tab (optional; hiding does not unsync Codex)')),
-          showCodex ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('codex') }, L('前往导入 Codex', 'Open Codex import')) : null),
-        h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
-          h(Switch, { on: showOrch, onClick: () => void toggleOrch(!showOrch) }),
-          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('启用「双模型编排 Orchestrator」（可选功能，开启后显示配置页签与对话框开关）', 'Enable Dual-Model Orchestrator (optional; shows config tab & chat toggle)')),
-          showOrch ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('orchestrator') }, L('前往配置模型', 'Configure models')) : null),
-        h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
-          h(Switch, { on: showVision, onClick: () => void toggleVision(!showVision) }),
-          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('启用「视觉桥接 Vision Bridge」（让纯文本模型识图：网关透明转写 + dmp_inspect_image 追问工具）', 'Enable Vision Bridge (gateway image rewriting + dmp_inspect_image follow-up tool)')),
-          showVision ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('vision') }, L('前往配置视觉模型', 'Configure vision model')) : null),
-        h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
-          h(Switch, { on: showWeb, onClick: () => void toggleWeb(!showWeb) }),
-          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('启用「联网搜索 Web Search」（4 层多引擎搜索与抓取 + 低倍率模型摘要省积分）', 'Enable Web Search (4-layer multi-engine search/fetch + credit-saving summary)')),
-          showWeb ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('web') }, L('前往配置联网搜索', 'Configure web search')) : null),
-        h('div', { className: 'dmp-inline', style: { marginTop: 10, flexWrap: 'wrap' } },
-          h(Switch, { on: showTokenSaver, onClick: () => void toggleTokenSaver(!showTokenSaver) }),
-          h('span', { className: 'dmp-note', style: { margin: 0 } }, L('启用「Token节省」（RTK 日志压缩 / 旧输出折叠 / Repo Map / 事实记忆 / 低频 /compact 与缓存提醒）', 'Enable Token Saver (RTK / masking / Repo Map / fact memo / gentle alerts)')),
-          showTokenSaver ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => requestOpenTab('tokensaver') }, L('前往配置 Token 节省', 'Configure Token Saver')) : null))
+        tRow(showWaste, (on) => togUi(setShowWaste, 'showWasteTab', on, '__dmpHideWaste'), '显示「减少积分浪费」页签（可选功能）', 'Show the "Save credits" tab (optional)'),
+        tRow(showCodex, (on) => togUi(setShowCodex, 'showCodexTab', on, '__dmpSetCodexEnabled'), '显示「外部工具接入」页签（含 Codex / Claude Code / Continue 等；关闭仅隐藏页签）', 'Show the "External Tools" tab (Codex, Claude Code, etc.)', () => requestOpenTab('codex'), '前往外部工具接入', 'Open External Tools'),
+        tRow(showOrch, (on) => togMod(setShowOrch, '/orchestrator/config', on, '__dmpSetOrchestratorEnabled', notifyOrchestratorChanged), '启用「双模型编排」（显示配置页签与对话框开关）', 'Enable Dual-Model Orchestrator (tab & chat toggle)', () => requestOpenTab('orchestrator'), '前往配置模型', 'Configure models'),
+        tRow(showVision, (on) => togMod(setShowVision, '/vision-bridge/config', on, '__dmpSetVisionEnabled', notifyVisionChanged), '启用「视觉桥接」（网关透明转写 + dmp_inspect_image）', 'Enable Vision Bridge (image rewrite & inspect tool)', () => requestOpenTab('vision'), '前往配置视觉模型', 'Configure vision model'),
+        tRow(showWeb, (on) => togMod(setShowWeb, '/web-bridge/config', on, '__dmpSetWebEnabled', notifyWebChanged), '启用「联网搜索」（多引擎搜索抓取 + 低倍率摘要）', 'Enable Web Search (multi-engine search & summary)', () => requestOpenTab('web'), '前往配置联网搜索', 'Configure web search'),
+        tRow(showTokenSaver, (on) => togMod(setShowTokenSaver, '/token-saver/config', on, '__dmpSetTokenSaverEnabled', notifyTokenSaverChanged), '启用「Token节省」（RTK / 折叠 / Repo Map / 记忆 / /compact）', 'Enable Token Saver (RTK / masking / Repo Map / memo / /compact)', () => requestOpenTab('tokensaver'), '前往配置 Token 节省', 'Configure Token Saver'),
+        tRow(showRouting, (on) => togUi(setShowRouting, 'showRoutingTab', on, '__dmpSetRoutingEnabled'), '显示「路由」页签（智能路由 / 别名 / 保活 / 钩子 / 账号池 / 排空器）', 'Show the "Routing" tab (smart routing, aliases, keep-alive, pool)', () => requestOpenTab('routing'), '前往路由', 'Open Routing'),
+        tRow(showGuard, (on) => togUi(setShowGuard, 'showGuardTab', on, '__dmpSetGuardEnabled'), '显示「成本安全」页签（预算 / 账单 / 归因 / 雷达 / 脱敏 / 注入护栏）', 'Show the "Cost & Guard" tab (budget, pricing, privacy, guards)', () => requestOpenTab('guard'), '前往成本安全', 'Open Cost & Guard'),
+        tRow(showGateway, (on) => togUi(setShowGateway, 'showGatewayTab', on, '__dmpSetGatewayEnabled'), '显示「网关增强」页签（协议指标 / 同步 / 备份 / 云同步 / 局域网 / 通知）', 'Show the "Gateway" tab (protocols, sync, backup, LAN, alerts)', () => requestOpenTab('gateway'), '前往网关增强', 'Open Gateway'))
     }
 
     /* ───────── 品牌图标与错误边界 ───────── */
@@ -2102,11 +2181,14 @@
       const [detailId, setDetailId] = useState(() => consumeOpenProvider() || null)
       const [reloadKey, setReloadKey] = useState(0)
       const [showWaste, setShowWaste] = useState(true)
-      const [showCodex, setShowCodex] = useState(false)
-      const [showOrchestrator, setShowOrchestrator] = useState(false)
-      const [showVision, setShowVision] = useState(false)
-      const [showWeb, setShowWeb] = useState(false)
+      const [showCodex, setShowCodex] = useState(true)
+      const [showOrchestrator, setShowOrchestrator] = useState(true)
+      const [showVision, setShowVision] = useState(true)
+      const [showWeb, setShowWeb] = useState(true)
       const [showTokenSaver, setShowTokenSaver] = useState(true)
+      const [showRouting, setShowRouting] = useState(true)
+      const [showGuard, setShowGuard] = useState(true)
+      const [showGateway, setShowGateway] = useState(true)
       const [backendVer, setBackendVer] = useState('')
       const [wide, setWide] = useState(() => {
         try { return window.localStorage?.getItem('dmp:wideLayout') !== '0' } catch { return true }
@@ -2193,94 +2275,66 @@
 
       useEffect(() => {
         ensureCss()
+        const visSet = { codex: setShowCodex, orchestrator: setShowOrchestrator, vision: setShowVision, web: setShowWeb, tokensaver: setShowTokenSaver, routing: setShowRouting, guard: setShowGuard, gateway: setShowGateway }
         const onOpenReq = (req) => {
           if (req && typeof req === 'object') {
             if (req.provider) { setDetailId(req.provider); openRequest.provider = '' }
-            else if (req.tab) {
-              setDetailId(null)
-              if (req.tab === 'codex') setShowCodex(true)
-              if (req.tab === 'orchestrator') setShowOrchestrator(true)
-              if (req.tab === 'vision') setShowVision(true)
-              if (req.tab === 'web') setShowWeb(true)
-              if (req.tab === 'tokensaver') setShowTokenSaver(true)
-              setTab(req.tab)
-              openRequest.tab = ''
-            }
+            else if (req.tab) { setDetailId(null); visSet[req.tab]?.(true); setTab(req.tab); openRequest.tab = '' }
           } else if (typeof req === 'string' && req) {
-            setDetailId(req)
-            openRequest.provider = ''
+            setDetailId(req); openRequest.provider = ''
           }
         }
         openListeners.add(onOpenReq)
         const pending = consumeOpenProvider()
         const pendingTab = consumeOpenTab()
         if (pending) setDetailId(pending)
-        else if (pendingTab) {
-          if (pendingTab === 'codex') setShowCodex(true)
-          if (pendingTab === 'orchestrator') setShowOrchestrator(true)
-          if (pendingTab === 'vision') setShowVision(true)
-          if (pendingTab === 'web') setShowWeb(true)
-          if (pendingTab === 'tokensaver') setShowTokenSaver(true)
-          setTab(pendingTab)
-        }
+        else if (pendingTab) { visSet[pendingTab]?.(true); setTab(pendingTab) }
         api('GET', '/credit/current').then((r) => {
           setShowWaste(!r || r.showWasteTab !== false)
-          setShowCodex(r?.showCodexTab === true)
+          setShowCodex(!r || r.showCodexTab !== false)
+          setShowRouting(!r || r.showRoutingTab !== false)
+          setShowGuard(!r || r.showGuardTab !== false)
+          setShowGateway(!r || r.showGatewayTab !== false)
         }).catch(() => {})
-        api('GET', '/orchestrator/config').then((r) => setShowOrchestrator(r?.config?.enabled === true)).catch(() => {})
-        api('GET', '/vision-bridge/config').then((r) => setShowVision(r?.config?.enabled === true)).catch(() => {})
-        api('GET', '/web-bridge/config').then((r) => setShowWeb(r?.config?.enabled === true)).catch(() => {})
-        api('GET', '/token-saver/config').then((r) => setShowTokenSaver(r?.config?.enabled !== false)).catch(() => {})
+        for (const [ep2, set] of [['/orchestrator/config', setShowOrchestrator], ['/vision-bridge/config', setShowVision], ['/web-bridge/config', setShowWeb], ['/token-saver/config', setShowTokenSaver]]) {
+          api('GET', ep2).then((r) => set(r?.config?.enabled !== false)).catch(() => {})
+        }
         api('GET', '/overview').then((r) => setBackendVer(r?.backendVersion || 'old')).catch(() => {})
+        const bindVis = (k, nFn) => (on) => { visSet[k](!!on); if (!on) setTab((c) => (c === k ? 'providers' : c)); nFn?.(!!on) }
         window.__dmpHideWaste = (hide) => setShowWaste(!hide)
-        window.__dmpSetCodexEnabled = (on) => {
-          setShowCodex(!!on)
-          if (!on) setTab((cur) => (cur === 'codex' ? 'providers' : cur))
-        }
-        window.__dmpSetOrchestratorEnabled = (on) => {
-          setShowOrchestrator(!!on)
-          if (!on) setTab((cur) => (cur === 'orchestrator' ? 'providers' : cur))
-          notifyOrchestratorChanged(!!on)
-        }
-        window.__dmpSetVisionEnabled = (on) => {
-          setShowVision(!!on)
-          if (!on) setTab((cur) => (cur === 'vision' ? 'providers' : cur))
-          notifyVisionChanged(!!on)
-        }
-        window.__dmpSetWebEnabled = (on) => {
-          setShowWeb(!!on)
-          if (!on) setTab((cur) => (cur === 'web' ? 'providers' : cur))
-          notifyWebChanged(!!on)
-        }
-        window.__dmpSetTokenSaverEnabled = (on) => {
-          setShowTokenSaver(!!on)
-          if (!on) setTab((cur) => (cur === 'tokensaver' ? 'providers' : cur))
-          notifyTokenSaverChanged(!!on)
-        }
+        window.__dmpSetCodexEnabled = bindVis('codex')
+        window.__dmpSetOrchestratorEnabled = bindVis('orchestrator', notifyOrchestratorChanged)
+        window.__dmpSetVisionEnabled = bindVis('vision', notifyVisionChanged)
+        window.__dmpSetWebEnabled = bindVis('web', notifyWebChanged)
+        window.__dmpSetTokenSaverEnabled = bindVis('tokensaver', notifyTokenSaverChanged)
+        window.__dmpSetRoutingEnabled = bindVis('routing')
+        window.__dmpSetGuardEnabled = bindVis('guard')
+        window.__dmpSetGatewayEnabled = bindVis('gateway')
         return () => {
           openListeners.delete(onOpenReq)
-          try { delete window.__dmpHideWaste } catch { /* ignore */ }
-          try { delete window.__dmpSetCodexEnabled } catch { /* ignore */ }
-          try { delete window.__dmpSetOrchestratorEnabled } catch { /* ignore */ }
-          try { delete window.__dmpSetVisionEnabled } catch { /* ignore */ }
-          try { delete window.__dmpSetWebEnabled } catch { /* ignore */ }
-          try { delete window.__dmpSetTokenSaverEnabled } catch { /* ignore */ }
+          for (const k of ['__dmpHideWaste', '__dmpSetCodexEnabled', '__dmpSetOrchestratorEnabled', '__dmpSetVisionEnabled', '__dmpSetWebEnabled', '__dmpSetTokenSaverEnabled', '__dmpSetRoutingEnabled', '__dmpSetGuardEnabled', '__dmpSetGatewayEnabled']) {
+            try { delete window[k] } catch { /* ignore */ }
+          }
         }
       }, [])
 
+      const visMap = { credit: showWaste, codex: showCodex, orchestrator: showOrchestrator, vision: showVision, web: showWeb, tokensaver: showTokenSaver, routing: showRouting, guard: showGuard, gateway: showGateway }
       const tabs = [
         ['providers', L('提供商', 'Providers')],
         ['third', L('第三方添加', 'Add provider')],
         ['checkin', L('签到与自动化', 'Check-in & Auto')],
         ['usage', L('用量', 'Usage')],
         ['credit', L('减少积分浪费', 'Save credits')],
-        ['codex', L('导入到 Codex', 'Import to Codex')],
+        ['codex', L('外部工具接入', 'External Tools')],
         ['orchestrator', L('双模型编排', 'Orchestrator')],
         ['vision', L('视觉桥接', 'Vision Bridge')],
         ['web', L('联网搜索', 'Web Search')],
         ['tokensaver', L('Token节省', 'Token Saver')],
+        ['routing', L('路由', 'Routing')],
+        ['guard', L('成本安全', 'Cost & Guard')],
+        ['gateway', L('网关增强', 'Gateway')],
         ['diag', L('诊断', 'Diagnostics')],
-      ].filter(([k]) => (k !== 'credit' || showWaste) && (k !== 'codex' || showCodex) && (k !== 'orchestrator' || showOrchestrator) && (k !== 'vision' || showVision) && (k !== 'web' || showWeb) && (k !== 'tokensaver' || showTokenSaver))
+      ].filter(([k]) => (k !== 'codex' || showCodex) && visMap[k] !== false)
 
       const cmpSemver = (a, b) => {
         if (a === 'old') return -1
@@ -2333,7 +2387,11 @@
             tab === 'vision' ? h(VisionBridgeTab, { key: reloadKey }) : null,
             tab === 'web' ? h(WebBridgeTab, { key: reloadKey }) : null,
             tab === 'tokensaver' ? h(TokenSaverTab, { key: reloadKey }) : null,
-            tab === 'diag' ? h(DiagTab, { key: reloadKey }) : null))
+            tab === 'routing' ? h(RoutingTab, { key: reloadKey }) : null,
+            tab === 'guard' ? h(GuardTab, { key: reloadKey }) : null,
+            tab === 'gateway' ? h(GatewayExtTab, { key: reloadKey }) : null,
+            tab === 'diag' ? h(DiagTab, { key: reloadKey }) : null),
+        h(GlobalTipCard))
     }
 
     /* ───────── 输入框两侧胶囊：模型与倍率（左）、剩余积分（右） ───────── */
@@ -2613,11 +2671,11 @@
         !configured ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2 } }, L('请先配置规划模型与执行模型。', 'Configure Planner and Executor models first.')) : null,
         err ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2, color: '#dc2626' } }, err) : null,
         h('div', { className: 'dmp-credit-foot', style: { flexWrap: 'wrap' } },
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { setOpen(false); requestOpenTab('orchestrator') } }, L('配置模型', 'Configure')),
-          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void moveChip(wantPos === 'left' ? 'right' : 'left') },
+          h('button', { ...SB, onClick: () => { setOpen(false); requestOpenTab('orchestrator') } }, L('配置模型', 'Configure')),
+          h('button', { ...SB, disabled: busy, onClick: () => void moveChip(wantPos === 'left' ? 'right' : 'left') },
             wantPos === 'left' ? L('移到右侧', 'Move right') : L('移到左侧', 'Move left')),
           active && phase === 'execute'
-            ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void updateSession({ resetPhase: true }) }, L('回到规划', 'Back to Plan'))
+            ? h('button', { ...SB, disabled: busy, onClick: () => void updateSession({ resetPhase: true }) }, L('回到规划', 'Back to Plan'))
             : null)) : null
 
       return h('span', { ref: wrapRef, className: 'dmp-chip-wrap' },
@@ -2816,8 +2874,8 @@
         !configured ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2 } }, L('请先配置主视觉模型。', 'Configure Primary VLM first.')) : null,
         err ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2, color: '#dc2626' } }, err) : null,
         h('div', { className: 'dmp-credit-foot', style: { flexWrap: 'wrap' } },
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { setOpen(false); requestOpenTab('vision') } }, L('配置模型', 'Configure')),
-          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void patchConfig({ chipPosition: wantPos === 'left' ? 'right' : 'left' }, true) },
+          h('button', { ...SB, onClick: () => { setOpen(false); requestOpenTab('vision') } }, L('配置模型', 'Configure')),
+          h('button', { ...SB, disabled: busy, onClick: () => void patchConfig({ chipPosition: wantPos === 'left' ? 'right' : 'left' }, true) },
             wantPos === 'left' ? L('移到右侧', 'Move right') : L('移到左侧', 'Move left')))) : null
 
       return h('span', { ref: wrapRef, className: 'dmp-chip-wrap' },
@@ -2935,8 +2993,8 @@
           h('span', { className: 'dmp-credit-sub', style: { margin: 0 } }, L(`搜 ${st.searchCalls || 0} · 抓 ${st.fetchCalls || 0}${st.savedCharsTotal ? ` · 省 ${st.savedRatio || 0}%` : ''}`, `S ${st.searchCalls || 0} · F ${st.fetchCalls || 0}${st.savedCharsTotal ? ` · -${st.savedRatio || 0}%` : ''}`))),
         err ? h('div', { className: 'dmp-credit-warn', style: { marginLeft: 2, color: '#dc2626' } }, err) : null,
         h('div', { className: 'dmp-credit-foot', style: { flexWrap: 'wrap' } },
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { setOpen(false); requestOpenTab('web') } }, L('配置联网搜索', 'Configure')),
-          h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void patchConfig({ chipPosition: wantPos === 'left' ? 'right' : 'left' }, true) },
+          h('button', { ...SB, onClick: () => { setOpen(false); requestOpenTab('web') } }, L('配置联网搜索', 'Configure')),
+          h('button', { ...SB, disabled: busy, onClick: () => void patchConfig({ chipPosition: wantPos === 'left' ? 'right' : 'left' }, true) },
             wantPos === 'left' ? L('移到右侧', 'Move right') : L('移到左侧', 'Move left')))) : null
 
       return h('span', { ref: wrapRef, className: 'dmp-chip-wrap' },
@@ -3061,10 +3119,10 @@
         alerts.length ? h('div', { style: { display: 'grid', gap: 4, marginTop: 6 } },
           alerts.slice(0, 2).map((a) => h('div', { key: a.id, className: 'dmp-credit-warn', style: { marginLeft: 0, color: '#b45309' } }, `${a.message} · ${a.hint}`))) : null,
         h('div', { className: 'dmp-credit-foot', style: { flexWrap: 'wrap' } },
-          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => { setOpen(false); requestOpenTab('tokensaver') } }, L('配置 Token 节省', 'Configure')),
-          cpPv?.canCompact ? h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: cpBusy, onClick: () => void runQuickCompact() }, cpBusy ? L('压缩中…', '…') : L('压缩历史', 'Compact')) : null,
-          cpPv?.checkpoint ? h('button', { type: 'button', className: 'dmp-btn sm', disabled: cpBusy, onClick: () => void undoQuickCompact() }, L('撤销压缩', 'Undo')) : null,
-          alerts.length ? h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => void dismissAll() }, L('知道了', 'Dismiss')) : null)) : null
+          h('button', { ...SB, onClick: () => { setOpen(false); requestOpenTab('tokensaver') } }, L('配置 Token 节省', 'Configure')),
+          cpPv?.canCompact ? h('button', { ...PB, disabled: cpBusy, onClick: () => void runQuickCompact() }, cpBusy ? L('压缩中…', '…') : L('压缩历史', 'Compact')) : null,
+          cpPv?.checkpoint ? h('button', { ...SB, disabled: cpBusy, onClick: () => void undoQuickCompact() }, L('撤销压缩', 'Undo')) : null,
+          alerts.length ? h('button', { ...SB, onClick: () => void dismissAll() }, L('知道了', 'Dismiss')) : null)) : null
       const saveIcon = h('svg', { width: 13, height: 13, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true' },
         h('path', { d: 'M13 2 3 14h9l-1 8 10-12h-9l1-8z' }))
       return h('span', { ref: wrapRef, className: 'dmp-chip-wrap' },

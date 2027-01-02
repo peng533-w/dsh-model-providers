@@ -285,7 +285,11 @@ try {
   ctrl.orchestrator.attachHost(host.ctx)
   await ctrl.orchestrator.ensureLoaded()
 
-  t('默认关闭时零工具/零守卫/零提示词/零命令注册',
+  t('默认开启但未配置时不拦截正常会话',
+    ctrl.orchestrator.getConfig().enabled === true &&
+    ctrl.orchestrator.getConfig().defaultSessionActive === false)
+  await ctrl.handle('POST', '/orchestrator/config', { enabled: false }, 'zh')
+  t('显式关闭时零工具/零守卫/零提示词/零命令注册',
     ctrl.orchestrator.getConfig().enabled === false &&
     host.registeredTools.size === 0 &&
     host.guards.length === 0 &&

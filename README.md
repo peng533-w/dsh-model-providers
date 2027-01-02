@@ -2,7 +2,7 @@
 
 **DSH 模型提供中心** — 零依赖、一站式管理可接入 DSH 的全部模型提供商：开关来源、账号登录、API Key 管理、模型与上下文挑选、倍率与实时积分展示、双模型编排、视觉桥接（3 层 13 引擎）、联网搜索（4 层 77 引擎）、全链路 Token 节省（含前缀缓存盈亏保护与 CoD 档位）、Codex 单 API 聚合导入、用量统计与每日签到。
 
-- **当前版本**：`v1.26.0`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.26.0)）
+- **当前版本**：`v1.26.1`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.26.1)）
 - **依赖**：零 npm 运行依赖（Node.js `>= 20`，DSH `>= 0.2.3`，仅用内置模块与纯 JS 实现）
 - **覆盖规模**：53 家模型提供商、10 大本地/网页渠道、7 家引擎直连 OAuth 登录、**3 层 13 视觉/OCR 引擎**、**4 层 77 联网搜索引擎**
 - **质量验证**：10 套核心回归测试全部通过（`token-saver` 25/0、`web-bridge` 12/0、`vision-bridge` 28/0、`vision-engines` 11/0、`orchestrator` 54/0、`providers-qoder` 17/0、`gateway-route` 10/0、`usage-realtime` 20/0、`security` 22/0、`smoke` 70/0）+ 基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查 **382 大类 / 2,368 小类 / 1,212,601 项通过（0 失败）**
@@ -75,10 +75,10 @@
 
 ### 方式一：从 GitHub Release 安装（推荐）
 
-前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.26.0) 下载 `dsh-model-providers-1.26.0.tgz`，在你的 DSH profile 中执行安装：
+前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.26.1) 下载 `dsh-model-providers-1.26.1.tgz`，在你的 DSH profile 中执行安装：
 
 ```bash
-npm install ./dsh-model-providers-1.26.0.tgz
+npm install ./dsh-model-providers-1.26.1.tgz
 ```
 
 然后在 profile 的 `package.json` → `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`，完全退出并重启 DSH。
@@ -156,6 +156,25 @@ node tests/run.mjs --list   # 查看完整清单与分层
 ---
 
 ## 版本更新记录
+
+### 1.26.1
+- **自动签到与 Qoder 领奖修复**（`core/control.js`、`channels.js`）：`isSettledCheckinState` 移除 `st === 'none'` 误判，避免「今日尚未执行」占位行跳过 WorkBuddy / CodeArts / Qoder 每日自动签到；`summarizeCheckinResult` 仅汇总成功/已签到账号奖励；`qoderCheckinRegion` 修复使用 `camp.campaignId || camp.id`（经 `encodeURIComponent`）与 `content-type: application/json`，失败时 `amount/credit` 归零并透传上游错误详情。
+- **页签重组、默认开启与「已隐藏」国内非 API 归类**（`client-src/06-tokensaver-diag-chips.js`、`client-src/02-channels-providers.js`、`core/control.js`、`core/orchestrator.js`、`core/vision-bridge.js`、`core/web-bridge.js`）：
+  - 在 `Token节省` 与 `诊断` 之间新增 **`路由`**、**`成本安全`**、**`网关增强`** 三个分类页签，将 `V126GatewaySuiteCard` 拆分为 5 张独立常显卡片；将 `实时流水` 归入 `网关增强`、`KV 缓存打穿定位器` 归入 `Token节省`、`模型赛马场` 归入 `路由`（`诊断` 页仅保留概览、`健康体检`、`请求回放沙盒`、失败记录、健康 JSON 与页签开关）。
+  - 在 `诊断` 页为「路由 / 成本安全 / 网关增强」新增独立显隐开关（`showRoutingTab` / `showGuardTab` / `showGatewayTab`），并将原有 6 项可选功能/页签及新 3 项统一改为**默认开启**。
+  - 原「导入到 Codex」页签改名为 **`外部工具接入`**（内部保留 `codex`/`showCodexTab` 兼容），并为 Codex 导入卡片增加 **`收起` / `展开配置`** 按钮。
+  - 提供商页「已隐藏」开关默认改为开启，新增 `isHiddenProvider` 将国内非 API 接入渠道（`kimi`、`lmstudio`、`ollama`）一并归入隐藏列表（不误标「测试中」）。
+- **全界面 `?` 悬停/点击解释浮窗（38 词条）**（`core/ui-glossary.js`、`core/routes/v126-routes.js`、`index.js`、`client-src/06-tokensaver-diag-chips.js`、`client-src/02-channels-providers.js`）：新增 `GET /ui/glossary` 下发双语词库与全局 `GlobalTipCard` / `gTerm` 组件，为全部卡片标题、智能路由复选框/模型组、隐私脱敏复选框及 `重复读文件智能去重` 补齐与 Token 节省页一致的蓝色虚线 `?` 浮窗解释（点击复选框旁 `?` 不会误切换勾选）。
+- **全生态 AI 工具开箱即用升级**（`core/ecosystem-sync.js`、`core/routes/advanced-routes.js`、`client-src/04-checkin-usage-credit.js`）：
+  - **Claude Code**：显式置空 `ANTHROPIC_API_KEY: ""` 消除与 `ANTHROPIC_AUTH_TOKEN` 冲突；
+  - **Continue.dev**：同时生成新版 v1.x 原生 `~/.continue/config.yaml`（`schema: v1`）并移除私有 `_dmpManaged` 字段；
+  - **Aider CLI**：同步生成/合并 `~/.aider.model.metadata.json` 并写入 `model-metadata-file` 消除未知模型告警；
+  - **Roo Code**：按官方 `providerProfiles` Schema 写入并自动在 VS Code `settings.json`（JSONC 兼容）配置 `roo-cline.autoImportSettingsPath`；
+  - **OpenCode CLI**：移除 `_dmpManaged`，补齐 `$schema`、模型 `limit` 与顶层默认 `model`；
+  - **Gemini CLI**：改为写入官方原生 `~/.gemini/.env` 与 `settings.json` `security.auth.selectedType: "gemini-api-key"`；
+  - 点击「一键接入」选择 `smart/*`（或 `roo-code`/`opencode`）且 `smartRouter` 未启用时自动开启兜底路由；全量保留 0600 备份与无损恢复。
+- **声明式 Web-CDP 自动识别模板生成器**（`core/providers/declarative-cdp.js`、`core/routes/advanced-routes.js`、`index.js`、`client-src/06-tokensaver-diag-chips.js`）：新增 `POST /web-cdp/profiles/tabs`（剥离查询参数、仅回环公网标签）与 `POST /web-cdp/profiles/detect`（固定只读 DOM 探测、零 JS 注入、遇验证码返 `503 verify_required`），界面支持「扫描网页 → 自动生成 → 增删改」及操作小贴士提示。
+- **版本对齐**：同步 `core/account-acp.js` `clientInfo.version` 至 `1.26.1`。
 
 ### 1.26.0
 - **Google Gemini 原生协议桥**（`core/gemini-protocol.js`）：新增 `POST /v1beta/models/:model:generateContent` 与 `:streamGenerateContent`（含 `?alt=sse`），支持 `x-goog-api-key` 与 `?key=` 鉴权；完整互转 `systemInstruction`、`inlineData`、`functionCall`/`functionResponse`、`generationConfig`、`reasoning_content`（`thought: true`）、`usageMetadata` 及流式 SSE，并打标 `X-Dmp-Protocol: gemini-v1beta`。

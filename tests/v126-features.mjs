@@ -365,12 +365,14 @@ await test('inbound-guard: warn/wrap/block modes, ignores user/system, zero text
 await test('ecosystem-sync: roo-code, opencode, gemini-cli sync & lossless unsync', async () => {
   const modelHome = makeTempDir('dmp-eco-mh-')
   const rooHome = makeTempDir('dmp-eco-roo-')
+  const vscodeUserDir = makeTempDir('dmp-eco-vs-')
   const opencodeHome = makeTempDir('dmp-eco-oc-')
   const geminiHome = makeTempDir('dmp-eco-gm-')
-  const dirs = { rooHome, opencodeHome, geminiHome }
+  const dirs = { rooHome, vscodeUserDir, opencodeHome, geminiHome }
   try {
-    writeFileSync(join(geminiHome, 'settings.json'), JSON.stringify({ theme: 'dark', env: { MY_VAR: 'keep' } }), 'utf8')
+    writeFileSync(join(geminiHome, 'settings.json'), JSON.stringify({ theme: 'dark', security: { auth: { selectedType: 'oauth-personal' } } }), 'utf8')
     writeFileSync(join(opencodeHome, 'opencode.json'), JSON.stringify({ provider: { other: { name: 'Other' } } }), 'utf8')
+    writeFileSync(join(vscodeUserDir, 'settings.json'), '// user comment\n{\n  "editor.fontSize": 14,\n}\n', 'utf8')
 
     for (const tool of ['roo-code', 'opencode', 'gemini-cli']) {
       await syncEcosystemTool({ tool, modelHome, port: 9934, gatewayKey: 'dmp-k-123', model: 'smart/coding', dirs })
@@ -380,24 +382,44 @@ await test('ecosystem-sync: roo-code, opencode, gemini-cli sync & lossless unsyn
       assert.equal(st.tools.find((t) => t.id === id)?.synced, true, `${id} should be synced`)
     }
     assert.ok(st.snippets.geminiCli.includes('GOOGLE_GEMINI_BASE_URL'))
-    assert.ok(st.snippets.rooModes.includes('smart/auto'))
+    assert.ok(st.snippets.rooModes.includes('providerProfiles'))
 
     const rooDoc = JSON.parse(readFileSync(join(rooHome, 'dsh-mode-profiles.json'), 'utf8'))
-    assert.equal(rooDoc.modes.ask.openAiModelId, 'smart/daily')
+    assert.equal(rooDoc._dmpManaged, undefined)
+    assert.equal(rooDoc.providerProfiles.apiConfigs['dsh-daily'].openAiModelId, 'smart/daily')
+    assert.equal(rooDoc.providerProfiles.modeApiConfigs.ask, 'dsh-daily')
+    const vsDoc = JSON.parse(readFileSync(join(vscodeUserDir, 'settings.json'), 'utf8'))
+    assert.equal(vsDoc['editor.fontSize'], 14)
+    assert.equal(vsDoc['roo-cline.autoImportSettingsPath'], join(rooHome, 'dsh-mode-profiles.json'))
+
+    const ocDoc = JSON.parse(readFileSync(join(opencodeHome, 'opencode.json'), 'utf8'))
+    assert.equal(ocDoc.model, 'dsh/smart/coding')
+    assert.equal(ocDoc.provider.dsh._dmpManaged, undefined)
+
+    const gmEnv = readFileSync(join(geminiHome, '.env'), 'utf8')
+    assert.ok(gmEnv.includes('GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:9934'))
+    assert.ok(gmEnv.includes('GEMINI_API_KEY=dmp-k-123'))
+    assert.ok(gmEnv.includes('GEMINI_MODEL=smart/coding'))
+    const gmSet = JSON.parse(readFileSync(join(geminiHome, 'settings.json'), 'utf8'))
+    assert.equal(gmSet.security.auth.selectedType, 'gemini-api-key')
 
     for (const tool of ['roo-code', 'opencode', 'gemini-cli']) {
       await unsyncEcosystemTool({ tool, modelHome, dirs })
     }
     assert.equal(existsSync(join(rooHome, 'dsh-mode-profiles.json')), false)
+    const vsAfter = JSON.parse(readFileSync(join(vscodeUserDir, 'settings.json'), 'utf8'))
+    assert.equal(vsAfter['editor.fontSize'], 14)
+    assert.equal(vsAfter['roo-cline.autoImportSettingsPath'], undefined)
+    assert.equal(existsSync(join(geminiHome, '.env')), false)
     const gmAfter = JSON.parse(readFileSync(join(geminiHome, 'settings.json'), 'utf8'))
     assert.equal(gmAfter.theme, 'dark')
-    assert.equal(gmAfter.env.MY_VAR, 'keep')
-    assert.equal(gmAfter.env.GEMINI_API_KEY, undefined)
+    assert.equal(gmAfter.security.auth.selectedType, 'oauth-personal')
     const ocAfter = JSON.parse(readFileSync(join(opencodeHome, 'opencode.json'), 'utf8'))
     assert.equal(ocAfter.provider.other.name, 'Other')
     assert.equal(ocAfter.provider.dsh, undefined)
+    assert.equal(ocAfter.model, undefined)
   } finally {
-    for (const d of [modelHome, rooHome, opencodeHome, geminiHome]) rmSync(d, { recursive: true, force: true })
+    for (const d of [modelHome, rooHome, vscodeUserDir, opencodeHome, geminiHome]) rmSync(d, { recursive: true, force: true })
   }
 })
 

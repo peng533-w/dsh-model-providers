@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-providers",
-  "version": "1.26.0",
+  "version": "1.26.1",
   "description": "在设置里一站式管理可接入 DSH 的全部提供商：开关来源、登录账号、保存 API Key、挑选模型、查看用量，并可直接接管网关配置。",
   "type": "module",
   "private": true,

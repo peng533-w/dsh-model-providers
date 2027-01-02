@@ -1078,8 +1078,8 @@
         setBusy(tool + ':' + action); setMsg(''); setErr('')
         try {
           if (action === 'sync') {
-            await api('POST', '/ecosystem/sync', { tool, model: model.trim() || 'smart/coding' })
-            setMsg(L(`已将 ${tool} 接入本机网关（原配置已自动 0600 备份）。`, `Synced ${tool} to local gateway.`))
+            const res = await api('POST', '/ecosystem/sync', { tool, model: model.trim() || 'smart/coding' })
+            setMsg(L(`已将 ${tool} 接入本机网关（开箱即用，原配置已备份）${res?.autoEnabledSmartRouter ? '，已自动开启 smart/* 兜底路由' : ''}${res?.warning ? '；' + res.warning : ''}。`, `Synced ${tool} to local gateway.`))
           } else {
             await api('POST', '/ecosystem/unsync', { tool })
             setMsg(L(`已恢复 ${tool} 原有配置。`, `Restored ${tool} configuration.`))
@@ -1143,10 +1143,14 @@
     }
 
     function CodexTab () {
+      const [open, setOpen] = useState(true)
       return h('div', null,
         h('section', { className: 'dmp-section' },
-          h('div', { className: 'dmp-section-title' }, h('span', null, L('导入到 Codex（单 API 聚合全部供应商）', 'Import to Codex (single API)'))),
-          h('div', { className: 'dmp-section-body' }, h(CodexImportCard, { standalone: true }))),
+          h('div', { className: 'dmp-section-title' },
+            h('span', null, L('导入到 Codex（单 API 聚合全部供应商）', 'Import to Codex (single API)')),
+            h('span', { className: 'dmp-grow' }),
+            h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Collapse') : L('展开配置', 'Configure'))),
+          open ? h('div', { className: 'dmp-section-body' }, h(CodexImportCard, { standalone: true })) : null),
         h(EcosystemSyncCard))
     }
 

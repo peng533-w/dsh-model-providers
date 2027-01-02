@@ -1912,9 +1912,13 @@ export function createChannelAccess({ dshHome, profileDir, getChannelCredential,
             const amount = (camp && camp.benefit && camp.benefit.amount) || 100
             if (!camp) { res.push({ accountId: item.id, label, region: rk, state: 'none', amount: 0, message: '暂无签到活动' }); continue }
             if (camp.claimStatus === 'CLAIMED') { res.push({ accountId: item.id, label, region: rk, state: 'already', amount, credit: amount, message: '今日已签到' }); continue }
-            const cr = await httpJson(`${epR.openApi}/sash/api/v1/me/campaigns/${camp.id}/claim`, { method: 'POST', headers: { ...qoderHeaders(jt, mid, '10'), origin: epR.openApi }, body: {} })
+            const campId = camp.campaignId || camp.id
+            if (!campId) { res.push({ accountId: item.id, label, region: rk, state: 'failed', claimed: false, amount: 0, credit: 0, message: '签到活动缺少 campaignId' }); continue }
+            const cr = await httpJson(`${epR.openApi}/sash/api/v1/me/campaigns/${encodeURIComponent(String(campId))}/claim`, { method: 'POST', headers: { ...qoderHeaders(jt, mid, '10'), 'content-type': 'application/json', origin: epR.openApi }, body: {} })
             const ok = cr.ok && (cr.json ? (cr.json.code == null || cr.json.code === 0 || cr.json.success === true) : true)
-            res.push({ accountId: item.id, label, region: rk, state: ok ? 'signed' : 'failed', claimed: ok, amount, credit: amount, message: (cr.json && cr.json.message) || (ok ? '签到成功' : `HTTP ${cr.status}`) })
+            const got = ok ? amount : 0
+            const errDetail = (cr.json && (cr.json.message || cr.json.msg || cr.json.error || cr.json.detail)) || (!ok && cr.text ? String(cr.text).slice(0, 120) : '')
+            res.push({ accountId: item.id, label, region: rk, state: ok ? 'signed' : 'failed', claimed: ok, amount: got, credit: got, message: errDetail || (ok ? '签到成功' : `HTTP ${cr.status}`) })
           } catch (e) {
             res.push({ accountId: item.id, label: fallbackLabel, region: rk, state: 'failed', amount: 0, error: String(e?.message || e), message: String(e?.message || e) })
           }

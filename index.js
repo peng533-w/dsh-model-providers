@@ -194,6 +194,7 @@ const ALLOW = [
     '^/gateway/inbound-guard$',
     '^/cloud-sync/status$',
     '^/gateway/metrics/summary$',
+    '^/ui/glossary$',
   ]),
   ...routes('POST', [
     '^/checkin$',
@@ -291,6 +292,8 @@ const ALLOW = [
     '^/web-cdp/profiles/upsert$',
     '^/web-cdp/profiles/delete$',
     '^/web-cdp/profiles/test$',
+    '^/web-cdp/profiles/tabs$',
+    '^/web-cdp/profiles/detect$',
     '^/gateway/privacy/config$',
     '^/gateway/privacy/reset$',
     '^/catalog-radar/scan$',

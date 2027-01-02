@@ -90,7 +90,7 @@ const publicGuard = async (raw, { allowPrivate = false } = {}) => {
   return guardOutboundUrl(raw, { allowPrivate })
 }
 
-await test('normalizeWebBridgeConfig 默认关闭插件且内置 4 层 77 引擎（默认精简主力链）', () => {
+await test('normalizeWebBridgeConfig 默认开启插件且内置 4 层 77 引擎（默认精简主力链）', () => {
   assert.equal(ENGINE_META.length, 77)
   assert.equal(ENGINE_META.filter((e) => e.tier === 'keyless-web').length, 18)
   assert.equal(ENGINE_META.filter((e) => e.tier === 'open-api').length, 37)
@@ -99,7 +99,8 @@ await test('normalizeWebBridgeConfig 默认关闭插件且内置 4 层 77 引擎
   const defOn = ENGINE_META.filter((e) => (e.tier === 'keyless-web' || e.tier === 'open-api') && e.defaultEnabled).map((e) => e.id).sort()
   assert.deepEqual(defOn, ['bing', 'duckduckgo', 'exa_mcp', 'github', 'wikipedia'])
   const d = normalizeWebBridgeConfig({})
-  assert.equal(d.enabled, false)
+  assert.equal(d.enabled, true)
+  assert.equal(normalizeWebBridgeConfig({ enabled: false }).enabled, false)
   assert.equal(d.preferApiKeys, true)
   assert.equal(d.searchMode, 'failover')
   assert.equal(d.summaryMode, 'auto')
@@ -418,6 +419,8 @@ await test('ctx.web 与工具热挂载/卸载 + control 路由 + client.js VM �
       },
     })
     await wb.ensureLoaded()
+    assert.equal(sp?.id, WEB_PROVIDER_ID)
+    await wb.updateConfig({ enabled: false })
     assert.equal(sp, null)
     await wb.updateConfig({ enabled: true })
     assert.equal(sp?.id, WEB_PROVIDER_ID)

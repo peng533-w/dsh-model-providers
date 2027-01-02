@@ -1,7 +1,7 @@
 // tests/next-gen-enhancements.mjs — 全量进阶能力与新增生态功能离线回归测试（严格隔离 DSH_MODEL_HOME）
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
@@ -25,7 +25,7 @@ import { computePngDHash, hammingDistanceHex64, createVisionBridge } from '../co
 import { fuseSearchResultsRrf, rewriteToRawMarkdownUrl } from '../core/web-bridge.js'
 import { getEcosystemStatus, syncEcosystemTool, unsyncEcosystemTool } from '../core/ecosystem-sync.js'
 import { runArenaBenchmark } from '../core/model-arena.js'
-import { normalizeWebCdpProfile, upsertWebCdpProfile } from '../core/providers/declarative-cdp.js'
+import { normalizeWebCdpProfile, upsertWebCdpProfile, deriveProfileIdFromOrigin, listWebCdpTabs, detectWebCdpProfile } from '../core/providers/declarative-cdp.js'
 import { writeJsonAtomic } from '../core/store.js'
 
 let pass = 0
@@ -568,6 +568,15 @@ try {
     const st = await getEcosystemStatus({ modelHome, port: 9934, gatewayKey: 'gw-eco-secret', dirs })
     assert.ok(['claude-code', 'continue', 'aider'].every((id) => st.tools.find((t) => t.id === id)?.synced === true))
     assert.ok(!st.snippets.powershell.includes('gw-eco-secret'))
+    const ccMid = JSON.parse(readFileSync(join(dirs.claudeHome, 'settings.json'), 'utf8'))
+    assert.equal(ccMid.env.ANTHROPIC_API_KEY, '')
+    const ctYamlMid = readFileSync(join(dirs.continueHome, 'config.yaml'), 'utf8')
+    assert.ok(ctYamlMid.includes('schema: v1') && ctYamlMid.includes('provider: openai') && ctYamlMid.includes('smart/coding'))
+    const ctJsonMid = JSON.parse(readFileSync(join(dirs.continueHome, 'config.json'), 'utf8'))
+    assert.equal(ctJsonMid.models[0]._dmpManaged, undefined)
+    const aiMetaMid = JSON.parse(readFileSync(join(dirs.aiderHome, '.aider.model.metadata.json'), 'utf8'))
+    assert.equal(aiMetaMid['openai/smart/coding'].max_input_tokens, 128000)
+    assert.ok(readFileSync(join(dirs.aiderHome, '.aider.conf.yml'), 'utf8').includes('model-metadata-file:'))
 
     for (const tool of ['claude-code', 'continue', 'aider']) {
       await unsyncEcosystemTool({ tool, modelHome, dirs })
@@ -576,11 +585,14 @@ try {
     assert.equal(cc.theme, 'dark')
     assert.equal(cc.env.FOO, 'bar')
     assert.equal(cc.env.ANTHROPIC_BASE_URL, undefined)
+    assert.equal(cc.env.ANTHROPIC_API_KEY, undefined)
     const ct = JSON.parse(readFileSync(join(dirs.continueHome, 'config.json'), 'utf8'))
     assert.equal(ct.models.length, 1)
     assert.equal(ct.models[0].title, 'Orig')
+    assert.equal(existsSync(join(dirs.continueHome, 'config.yaml')), false)
     const ai = readFileSync(join(dirs.aiderHome, '.aider.conf.yml'), 'utf8')
     assert.equal(ai.trim(), 'dark-mode: true')
+    assert.equal(existsSync(join(dirs.aiderHome, '.aider.model.metadata.json')), false)
   })
 
   // 12) Declarative Web-CDP profile validation & gateway entry registration
@@ -608,6 +620,82 @@ try {
     assert.ok(ent)
     assert.equal(ent.adapterName, 'declarative-cdp')
     assert.equal(ent.models[0].alias, 'webcdp-demo-web/demo-1')
+  })
+
+  // 13) Auto-detect Web-CDP tabs & template generator (read-only, filters localhost, handles verify_required)
+  await test('declarativeCdp auto-detects matching profile from CDP tab & enforces ALLOW parity', async () => {
+    assert.equal(deriveProfileIdFromOrigin('https://chat.qwen.ai'), 'qwen-ai')
+    assert.equal(deriveProfileIdFromOrigin('https://www.qianwen.com'), 'qianwen-com')
+    const mockTabs = [
+      { id: 'local', type: 'page', title: 'Local', url: 'http://127.0.0.1:3000/app', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/local' },
+      { id: 'qw', type: 'page', title: '通义千问', url: 'https://www.qianwen.com/chat?token=secret', webSocketDebuggerUrl: 'ws://127.0.0.1:9222/devtools/page/qw' },
+    ]
+    const listed = await listWebCdpTabs(9222, { listFn: async () => mockTabs })
+    assert.equal(listed.ok, true)
+    assert.equal(listed.tabs.length, 1)
+    assert.equal(listed.tabs[0].origin, 'https://www.qianwen.com')
+    assert.ok(!listed.tabs[0].url.includes('secret'), 'query string should be stripped from tab URL')
+
+    const makeConn = (evalResult) => () => ({
+      ready: Promise.resolve(),
+      send: async () => ({}),
+      evaluate: async () => evalResult,
+      close () {},
+    })
+    const det = await detectWebCdpProfile({
+      port: 9222,
+      targetId: 'qw',
+      listFn: async () => mockTabs,
+      connectFn: makeConn({
+        verify: false,
+        origin: 'https://www.qianwen.com',
+        title: '通义千问',
+        selectors: {
+          input: 'textarea[placeholder*="问"]',
+          sendBtn: 'button[aria-label="发送"]',
+          stopBtn: '',
+          assistantMsg: '.markdown-body',
+          verifyModal: '[class*="captcha"]',
+        },
+        matched: { input: true, sendBtn: true, stopBtn: false, assistantMsg: true, verifyModal: true },
+        counts: { input: 1, sendBtn: 1, stopBtn: 0, assistantMsg: 2 },
+      }),
+    })
+    assert.equal(det.ok, true)
+    assert.equal(det.profile.id, 'qianwen-com')
+    assert.equal(det.profile.enabled, false)
+    assert.equal(det.profile.urlOrigin, 'https://www.qianwen.com')
+    assert.equal(det.profile.selectors.assistantMsg, '.markdown-body')
+    assert.ok(det.profile.selectors.stopBtn.includes('stop'))
+
+    const detEmpty = await detectWebCdpProfile({
+      port: 9222,
+      targetId: 'qw',
+      listFn: async () => mockTabs,
+      connectFn: makeConn({
+        verify: false,
+        origin: 'https://www.qianwen.com',
+        title: '千问新对话',
+        selectors: { input: '', sendBtn: '', stopBtn: '', assistantMsg: '', verifyModal: '' },
+        matched: { input: false, sendBtn: false, stopBtn: false, assistantMsg: false, verifyModal: false },
+        counts: { input: 0, sendBtn: 0, stopBtn: 0, assistantMsg: 0 },
+      }),
+    })
+    assert.equal(detEmpty.ok, true)
+    assert.ok(detEmpty.warning && detEmpty.warning.includes('assistantMsg'))
+
+    const detVerify = await detectWebCdpProfile({
+      port: 9222,
+      targetId: 'qw',
+      listFn: async () => mockTabs,
+      connectFn: makeConn({ verify: true }),
+    })
+    assert.equal(detVerify.ok, false)
+    assert.equal(detVerify.code, 'verify_required')
+
+    const idxSrc = readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+    assert.ok(idxSrc.includes("'^/web-cdp/profiles/tabs$'"))
+    assert.ok(idxSrc.includes("'^/web-cdp/profiles/detect$'"))
   })
 } finally {
   if (gw) await gw.stop().catch(() => {})

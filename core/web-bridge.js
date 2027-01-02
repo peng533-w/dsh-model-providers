@@ -275,7 +275,7 @@ export function normalizeWebBridgeConfig (raw) {
   const chipPosition = src.chipPosition === 'left' ? 'left' : 'right'
   const showChip = src.showChip !== undefined ? src.showChip !== false : true
   return {
-    enabled: src.enabled === true,
+    enabled: src.enabled !== false,
     active: src.active !== undefined ? src.active !== false : true,
     registerCtxWeb: src.registerCtxWeb !== undefined ? src.registerCtxWeb !== false : true,
     enableTools: src.enableTools !== undefined ? src.enableTools !== false : true,

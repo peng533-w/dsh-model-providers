@@ -1,8 +1,10 @@
 // core/routes/v126-routes.js — v1.26.0 新功能控制面子路由
 // 包含：/gateway/keepalive*、/pricing/*、/gateway/inbound-guard*、/cloud-sync/*、/gateway/metrics/summary
 
+import { getUiGlossary } from '../ui-glossary.js'
+
 export async function handleV126Routes (reqInfo, deps) {
-  const { method, p, body, ok, fail } = reqInfo
+  const { method, p, body, en, ok, fail } = reqInfo
   const { localGateway, tokenSaver } = deps
 
   // ---- Prompt Cache 温热保活器 ----
@@ -94,6 +96,11 @@ export async function handleV126Routes (reqInfo, deps) {
   // ---- Prometheus 指标摘要 ----
   if (method === 'GET' && p === '/gateway/metrics/summary') {
     return ok(localGateway?.prometheusMetrics?.getSummary?.() || { ok: true, totalRequests: 0, totalFailures: 0, tokens: {} })
+  }
+
+  // ---- 设置中心统一术语浮窗词库 ----
+  if (method === 'GET' && p === '/ui/glossary') {
+    return ok({ ok: true, items: getUiGlossary(Boolean(en)) })
   }
 
   return undefined

@@ -205,7 +205,7 @@ function normalizeSessionPrefs(raw) {
 
 export function normalizeOrchestratorConfig(raw) {
   const src = raw && typeof raw === 'object' ? raw : {}
-  const enabled = src.enabled === true
+  const enabled = src.enabled !== false
   const defaultSessionActive = src.defaultSessionActive === true
   const showChip = src.showChip !== undefined ? src.showChip !== false : true
   const rawPos = String(src.chipPosition || 'right').trim().toLowerCase()

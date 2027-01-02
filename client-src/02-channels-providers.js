@@ -626,6 +626,14 @@
           detail: L('参考 RouteLLM 的思路在本地做轻量规则判断，只展示提示，绝不会偷偷帮你切换模型。', 'Local rule-based heuristic; never switches models automatically.'),
           advice: L('担心额度花太快可以打开，不想看提示就关掉。', 'Helpful for saving quota; optional and read-only.'),
         },
+        file_read_dedup: {
+          title: L('重复读文件智能去重', 'File-read Deduplication'),
+          tag: L('零破缓存', 'Zero break'),
+          tagTone: 'ok',
+          summary: L('AI 短时间内反复读取同一个没改过的文件时，自动把重复内容折叠成一句引用提示。', 'When the model re-reads an unchanged file in the same session, collapses the duplicate text into a short reference.'),
+          detail: L('仅比对文件 SHA-256 与磁盘修改时间，文件只要被修改过就会照常发送完整最新内容，不碰历史前缀。', 'Compares content hash and disk state; any edited file is always sent in full without breaking earlier cache.'),
+          advice: L('写代码时能省掉不少重复读盘 Token，推荐保持开启。', 'Saves redundant file-read tokens during coding; safe to keep ON.'),
+        },
         rtk_cli: {
           title: L('RTK 风格日志预压缩', 'RTK CLI Log Compression'),
           tag: L('安全推荐', 'Safe'),
@@ -773,6 +781,7 @@
       'qoder', 'meoo', 'trae', 'doubao', 'xiaohuanxiong',
     ])
     const isExperimentalProvider = (r) => Boolean(r && (r.stage === 'experimental' || TESTING_PROVIDERS.has(r.id)))
+    const isHiddenProvider = (r) => Boolean(r && (isExperimentalProvider(r) || (r.region === 'cn' && r.kind && r.kind !== 'apikey')))
     const COLLAPSE_UNCONFIGURED_LIMIT = 8
     const providersCache = { ov: null, chan: {} }
 
@@ -790,7 +799,7 @@
       const [expandGl, setExpandGl] = useState(false)
       const [syncBusy, setSyncBusy] = useState(false)
       const [showHidden, setShowHidden] = useState(() => {
-        try { return window.localStorage?.getItem('dmp:showHiddenTesting') === '1' } catch { return false }
+        try { return window.localStorage?.getItem('dmp:showHiddenTesting') !== '0' } catch { return true }
       })
       const toggleShowHidden = () => {
         setShowHidden((prev) => {
@@ -933,8 +942,8 @@
 
       const configured = (r) => !!(r.loggedIn === true || (r.accounts || 0) > 0)
       const byRank = (a, b) => Number(configured(b)) - Number(configured(a)) || (b.requests30d || 0) - (a.requests30d || 0) || String(a.label || a.id).localeCompare(String(b.label || b.id), 'zh')
-      const hiddenCount = rows.filter(isExperimentalProvider).length
-      const visibleRows = (showHidden || filter === 'experimental') ? rows : rows.filter((r) => !isExperimentalProvider(r))
+      const hiddenCount = rows.filter(isHiddenProvider).length
+      const visibleRows = (showHidden || filter === 'experimental') ? rows : rows.filter((r) => !isHiddenProvider(r))
       const term = debouncedQ.trim().toLowerCase()
       const modelHits = useMemo(() => {
         if (!term) return []
@@ -1076,7 +1085,7 @@
         h('div', { className: 'dmp-inline', style: { marginBottom: 8, flexWrap: 'wrap', gap: 8 } },
           h('span', { className: 'dmp-sub' },
             L('共 ', 'Total ') + visibleRows.length + L(' 个提供商', ' providers') +
-            (!showHidden && hiddenCount > 0 ? L('（已隐藏 ' + hiddenCount + ' 个测试中）', ' (' + hiddenCount + ' beta hidden)') : '')),
+            (!showHidden && hiddenCount > 0 ? L('（已隐藏 ' + hiddenCount + ' 个）', ' (' + hiddenCount + ' hidden)') : '')),
           h('span', {
             className: 'dmp-inline',
             style: { gap: 6, marginLeft: 8 },
@@ -1123,7 +1132,7 @@
             hiddenCount > 0 ? h('span', {
               className: 'dmp-inline',
               style: { gap: 6, fontWeight: 400, cursor: 'pointer' },
-              title: L('打开显示测试中的供应商，关闭隐藏', 'Turn on to show beta providers, off to hide'),
+              title: L('打开显示测试中及国内非 API 接入供应商，关闭隐藏', 'Turn on to show beta and China non-API providers, off to hide'),
               onClick: toggleShowHidden,
             },
             h('span', { className: 'dmp-sub' }, L('已隐藏', 'Hidden') + '（' + hiddenCount + '）'),

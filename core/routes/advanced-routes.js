@@ -18,6 +18,8 @@ import {
   upsertWebCdpProfile,
   deleteWebCdpProfile,
   testWebCdpPort,
+  listWebCdpTabs,
+  detectWebCdpProfile,
 } from '../providers/declarative-cdp.js'
 
 export async function handleAdvancedRoutes (reqInfo, deps) {
@@ -130,14 +132,20 @@ export async function handleAdvancedRoutes (reqInfo, deps) {
     const gwSt = localGateway?.status?.() || {}
     const port = Number(gwSt.port) || 9934
     const key = await ensureGatewayKey(modelHome, { applyEnv: false }).catch(() => '')
+    const model = String(body?.model || 'smart/coding').trim() || 'smart/coding'
+    const tool = String(body?.tool || '').trim().toLowerCase()
     try {
-      return ok(await syncEcosystemTool({
-        tool: body?.tool,
-        modelHome,
-        port,
-        gatewayKey: key,
-        model: String(body?.model || 'smart/coding').trim(),
-      }))
+      let autoEnabledSmartRouter = false
+      if (model.startsWith('smart/') || tool === 'roo-code' || tool === 'opencode') {
+        const curDoc = (await readJsonSafe(fp('config.json'), {})) || {}
+        if (curDoc?.smartRouter?.enabled !== true) {
+          const merged = normalizeSmartRouterConfig({ ...(curDoc.smartRouter || {}), enabled: true })
+          await syncEngineAndHome(({ config }) => { config.smartRouter = merged })
+          autoEnabledSmartRouter = true
+        }
+      }
+      const res = await syncEcosystemTool({ tool, modelHome, port, gatewayKey: key, model })
+      return ok({ ...res, ...(autoEnabledSmartRouter ? { autoEnabledSmartRouter: true } : {}) })
     } catch (e) {
       return fail(400, 'ecosystem_sync_failed', e?.message || String(e))
     }
@@ -231,6 +239,13 @@ export async function handleAdvancedRoutes (reqInfo, deps) {
   }
   if (method === 'POST' && p === '/web-cdp/profiles/test') {
     return ok(await testWebCdpPort(body?.port))
+  }
+  if (method === 'POST' && p === '/web-cdp/profiles/tabs') {
+    return ok(await listWebCdpTabs(body?.port))
+  }
+  if (method === 'POST' && p === '/web-cdp/profiles/detect') {
+    const res = await detectWebCdpProfile({ port: body?.port, targetId: body?.targetId, targetOrigin: body?.targetOrigin })
+    return res.ok ? ok(res) : fail(res.code === 'verify_required' ? 503 : 400, res.code || 'detect_failed', res.error || '自动识别失败')
   }
 
   // ---- 出站隐私脱敏护栏 ----

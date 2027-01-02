@@ -214,7 +214,7 @@ export function normalizeVisionBridgeConfig (raw) {
   const rawRoute = String(src.engineRoutingMode || 'gateway-first').trim().toLowerCase()
   const engineRoutingMode = VALID_VISION_ROUTING_MODES.has(rawRoute) ? rawRoute : 'gateway-first'
   return {
-    enabled: src.enabled === true,
+    enabled: src.enabled !== false,
     active: src.active !== undefined ? src.active !== false : true,
     enableTool: src.enableTool !== undefined ? src.enableTool !== false : true,
     exposeImageToDsh: src.exposeImageToDsh !== undefined ? src.exposeImageToDsh !== false : true,

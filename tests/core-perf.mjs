@@ -183,27 +183,36 @@ try {
   const crRes = await ctrl.handle('GET', '/credit/current', undefined, 'zh')
   t('control.js /endpoints 与 /credit/current 轻量读取返回正常',
     epRes.status === 200 && epRes.body?.local === 'http://127.0.0.1:9934/v1' &&
-    crRes.status === 200 && typeof crRes.body?.showWasteTab === 'boolean' &&
-    crRes.body?.showCodexTab === false,
+    crRes.status === 200 && crRes.body?.showWasteTab === true &&
+    crRes.body?.showCodexTab === true &&
+    crRes.body?.showRoutingTab === true &&
+    crRes.body?.showGuardTab === true &&
+    crRes.body?.showGatewayTab === true,
     JSON.stringify({ ep: epRes.body, cr: crRes.body }))
 
-  /* ── 6b. 导入到 Codex 页签可选开关（默认关闭、持久化、独立于 showWasteTab） ── */
+  /* ── 6b. 可选页签开关（默认开启、独立持久化） ── */
   const cs0 = await ctrl.handle('GET', '/codex/status', undefined, 'zh')
-  t('GET /codex/status 默认返回 showCodexTab: false',
-    cs0.status === 200 && cs0.body?.showCodexTab === false,
+  t('GET /codex/status 默认返回 showCodexTab: true',
+    cs0.status === 200 && cs0.body?.showCodexTab === true,
     JSON.stringify({ status: cs0.status, showCodexTab: cs0.body?.showCodexTab }))
-  const cfgOn = await ctrl.handle('POST', '/credit/config', { showCodexTab: true }, 'zh')
-  const crOn = await ctrl.handle('GET', '/credit/current', undefined, 'zh')
-  const csOn = await ctrl.handle('GET', '/codex/status', undefined, 'zh')
-  t('POST /credit/config { showCodexTab: true } 持久化且接口同步返回 true',
-    cfgOn.status === 200 && crOn.body?.showCodexTab === true && csOn.body?.showCodexTab === true && crOn.body?.showWasteTab === true,
-    JSON.stringify({ cfgOn: cfgOn.body, crOn: crOn.body?.showCodexTab, csOn: csOn.body?.showCodexTab, waste: crOn.body?.showWasteTab }))
   const cfgOff = await ctrl.handle('POST', '/credit/config', { showCodexTab: false }, 'zh')
   const crOff = await ctrl.handle('GET', '/credit/current', undefined, 'zh')
   const csOff = await ctrl.handle('GET', '/codex/status', undefined, 'zh')
-  t('POST /credit/config { showCodexTab: false } 恢复 false 且不影响 showWasteTab',
+  t('POST /credit/config { showCodexTab: false } 持久化且不影响 showWasteTab',
     cfgOff.status === 200 && crOff.body?.showCodexTab === false && csOff.body?.showCodexTab === false && crOff.body?.showWasteTab === true,
     JSON.stringify({ cfgOff: cfgOff.body, crOff: crOff.body?.showCodexTab, csOff: csOff.body?.showCodexTab, waste: crOff.body?.showWasteTab }))
+  const cfgOn = await ctrl.handle('POST', '/credit/config', { showCodexTab: true }, 'zh')
+  const crOn = await ctrl.handle('GET', '/credit/current', undefined, 'zh')
+  const csOn = await ctrl.handle('GET', '/codex/status', undefined, 'zh')
+  t('POST /credit/config { showCodexTab: true } 恢复 true 且不影响 showWasteTab',
+    cfgOn.status === 200 && crOn.body?.showCodexTab === true && csOn.body?.showCodexTab === true && crOn.body?.showWasteTab === true,
+    JSON.stringify({ cfgOn: cfgOn.body, crOn: crOn.body?.showCodexTab, csOn: csOn.body?.showCodexTab, waste: crOn.body?.showWasteTab }))
+  await ctrl.handle('POST', '/credit/config', { showRoutingTab: false, showGuardTab: false, showGatewayTab: false }, 'zh')
+  const crTabsOff = await ctrl.handle('GET', '/credit/current', undefined, 'zh')
+  t('POST /credit/config 可独立关闭 路由/成本安全/网关增强 页签',
+    crTabsOff.body?.showRoutingTab === false && crTabsOff.body?.showGuardTab === false && crTabsOff.body?.showGatewayTab === false && crTabsOff.body?.showCodexTab === true,
+    JSON.stringify(crTabsOff.body))
+  await ctrl.handle('POST', '/credit/config', { showRoutingTab: true, showGuardTab: true, showGatewayTab: true }, 'zh')
   const { readFileSync } = await import('node:fs')
   const clientSrc = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
   t('client.js 包含可选 Codex 页签控制逻辑',

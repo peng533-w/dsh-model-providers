@@ -1367,7 +1367,7 @@ try {
           cNp.cacheChannelCredit('codearts', { credits: { remain: 1234.5 }, accountName: 'hw-test' })
           const crRes = await cNp.handle('GET', '/credit/current?session=ca-test', {}, 'zh')
 
-          const codexIdx = cl165.indexOf("['codex', L('导入到 Codex'")
+          const codexIdx = cl165.indexOf("['codex', L('外部工具接入'")
           const diagIdx = cl165.indexOf("['diag', L('诊断'", codexIdx)
           const acpBad = await cNp.handle('POST', '/original-accounts/trae/acp-config', { exePath: 'C:\\fake\\traecli.cmd' }, 'zh')
           const acpGood = await cNp.handle('POST', '/original-accounts/trae/acp-config', { exePath: process.execPath }, 'zh')

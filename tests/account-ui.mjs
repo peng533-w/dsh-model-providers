@@ -157,11 +157,12 @@ await test('DoubaoWorkCard renders safe jump buttons for Doubao Open Platform an
   ])
 })
 
-await test('ProvidersTab hides 10 beta providers behind 已隐藏 switch and shows （测试中） when enabled', async () => {
+await test('ProvidersTab defaults 已隐藏 ON, puts CN non-API in hidden, and toggles cleanly', async () => {
   const betaIds = ['codearts', 'workbuddy', 'officeace', 'lobsterai', 'qwenwork', 'qoder', 'meoo', 'trae', 'doubao', 'xiaohuanxiong']
   const rows = [
-    ...betaIds.map(k => ({ id: k, region: 'cn', label: k, loggedIn: true, enabled: true })),
-    { id: 'deepseek', region: 'cn', label: 'DeepSeek', loggedIn: false, enabled: true },
+    ...betaIds.map(k => ({ id: k, region: 'cn', kind: k === 'workbuddy' ? 'workbuddy' : 'channel', label: k, loggedIn: true, enabled: true })),
+    { id: 'ollama', region: 'cn', kind: 'local', label: 'Ollama', loggedIn: false, enabled: true },
+    { id: 'deepseek', region: 'cn', kind: 'apikey', label: 'DeepSeek', loggedIn: false, enabled: true },
   ]
   let ui, tree, cursor
   const state = [], effects = [], storage = {}
@@ -191,16 +192,18 @@ await test('ProvidersTab hides 10 beta providers behind 已隐藏 switch and sho
   render()
   await idle()
   render()
-  const hiddenTexts = nodes(tree).filter(n => typeof n === 'string')
-  assert.ok(hiddenTexts.includes('DeepSeek'), 'non-beta provider should stay visible')
-  assert.ok(!hiddenTexts.includes('codearts') && !hiddenTexts.includes('doubao'), 'beta providers should be hidden by default')
-  assert.ok(hiddenTexts.some(t => t.includes('已隐藏（10）')), 'should show hidden count')
-  const hiddenWrap = nodes(tree).find(n => n?.props?.title === '打开显示测试中的供应商，关闭隐藏')
+  const shownTexts = nodes(tree).filter(n => typeof n === 'string')
+  assert.ok(shownTexts.some(t => t.includes('已隐藏（11）')), 'should count 10 beta + 1 CN non-API')
+  for (const id of betaIds) assert.ok(shownTexts.includes(id), 'missing beta provider by default: ' + id)
+  assert.ok(shownTexts.includes('Ollama'), 'CN non-API visible when toggle defaults ON')
+  assert.ok(shownTexts.includes('DeepSeek'), 'CN API provider visible by default')
+  assert.equal(shownTexts.filter(t => t === '（测试中）').length, 10)
+  const hiddenWrap = nodes(tree).find(n => n?.props?.title === '打开显示测试中及国内非 API 接入供应商，关闭隐藏')
   assert.ok(hiddenWrap, 'missing 已隐藏 toggle')
   hiddenWrap.props.onClick()
   render()
-  const shownTexts = nodes(tree).filter(n => typeof n === 'string')
-  assert.equal(storage['dmp:showHiddenTesting'], '1')
-  for (const id of betaIds) assert.ok(shownTexts.includes(id), 'missing beta provider when shown: ' + id)
-  assert.equal(shownTexts.filter(t => t === '（测试中）').length, 10)
+  const hiddenTexts = nodes(tree).filter(n => typeof n === 'string')
+  assert.equal(storage['dmp:showHiddenTesting'], '0')
+  assert.ok(hiddenTexts.includes('DeepSeek'), 'CN API provider should stay visible')
+  assert.ok(!hiddenTexts.includes('codearts') && !hiddenTexts.includes('doubao') && !hiddenTexts.includes('Ollama'), 'beta and CN non-API providers should hide when toggled off')
 })

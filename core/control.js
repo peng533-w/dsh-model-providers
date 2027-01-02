@@ -2278,7 +2278,7 @@ export function createLocalControl(options = {}) {
         codexReasoningLevels: CODEX_REASONING_LEVELS,
         codexReasoningDefaults: DEFAULT_CODEX_REASONING_MAP,
         codexSlots,
-        showCodexTab: cfgNow?.ui?.showCodexTab === true,
+        showCodexTab: cfgNow?.ui?.showCodexTab !== false,
       })
     }
     if (method === 'POST' && p === '/codex/model-map') {
@@ -3076,15 +3076,8 @@ export function createLocalControl(options = {}) {
         delete cfg.freeFallback
         if (typeof b.pin === 'string') cfg.pin = b.on === false ? '' : b.pin
         config.creditRouter = cfg
-        if (typeof b.showWasteTab === 'boolean') {
-          const ui = config.ui && typeof config.ui === 'object' ? config.ui : {}
-          ui.showWasteTab = b.showWasteTab
-          config.ui = ui
-        }
-        if (typeof b.showCodexTab === 'boolean') {
-          const ui = config.ui && typeof config.ui === 'object' ? config.ui : {}
-          ui.showCodexTab = b.showCodexTab
-          config.ui = ui
+        for (const k of ['showWasteTab', 'showCodexTab', 'showRoutingTab', 'showGuardTab', 'showGatewayTab']) {
+          if (typeof b[k] === 'boolean') config.ui = { ...(config.ui && typeof config.ui === 'object' ? config.ui : {}), [k]: b[k] }
         }
       })
       return ok({ saved: true })
@@ -3238,7 +3231,10 @@ export function createLocalControl(options = {}) {
         return ok({ provider: routeId, selectionProvider: routeId, model: sel.model, accountChat: true,
           line: null, account: '', today: null, quotaVerified: false, focus: cfg.provider || '',
           showWasteTab: config?.ui?.showWasteTab !== false,
-          showCodexTab: config?.ui?.showCodexTab === true })
+          showCodexTab: config?.ui?.showCodexTab !== false,
+          showRoutingTab: config?.ui?.showRoutingTab !== false,
+          showGuardTab: config?.ui?.showGuardTab !== false,
+          showGatewayTab: config?.ui?.showGatewayTab !== false })
       }
       const rawPid = sel ? sel.provider : ''
       const pid = stripDshModelPrefix(rawPid)
@@ -3269,7 +3265,10 @@ export function createLocalControl(options = {}) {
         model: sel ? sel.model : '',
         selectionProvider: rawPid,
         showWasteTab: ui.showWasteTab !== false,
-        showCodexTab: ui.showCodexTab === true,
+        showCodexTab: ui.showCodexTab !== false,
+        showRoutingTab: ui.showRoutingTab !== false,
+        showGuardTab: ui.showGuardTab !== false,
+        showGatewayTab: ui.showGatewayTab !== false,
       })
     }
     if (method === 'POST' && p === '/credit/focus') {
@@ -5247,7 +5246,11 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
     const busyList = raw.filter((x) => x && x.state === 'busy')
     const failed = raw.filter((x) => x && x.state === 'failed')
     const skipped = raw.filter((x) => x && x.state === 'skipped')
-    const amount = raw.reduce((s, x) => s + (Number(x?.amount ?? x?.credit) || 0), 0)
+    const amount = raw.reduce((s, x) => {
+      if (!x) return s
+      const okItem = x.state === 'signed' || x.state === 'done' || x.state === 'already' || x.claimed === true
+      return okItem ? s + (Number(x.amount ?? x.credit) || 0) : s
+    }, 0)
     const state = signed.length ? 'signed'
       : already.length ? 'already'
         : needsVer.length ? 'needs_verification'
@@ -5267,7 +5270,7 @@ function cleanChannelSlotFields (cid, methodName, src, fallback = {}) {
   }
 
   function isSettledCheckinState (st) {
-    return st === 'signed' || st === 'already' || st === 'none'
+    return st === 'signed' || st === 'already'
   }
 
   async function runLocalCheckin ({ force = false, onlyProvider = '' } = {}) {
