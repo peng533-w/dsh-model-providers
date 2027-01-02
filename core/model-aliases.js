@@ -1,5 +1,5 @@
-// model-aliases.js — 模型别名与通配符路由规则持久化及单跳解析
-import { randomBytes } from 'node:crypto'
+// model-aliases.js — 模型别名、加权/灰度分流与通配符路由规则持久化及单跳解析
+import { createHash, randomBytes } from 'node:crypto'
 import { join } from 'node:path'
 import { readJsonSafe, withFileLock, writeJsonAtomic } from './store.js'
 
@@ -35,7 +35,28 @@ function compareCompiledRules(a, b) {
   return a.alias.localeCompare(b.alias)
 }
 
-function normalizeTargets(rawTargets) {
+function parseWeightedItem (rawItem) {
+  if (rawItem && typeof rawItem === 'object') {
+    const t = String(rawItem.target ?? rawItem.model ?? '').trim()
+    if (!t || t.length > 160) return null
+    const wRaw = Number(rawItem.weight)
+    const explicit = Number.isFinite(wRaw) && wRaw > 0
+    return { target: t, weight: explicit ? Math.min(1000, Math.round(wRaw)) : 1, explicit }
+  }
+  const s = String(rawItem ?? '').trim()
+  if (!s) return null
+  const m = /^([^@\s]+)@([0-9]+(?:\.[0-9]+)?)$/.exec(s)
+  if (m) {
+    const t = m[1].trim()
+    const w = Number(m[2])
+    if (!t || t.length > 160 || !Number.isFinite(w) || w <= 0) return null
+    return { target: t, weight: Math.min(1000, Math.round(w)), explicit: true }
+  }
+  if (s.length > 160) return null
+  return { target: s, weight: 1, explicit: false }
+}
+
+function normalizeTargets (rawTargets) {
   let items
   if (Array.isArray(rawTargets)) {
     items = rawTargets
@@ -45,16 +66,25 @@ function normalizeTargets(rawTargets) {
     return null
   }
   const seen = new Set()
-  const out = []
+  const weighted = []
+  let hasExplicit = false
   for (const item of items) {
-    const val = String(item ?? '').trim()
-    if (!val || val.length > 160) continue
-    if (seen.has(val)) continue
-    seen.add(val)
-    out.push(val)
-    if (out.length >= MAX_TARGETS) break
+    const parsed = parseWeightedItem(item)
+    if (!parsed) continue
+    if (seen.has(parsed.target)) continue
+    seen.add(parsed.target)
+    if (parsed.explicit) hasExplicit = true
+    weighted.push({ target: parsed.target, weight: parsed.weight })
+    if (weighted.length >= MAX_TARGETS) break
   }
-  return out.length > 0 ? out : null
+  if (!weighted.length) return null
+  const firstW = weighted[0].weight
+  const isWeighted = weighted.length > 1 && (hasExplicit || weighted.some((x) => x.weight !== firstW))
+  return {
+    targets: weighted.map((x) => x.target),
+    weightedTargets: weighted,
+    isWeighted,
+  }
 }
 
 function sanitizeId(rawId) {
@@ -73,8 +103,9 @@ export function normalizeAliasRule(raw) {
   if (!raw || typeof raw !== 'object') return null
   const alias = String(raw.alias ?? '').trim()
   if (!alias || alias.length > 96 || !ALIAS_RE.test(alias)) return null
-  const targets = normalizeTargets(raw.targets)
-  if (!targets) return null
+  const parsedTargets = normalizeTargets(raw.targets)
+  if (!parsedTargets) return null
+  const { targets, weightedTargets, isWeighted } = parsedTargets
   const sanitizedId = sanitizeId(raw.id)
   const id = sanitizedId || `al_${randomBytes(5).toString('hex')}`
   const isWildcard = alias.includes('*')
@@ -85,6 +116,8 @@ export function normalizeAliasRule(raw) {
     id,
     alias,
     targets,
+    weightedTargets,
+    isWeighted,
     isWildcard,
     enabled,
     note,
@@ -119,7 +152,45 @@ export function loadModelAliasesSync(modelHome, readJsonSyncFn) {
   return rules
 }
 
-export function resolveModelAlias(requestedModel, compiledAliases) {
+function pickWeightedOrder (rule, opts = {}) {
+  const wt = Array.isArray(rule.weightedTargets) && rule.weightedTargets.length
+    ? rule.weightedTargets
+    : (rule.targets || []).map((t) => ({ target: t, weight: 1 }))
+  if (!rule.isWeighted || wt.length <= 1) {
+    return {
+      ordered: wt.map((x) => x.target),
+      selectedTarget: wt[0]?.target || '',
+      selectedWeight: wt[0]?.weight || 1,
+    }
+  }
+  const total = wt.reduce((sum, x) => sum + (Number(x.weight) > 0 ? Number(x.weight) : 1), 0)
+  let r01
+  const sk = typeof opts?.sessionKey === 'string' ? opts.sessionKey.trim() : ''
+  if (sk) {
+    const hash = createHash('sha256').update(`${rule.alias}\0${sk}`).digest()
+    r01 = hash.readUInt32BE(0) / 0x100000000
+  } else if (typeof opts?.random === 'function') {
+    r01 = Math.max(0, Math.min(0.999999, Number(opts.random()) || 0))
+  } else {
+    r01 = Math.random()
+  }
+  let cursor = r01 * total
+  let primaryIdx = 0
+  for (let i = 0; i < wt.length; i += 1) {
+    const w = Number(wt[i].weight) > 0 ? Number(wt[i].weight) : 1
+    if (cursor < w) { primaryIdx = i; break }
+    cursor -= w
+  }
+  const primary = wt[primaryIdx]
+  const rest = wt.filter((_, i) => i !== primaryIdx).sort((a, b) => (b.weight - a.weight))
+  return {
+    ordered: [primary.target, ...rest.map((x) => x.target)],
+    selectedTarget: primary.target,
+    selectedWeight: primary.weight,
+  }
+}
+
+export function resolveModelAlias(requestedModel, compiledAliases, opts = {}) {
   if (typeof requestedModel !== 'string') return null
   const req = requestedModel.trim()
   if (!req || !Array.isArray(compiledAliases) || compiledAliases.length === 0) return null
@@ -128,11 +199,16 @@ export function resolveModelAlias(requestedModel, compiledAliases) {
   for (const rule of compiledAliases) {
     if (!rule || rule.enabled === false || rule.isWildcard) continue
     if (typeof rule.alias === 'string' && rule.alias.toLowerCase() === lower) {
+      const picked = pickWeightedOrder(rule, opts)
       return {
         id: rule.id,
         alias: rule.alias,
-        targets: [...rule.targets],
+        targets: picked.ordered,
+        weightedTargets: rule.weightedTargets ? rule.weightedTargets.map((x) => ({ ...x })) : picked.ordered.map((t) => ({ target: t, weight: 1 })),
+        isWeighted: Boolean(rule.isWeighted),
         isWildcard: false,
+        selectedTarget: picked.selectedTarget,
+        selectedWeight: picked.selectedWeight,
       }
     }
   }
@@ -140,11 +216,16 @@ export function resolveModelAlias(requestedModel, compiledAliases) {
   for (const rule of compiledAliases) {
     if (!rule || rule.enabled === false || !rule.isWildcard) continue
     if (rule.rx instanceof RegExp && rule.rx.test(req)) {
+      const picked = pickWeightedOrder(rule, opts)
       return {
         id: rule.id,
         alias: rule.alias,
-        targets: [...rule.targets],
+        targets: picked.ordered,
+        weightedTargets: rule.weightedTargets ? rule.weightedTargets.map((x) => ({ ...x })) : picked.ordered.map((t) => ({ target: t, weight: 1 })),
+        isWeighted: Boolean(rule.isWeighted),
         isWildcard: true,
+        selectedTarget: picked.selectedTarget,
+        selectedWeight: picked.selectedWeight,
       }
     }
   }

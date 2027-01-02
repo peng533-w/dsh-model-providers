@@ -72,6 +72,7 @@ const MANIFEST = [
   { file: 'next-gen-enhancements.mjs', tier: 'offline', default: true, timeout: 180000 },
   { file: 'next-wave-11.mjs', tier: 'offline', default: true, timeout: 180000 },
   { file: 'audit-fixes-v125.mjs', tier: 'offline', default: true, timeout: 120000 },
+  { file: 'v126-features.mjs', tier: 'offline', default: true, timeout: 180000 },
 ]
 
 function argValue (name) {

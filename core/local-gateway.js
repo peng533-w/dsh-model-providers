@@ -68,6 +68,17 @@ import {
   downgradeJsonSchemaPayload,
   repairChatResponseJson,
 } from './response-repair.js'
+import {
+  parseGeminiModelRoute,
+  geminiToOpenAIChat,
+  openAIChatToGeminiJson,
+  createOpenAIToGeminiSseTranslator,
+} from './gemini-protocol.js'
+import { createCacheKeepAlive } from './cache-keepalive.js'
+import { createPricingEngine } from './pricing-engine.js'
+import { createInboundGuard } from './inbound-guard.js'
+import { createCloudFolderSync } from './cloud-folder-sync.js'
+import { createPrometheusMetrics } from './prometheus-metrics.js'
 
 const CATALOG_BASE_MAP = new Map(PROVIDER_CATALOG.map((m) => [m.id, m.base || '']))
 const SHARED_SMART_ROUTER = createSmartRouter()
@@ -1454,6 +1465,8 @@ export function createLocalGateway ({
   codeartsBaseUrl = '',
   visionBridge: initialVisionBridge = null,
   tokenSaver: initialTokenSaver = null,
+  cacheAwareBackoffMs = 600,
+  keepAliveTtlMsOverride = null,
 } = {}) {
   let visionBridge = initialVisionBridge
   let tokenSaver = initialTokenSaver
@@ -1487,6 +1500,33 @@ export function createLocalGateway ({
   const replaySandbox = createTraceReplaySandbox({ capacity: 5 })
   const nativeNotifier = createNativeNotifier({ modelHome })
   const keyQuotaGuard = createKeyQuotaGuard()
+  const pricingEngine = createPricingEngine({ modelHome })
+  const inboundGuard = createInboundGuard({ modelHome, eventBus: sharedEventBus })
+  const cloudFolderSync = createCloudFolderSync({ modelHome })
+  const prometheusMetrics = createPrometheusMetrics()
+  const cacheKeepAlive = createCacheKeepAlive({
+    modelHome,
+    eventBus: sharedEventBus,
+    ttlMsOverride: keepAliveTtlMsOverride,
+    pingFn: async ({ model, payload: pingPayload, sessionKey }) => {
+      const pPort = listeningPort || portOverride || 9934
+      const pKey = activeKey || String(process.env.DSH_MODEL_API_KEY || '').trim()
+      if (!pPort || !pKey) return { status: 503 }
+      const resp = await fetch(`http://127.0.0.1:${pPort}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${pKey}`,
+          'X-Dmp-Keepalive': '1',
+          ...(sessionKey ? { 'X-Session-Id': String(sessionKey) } : {}),
+        },
+        body: JSON.stringify({ ...pingPayload, model, max_tokens: 1, stream: false }),
+        signal: AbortSignal.timeout(15_000),
+      })
+      try { await resp.text() } catch { /* drain */ }
+      return { status: resp.status }
+    },
+  })
   const lanGateway = createLanGatewayManager({
     modelHome,
     getLocalPort: () => listeningPort || portOverride || 9934,
@@ -1527,6 +1567,10 @@ export function createLocalGateway ({
   void hookEngine.ensureLoaded().catch(() => {})
   void costAttribution.ensureLoaded().catch(() => {})
   void nativeNotifier.ensureLoaded().catch(() => {})
+  void cacheKeepAlive.ensureLoaded().catch(() => {})
+  void pricingEngine.ensureLoaded().catch(() => {})
+  void inboundGuard.ensureLoaded().catch(() => {})
+  void cloudFolderSync.ensureLoaded().catch(() => {})
 
   function resolveCallVia (req, baseVia) {
     const h = req?.headers
@@ -1847,10 +1891,13 @@ export function createLocalGateway ({
     return false
   }
 
-  function authenticateRequest (req, snap) {
+  function authenticateRequest (req, snap, { pathname = '', urlObj = null } = {}) {
     const auth = String(req.headers.authorization || '').trim()
     const m = /^bearer\s+(.+)$/i.exec(auth)
-    const tok = m ? m[1].trim() : String(req.headers['x-api-key'] || '').trim()
+    let tok = m ? m[1].trim() : String(req.headers['x-api-key'] || req.headers['x-goog-api-key'] || '').trim()
+    if (!tok && pathname.startsWith('/v1beta/models/') && urlObj) {
+      tok = String(urlObj.searchParams.get('key') || '').trim()
+    }
     const diskGwKey = snap && !Array.isArray(snap) ? String(snap.gatewayKey || '').trim() : ''
     if (diskGwKey && diskGwKey !== activeKey) activeKey = diskGwKey
     return authenticateGatewayToken(tok, {
@@ -1862,7 +1909,7 @@ export function createLocalGateway ({
     })
   }
 
-  function makeBufferedFailureInterceptor (realRes, canRetryMore) {
+  function makeBufferedFailureInterceptor (realRes, canRetryMore, bufferStatuses = null) {
     let buffered = false
     let committed = false
     let status = 200
@@ -1894,7 +1941,8 @@ export function createLocalGateway ({
       writeHead (st, hd) {
         status = Number(st) || 200
         if (hd && typeof hd === 'object') headers = { ...headers, ...hd }
-        if (status >= 400 && canRetryMore) {
+        const shouldBuffer = status >= 400 && canRetryMore && (!bufferStatuses || bufferStatuses.has(status))
+        if (shouldBuffer) {
           buffered = true
           return proxy
         }
@@ -1957,7 +2005,7 @@ export function createLocalGateway ({
     const isArenaBench = String(req.headers['x-dmp-arena-bench'] || '') === '1'
 
     const aliasHit = (Array.isArray(snap.modelAliases) && snap.modelAliases.length > 0)
-      ? resolveModelAlias(requestedModel, snap.modelAliases)
+      ? resolveModelAlias(requestedModel, snap.modelAliases, { sessionKey: derivedStickyKey })
       : null
     let aliasCandidateList = null
     if (aliasHit) {
@@ -2024,6 +2072,28 @@ export function createLocalGateway ({
       return _reqIr
     }
     subTaskCache.setEnabled(Boolean(snap.smartRouterConfig?.subTaskCacheEnabled))
+    subTaskCache.setSemanticEnabled(Boolean(snap.smartRouterConfig?.semanticSubTaskCacheEnabled))
+
+    // 入站工具输出间接提示词注入护栏（默认关闭）
+    const isKeepAlivePing = String(req.headers['x-dmp-keepalive'] || '').trim() === '1'
+    let inboundRiskHeader = ''
+    if (!isArenaBench && !isKeepAlivePing && inboundGuard.getConfig().enabled) {
+      const ig = inboundGuard.inspectPayload(payload)
+      if (ig.blocked) {
+        return writeJson(res, 400, {
+          error: {
+            code: 'inbound_injection_blocked',
+            message: `检测到高风险间接提示词注入（${ig.headerValue}），已按策略阻断`,
+            type: 'invalid_request_error',
+          },
+        })
+      }
+      if (ig.flagged) {
+        inboundRiskHeader = ig.headerValue
+        payload = ig.payload
+        if (!res.headersSent) res.setHeader('X-Dmp-Injection-Risk', inboundRiskHeader)
+      }
+    }
 
     // 预算护栏与异常烧钱/死循环熔断检查（仅在启用时生效）
     const initCm = parseOptionalMultiplier(initialTarget.model?.creditMultiplier)
@@ -2052,7 +2122,8 @@ export function createLocalGateway ({
       if (reqIr.isDeterministicSubTask) {
         const cached = subTaskCache.get(reqIr)
         if (cached) {
-          if (!res.headersSent) res.setHeader('X-Dmp-Subtask-Cache', 'HIT')
+          const hitHdr = cached.matchKind === 'NORM' ? 'HIT-NORM' : (cached.matchKind === 'SIMHASH' ? 'HIT-SIMHASH' : 'HIT')
+          if (!res.headersSent) res.setHeader('X-Dmp-Subtask-Cache', hitHdr)
           if (wantStream) {
             res.writeHead(200, {
               'Content-Type': 'text/event-stream; charset=utf-8',
@@ -2069,6 +2140,7 @@ export function createLocalGateway ({
 
     let smartGroupId = ''
     let smartStickyKey = ''
+    let smartAutoTier = ''
     let candidateList = null
     if (aliasHit && !budgetDowngraded) {
       candidateList = aliasCandidateList
@@ -2086,6 +2158,7 @@ export function createLocalGateway ({
         demotedFreeSet: catalogRadar.getDemotedFreeSet(),
       })
       smartGroupId = resolved.groupId
+      smartAutoTier = resolved.autoTier || ''
       candidateList = resolved.candidates.filter((c) => isGatewayScopeAllowed(req._dmpAuth, c.provider)).slice(0, 4)
       if (!candidateList.length) {
         if (resolved.candidates.length > 0 && Array.isArray(req._dmpAuth?.scopes) && req._dmpAuth.scopes.length > 0) {
@@ -2269,8 +2342,14 @@ export function createLocalGateway ({
         }
       }
 
-      const canRetryMore = !isLastCandidate
-      const interceptor = candidateList.length > 1 ? makeBufferedFailureInterceptor(candRes, canRetryMore) : null
+      const canCacheAwareRetry = Boolean(
+        !cand._cacheAwareRetried &&
+        snap.smartRouterConfig?.cacheAwareFailoverEnabled !== false &&
+        smartRouter.hasWarmCache?.(reqSessKey, cand.provider, { threshold: snap.smartRouterConfig?.cacheAwareThresholdTokens || 20000 })
+      )
+      const canRetryMore = !isLastCandidate || canCacheAwareRetry
+      const cacheRetryOnlyStatuses = (isLastCandidate && canCacheAwareRetry) ? new Set([429, 503]) : null
+      const interceptor = (candidateList.length > 1 || canCacheAwareRetry) ? makeBufferedFailureInterceptor(candRes, canRetryMore, cacheRetryOnlyStatuses) : null
       const sinkRes = interceptor ? interceptor.proxy : candRes
 
       const smartHeaders = () => {
@@ -2280,10 +2359,12 @@ export function createLocalGateway ({
           }
           if (smartGroupId) {
             sinkRes.setHeader?.('X-Dmp-Smart-Target', cand.alias)
+            if (smartAutoTier) sinkRes.setHeader?.('X-Dmp-Auto-Tier', smartAutoTier)
             if (failoverFrom.length) sinkRes.setHeader?.('X-Dmp-Smart-Failover', failoverFrom.join(','))
             if (cand.stickyHit) sinkRes.setHeader?.('X-Dmp-Smart-Sticky', '1')
             if (cand.creditUrgencyRouted) sinkRes.setHeader?.('X-Dmp-Smart-Credit-Urgency', '1')
           }
+          if (inboundRiskHeader) sinkRes.setHeader?.('X-Dmp-Injection-Risk', inboundRiskHeader)
         }
       }
 
@@ -3164,12 +3245,44 @@ export function createLocalGateway ({
             promptTokens: promptTok,
             cachedTokens: cachedTok,
           })
+          if (cachedTok > 0) {
+            smartRouter.noteWarmCache(reqSessKey, { provider: target.entry.name, model: modelAlias, cachedTokens: cachedTok })
+          }
+          if (!isKeepAlivePing && !isReplayCall && !isArenaBench && cacheKeepAlive.getConfig().enabled) {
+            cacheKeepAlive.noteActiveTurn({
+              sessionKey: reqSessKey,
+              provider: target.entry.name,
+              model: modelAlias,
+              promptTokens: promptTok || getReqIr().estPromptTokens,
+              payload: curReqPayload,
+            })
+          }
         }
       } else if (finalStatus >= 400 && !/tools_not_supported|不支持工具调用/.test(finalError)) {
         if (finalStatus === 429) noteProviderRateLimit(target.entry.name)
         const cls = classifyUpstreamStatus(finalStatus, finalError)
         markCandFailure({ status: finalStatus, kind: cls.kind, retryAfterSec: parseRetryAfterSec(null, 30), message: finalError })
       }
+      pricingEngine.recordUsage({
+        model: modelAlias,
+        promptTokens: promptTok,
+        outputTokens: outTok,
+        cachedTokens: cachedTok,
+        isFree: doneCm === 0 || /:free$|-free/i.test(String(modelAlias)),
+      })
+      prometheusMetrics.recordRequest({
+        provider: target.entry.name,
+        model: modelAlias,
+        status: finalStatus,
+        protocol: opts.protocol || 'openai',
+        durationMs: totalMs,
+        ttftMs,
+        promptTokens: promptTok,
+        outputTokens: outTok,
+        cachedTokens: cachedTok,
+        savedTokens: savedCharsTotal > 0 ? Math.ceil(savedCharsTotal * 0.28) : 0,
+        failed: finalStatus >= 400,
+      })
       costAttribution.record({
         source: reqSource,
         workspace: reqWorkspace,
@@ -3270,6 +3383,23 @@ export function createLocalGateway ({
         const cand = candidateList[i]
         const isLast = i === candidateList.length - 1
         const outcome = await runSingleCandidate(cand, targetRes, isLast)
+        if (outcome.retry && (outcome.status === 429 || outcome.status === 503) && !cand._cacheAwareRetried && snap.smartRouterConfig?.cacheAwareFailoverEnabled !== false) {
+          const ca = smartRouter.shouldPreferCacheAwareRetry(reqSessKey, cand.provider, outcome.status, {
+            threshold: snap.smartRouterConfig?.cacheAwareThresholdTokens || 20000,
+          })
+          if (ca.preferRetry) {
+            cand._cacheAwareRetried = true
+            const waitMs = Number.isFinite(cacheAwareBackoffMs) && cacheAwareBackoffMs >= 0 ? cacheAwareBackoffMs : ca.backoffMs
+            if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs))
+            if (!targetRes.headersSent) targetRes.setHeader?.('X-Dmp-Cache-Aware-Retry', '1')
+            i -= 1
+            continue
+          }
+        }
+        if (outcome.retry && isLast) {
+          // Last candidate buffered for cache-aware retry, but status wasn't 429/503 — flush is already done or return error
+          return outcome
+        }
         if (outcome.retry && !isLast) {
           const isProbeBusy = outcome.error === 'half_open_probe_busy'
           const isCapMismatch = /tools_not_supported|不支持工具调用/.test(String(outcome.error || ''))
@@ -4083,15 +4213,292 @@ export function createLocalGateway ({
     }
   }
 
+  function rewriteMultipartModelField (buf, contentType, newModel) {
+    const bm = /boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(String(contentType || ''))
+    if (!bm) return { model: '', buf }
+    const boundary = bm[1] || bm[2]
+    const delim = Buffer.from(`--${boundary}`, 'latin1')
+    const headerEndMark = Buffer.from('\r\n\r\n', 'latin1')
+    let extractedModel = ''
+    const outChunks = []
+    let pos = 0
+    while (pos < buf.length) {
+      const idx = buf.indexOf(delim, pos)
+      if (idx < 0) { outChunks.push(buf.subarray(pos)); break }
+      outChunks.push(buf.subarray(pos, idx))
+      const afterDelim = idx + delim.length
+      if (buf.subarray(afterDelim, afterDelim + 2).toString('latin1') === '--') {
+        outChunks.push(buf.subarray(idx))
+        break
+      }
+      const nextIdx = buf.indexOf(delim, afterDelim)
+      if (nextIdx < 0) { outChunks.push(buf.subarray(idx)); break }
+      const part = buf.subarray(afterDelim, nextIdx)
+      const hdrEnd = part.indexOf(headerEndMark)
+      if (hdrEnd < 0) {
+        outChunks.push(buf.subarray(idx, nextIdx))
+        pos = nextIdx
+        continue
+      }
+      const hdrText = part.subarray(0, hdrEnd).toString('utf8')
+      const isModelPart = /name="model"/i.test(hdrText) && !/filename=/i.test(hdrText)
+      if (isModelPart) {
+        const bodyRaw = part.subarray(hdrEnd + 4)
+        const hasCrlf = bodyRaw.length >= 2 && bodyRaw[bodyRaw.length - 2] === 13 && bodyRaw[bodyRaw.length - 1] === 10
+        const valBuf = hasCrlf ? bodyRaw.subarray(0, bodyRaw.length - 2) : bodyRaw
+        extractedModel = valBuf.toString('utf8').trim()
+        outChunks.push(delim)
+        outChunks.push(part.subarray(0, hdrEnd + 4))
+        outChunks.push(Buffer.from(String(newModel || extractedModel), 'utf8'))
+        if (hasCrlf) outChunks.push(Buffer.from('\r\n', 'latin1'))
+      } else {
+        outChunks.push(buf.subarray(idx, nextIdx))
+      }
+      pos = nextIdx
+    }
+    return { model: extractedModel, buf: Buffer.concat(outChunks) }
+  }
+
+  async function handleGeminiGenerate (req, res, geminiRoute, urlObj, snap) {
+    let rawBuf
+    try { rawBuf = await readReqBody(req) } catch {
+      return writeJson(res, 413, { error: { code: 413, message: 'Request body too large', status: 'INVALID_ARGUMENT' } })
+    }
+    let gemBody
+    try { gemBody = JSON.parse(rawBuf.toString('utf8')) } catch {
+      return writeJson(res, 400, { error: { code: 400, message: 'Invalid JSON body', status: 'INVALID_ARGUMENT' } })
+    }
+    const wantStream = geminiRoute.stream || urlObj?.searchParams?.get('alt') === 'sse'
+    const chatPayload = geminiToOpenAIChat(gemBody, geminiRoute.model, wantStream)
+    const startedAt = Date.now()
+    let status = 200
+    let sseBuf = ''
+    let rawJsonChunks = []
+    const translator = wantStream ? createOpenAIToGeminiSseTranslator() : null
+    const sseDecoder = wantStream ? new StringDecoder('utf8') : null
+    const flushSseLine = (line) => {
+      const t = line.trim()
+      if (!t.startsWith('data:')) return
+      const data = t.slice(5).trim()
+      if (!data || data === '[DONE]') return
+      try {
+        const chunk = JSON.parse(data)
+        for (const frame of translator.pushChunk(chunk)) {
+          if (!res.writableEnded && !res.destroyed) res.write(frame)
+        }
+      } catch { /* ignore */ }
+    }
+    const mockRes = new Writable({
+      write (chunk, _enc, cb) {
+        const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk || ''))
+        if (wantStream && status >= 200 && status < 300) {
+          sseBuf += sseDecoder.write(b)
+          const lines = sseBuf.split(/\r?\n/)
+          sseBuf = lines.pop() || ''
+          for (const line of lines) flushSseLine(line)
+        } else {
+          rawJsonChunks.push(b)
+        }
+        cb()
+      },
+      final (cb) {
+        if (wantStream && status >= 200 && status < 300) {
+          const decTail = sseDecoder.end()
+          if (decTail) sseBuf += decTail
+          if (sseBuf.trim()) { flushSseLine(sseBuf); sseBuf = '' }
+          for (const frame of translator.finish()) {
+            if (!res.writableEnded && !res.destroyed) res.write(frame)
+          }
+          if (!res.writableEnded) res.end()
+        } else {
+          const text = Buffer.concat(rawJsonChunks).toString('utf8')
+          let parsed = null
+          try { parsed = JSON.parse(text) } catch { parsed = null }
+          if (status >= 200 && status < 300 && parsed) {
+            if (!res.headersSent) res.setHeader('X-Dmp-Protocol', 'gemini-v1beta')
+            writeJson(res, 200, openAIChatToGeminiJson(parsed))
+          } else {
+            const msg = String(parsed?.error?.message || text || `HTTP ${status}`).slice(0, 200)
+            writeJson(res, status >= 400 ? status : 502, {
+              error: { code: status >= 400 ? status : 502, message: msg, status: status === 401 ? 'UNAUTHENTICATED' : (status === 404 ? 'NOT_FOUND' : 'INTERNAL') },
+            })
+          }
+        }
+        cb()
+      },
+    })
+    mockRes.headersSent = false
+    mockRes.statusCode = 200
+    mockRes.setHeader = () => {}
+    mockRes.removeHeader = () => {}
+    mockRes.writeHead = (st) => {
+      status = Number(st) || 200
+      mockRes.statusCode = status
+      mockRes.headersSent = true
+      if (wantStream && status >= 200 && status < 300 && !res.headersSent) {
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+          'X-Dmp-Protocol': 'gemini-v1beta',
+        })
+      }
+      return mockRes
+    }
+    const onClientClose = () => {
+      if (!res.writableFinished && !mockRes.destroyed) mockRes.destroy()
+    }
+    res.once('close', onClientClose)
+    try {
+      await handleProxy(req, mockRes, '/chat/completions', snap, {
+        preParsedPayload: chatPayload,
+        skipTrace: true,
+        protocol: 'gemini-v1beta',
+        abortRes: res,
+      })
+    } finally {
+      res.off('close', onClientClose)
+    }
+    void startedAt
+  }
+
+  async function handleAudioTranscriptions (req, res, snap) {
+    const startedAt = Date.now()
+    const ctype = String(req.headers['content-type'] || '')
+    if (!/multipart\/form-data/i.test(ctype)) {
+      return writeJson(res, 415, { error: { message: 'Expected multipart/form-data', type: 'invalid_request_error' } })
+    }
+    let rawBuf
+    try { rawBuf = await readReqBody(req, 25 * 1024 * 1024) } catch {
+      return writeJson(res, 413, { error: { message: 'Audio payload too large (max 25MB)', type: 'invalid_request_error' } })
+    }
+    const probed = rewriteMultipartModelField(rawBuf, ctype, '')
+    let requestedModel = probed.model || ''
+    if (!requestedModel) return writeJson(res, 400, { error: { message: 'Missing model field in multipart body', type: 'invalid_request_error' } })
+    let aliasHeader = ''
+    if (Array.isArray(snap.modelAliases) && snap.modelAliases.length > 0) {
+      const aliasHit = resolveModelAlias(requestedModel, snap.modelAliases)
+      if (aliasHit && Array.isArray(aliasHit.targets)) {
+        for (const tName of aliasHit.targets) {
+          const cand = resolveUpstreamModel(snap.entries, tName)
+          if (cand && cand.entry && !cand.entry.isSmartRouter) {
+            aliasHeader = `${aliasHit.alias} -> ${cand.model?.alias || tName}`
+            requestedModel = cand.model?.alias || tName
+            break
+          }
+        }
+      }
+    }
+    const target = resolveUpstreamModel(snap.entries, requestedModel)
+    if (!target || !target.entry?.baseUrl || target.entry.isSmartRouter) {
+      return writeJson(res, 404, { error: { message: `Audio model not found: ${requestedModel}`, type: 'not_found_error' } })
+    }
+    if (!isGatewayScopeAllowed(req._dmpAuth, target.entry.name)) {
+      return writeJson(res, 403, { error: { code: 'key_scope_denied', message: '当前网关 Key 无权访问该提供商', type: 'permission_error' } })
+    }
+    const rewritten = rewriteMultipartModelField(rawBuf, ctype, target.upstreamModel).buf
+    const url = `${target.entry.baseUrl}/audio/transcriptions`
+    const baseHdrs = buildUpstreamHeaders(target.entry, '', url, false)
+    baseHdrs['Content-Type'] = ctype
+    try {
+      const up = await fetch(url, { method: 'POST', headers: baseHdrs, body: rewritten, signal: AbortSignal.timeout(120_000) })
+      const text = await up.text()
+      recordCall({ entry: target.entry, modelAlias: target.model?.alias || requestedModel, startedAt, failed: !up.ok, via: resolveCallVia(req, 'gateway-audio'), req })
+      prometheusMetrics.recordRequest({ provider: target.entry.name, model: target.model?.alias || requestedModel, status: up.status, protocol: 'audio', durationMs: Date.now() - startedAt, failed: !up.ok })
+      if (res.destroyed || res.writableEnded) return
+      res.writeHead(up.status, {
+        'Content-Type': up.headers.get('content-type') || 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        ...(aliasHeader ? { 'X-Dmp-Model-Alias': aliasHeader } : {}),
+      })
+      res.end(text)
+    } catch (e) {
+      recordCall({ entry: target.entry, modelAlias: target.model?.alias || requestedModel, startedAt, failed: true, via: resolveCallVia(req, 'gateway-audio'), req })
+      if (!res.headersSent) writeJson(res, 502, { error: { message: String(e?.message || e), type: 'upstream_error' } })
+    }
+  }
+
+  async function handleImagesGenerations (req, res, snap) {
+    const startedAt = Date.now()
+    let rawBuf
+    let payload
+    try { rawBuf = await readReqBody(req) } catch {
+      return writeJson(res, 413, { error: { message: 'Request body too large', type: 'invalid_request_error' } })
+    }
+    try { payload = JSON.parse(rawBuf.toString('utf8')) } catch {
+      return writeJson(res, 400, { error: { message: 'Invalid JSON body', type: 'invalid_request_error' } })
+    }
+    let requestedModel = String(payload?.model || '')
+    let aliasHeader = ''
+    if (Array.isArray(snap.modelAliases) && snap.modelAliases.length > 0) {
+      const aliasHit = resolveModelAlias(requestedModel, snap.modelAliases)
+      if (aliasHit && Array.isArray(aliasHit.targets)) {
+        for (const tName of aliasHit.targets) {
+          const cand = resolveUpstreamModel(snap.entries, tName)
+          if (cand && cand.entry && !cand.entry.isSmartRouter) {
+            aliasHeader = `${aliasHit.alias} -> ${cand.model?.alias || tName}`
+            requestedModel = cand.model?.alias || tName
+            break
+          }
+        }
+      }
+    }
+    const target = resolveUpstreamModel(snap.entries, requestedModel)
+    if (!target || !target.entry?.baseUrl || target.entry.isSmartRouter) {
+      return writeJson(res, 404, { error: { message: `Image model not found: ${requestedModel}`, type: 'not_found_error' } })
+    }
+    if (!isGatewayScopeAllowed(req._dmpAuth, target.entry.name)) {
+      return writeJson(res, 403, { error: { code: 'key_scope_denied', message: '当前网关 Key 无权访问该提供商', type: 'permission_error' } })
+    }
+    const outBody = JSON.stringify({ ...payload, model: target.upstreamModel })
+    const url = `${target.entry.baseUrl}/images/generations`
+    const headers = buildUpstreamHeaders(target.entry, outBody, url, false)
+    try {
+      const up = await fetch(url, { method: 'POST', headers, body: outBody, signal: AbortSignal.timeout(120_000) })
+      const text = await up.text()
+      recordCall({ entry: target.entry, modelAlias: target.model?.alias || requestedModel, startedAt, failed: !up.ok, via: resolveCallVia(req, 'gateway-images'), req })
+      prometheusMetrics.recordRequest({ provider: target.entry.name, model: target.model?.alias || requestedModel, status: up.status, protocol: 'images', durationMs: Date.now() - startedAt, failed: !up.ok })
+      if (res.destroyed || res.writableEnded) return
+      res.writeHead(up.status, {
+        'Content-Type': up.headers.get('content-type') || 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        ...(aliasHeader ? { 'X-Dmp-Model-Alias': aliasHeader } : {}),
+      })
+      res.end(text)
+    } catch (e) {
+      recordCall({ entry: target.entry, modelAlias: target.model?.alias || requestedModel, startedAt, failed: true, via: resolveCallVia(req, 'gateway-images'), req })
+      if (!res.headersSent) writeJson(res, 502, { error: { message: String(e?.message || e), type: 'upstream_error' } })
+    }
+  }
+
   async function requestHandler (req, res) {
     let pathname = '/'
-    try { pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname } catch { pathname = '/' }
+    let urlObj = null
+    try {
+      urlObj = new URL(req.url || '/', 'http://127.0.0.1')
+      pathname = urlObj.pathname
+    } catch { pathname = '/' }
     const snap = loadGatewaySnapshot(modelHome, dshHome, accounts, snapshotOpts)
     if (req.method === 'GET' && (pathname === '/health' || pathname === '/')) {
       const modelsCount = snap.entries.reduce((n, e) => n + e.models.length, 0)
       return writeJson(res, 200, { ok: true, service: 'dsh-model-providers-gateway', providers: snap.entries.length, models: modelsCount })
     }
-    const authRes = authenticateRequest(req, snap)
+    if (req.method === 'GET' && pathname === '/metrics') {
+      if (req.headers['x-dmp-lan-client']) {
+        const lanAuth = authenticateRequest(req, snap, { pathname, urlObj })
+        if (!lanAuth.ok) return writeJson(res, 401, { error: { code: lanAuth.reason, message: 'Unauthorized metrics access', type: 'authentication_error' } })
+      }
+      const body = prometheusMetrics.renderText({
+        providerMetrics: providerHealth.snapshotMetrics?.() || providerHealth.snapshotAll(),
+        subTaskCacheStats: subTaskCache.status(),
+        pricingTotals: pricingEngine.getCachedTotals(),
+      })
+      res.writeHead(200, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' })
+      res.end(body)
+      return
+    }
+    const authRes = authenticateRequest(req, snap, { pathname, urlObj })
     if (!authRes.ok) {
       return writeJson(res, 401, { error: { code: authRes.reason, message: authRes.reason === 'key_revoked' ? 'Gateway key has been revoked' : (authRes.reason === 'key_expired' ? 'Gateway key has expired' : 'Invalid local gateway token'), type: 'authentication_error' } })
     }
@@ -4148,6 +4555,16 @@ export function createLocalGateway ({
         apiQuotaTracker,
         resolveCallVia,
       })
+    }
+    if (req.method === 'POST' && pathname.startsWith('/v1beta/models/')) {
+      const geminiRoute = parseGeminiModelRoute(pathname)
+      if (geminiRoute) return handleGeminiGenerate(req, res, geminiRoute, urlObj, snap)
+    }
+    if (req.method === 'POST' && pathname === '/v1/audio/transcriptions') {
+      return handleAudioTranscriptions(req, res, snap)
+    }
+    if (req.method === 'POST' && pathname === '/v1/images/generations') {
+      return handleImagesGenerations(req, res, snap)
     }
     return writeJson(res, 404, { error: { message: `Unsupported route: ${req.method} ${pathname}`, type: 'not_found_error' } })
   }
@@ -4218,7 +4635,9 @@ export function createLocalGateway ({
 
   async function stop () {
     if (starting) await starting.catch(() => {})
+    cacheKeepAlive.stop()
     await lanGateway.stop().catch(() => {})
+    await pricingEngine.dispose().catch(() => {})
     costAttribution.dispose()
     await accounts.stop()
     if (usageRecorder) await usageRecorder.dispose().catch(() => {})
@@ -4261,6 +4680,11 @@ export function createLocalGateway ({
     nativeNotifier,
     lanGateway,
     quotaDrainer,
+    cacheKeepAlive,
+    pricingEngine,
+    inboundGuard,
+    cloudFolderSync,
+    prometheusMetrics,
     noteProviderRateLimit,
     noteProviderSuccess,
     eventBus: sharedEventBus,

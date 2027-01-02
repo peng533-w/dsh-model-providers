@@ -551,6 +551,9 @@ try {
       claudeHome: join(ecoHome, '.claude'),
       continueHome: join(ecoHome, '.continue'),
       aiderHome: join(ecoHome, 'aider'),
+      rooHome: join(ecoHome, '.roo'),
+      opencodeHome: join(ecoHome, '.opencode'),
+      geminiHome: join(ecoHome, '.gemini'),
     }
     mkdirSync(dirs.claudeHome, { recursive: true })
     mkdirSync(dirs.continueHome, { recursive: true })
@@ -563,7 +566,7 @@ try {
       await syncEcosystemTool({ tool, modelHome, port: 9934, gatewayKey: 'gw-eco-secret', model: 'smart/coding', dirs })
     }
     const st = await getEcosystemStatus({ modelHome, port: 9934, gatewayKey: 'gw-eco-secret', dirs })
-    assert.ok(st.tools.every((t) => t.synced))
+    assert.ok(['claude-code', 'continue', 'aider'].every((id) => st.tools.find((t) => t.id === id)?.synced === true))
     assert.ok(!st.snippets.powershell.includes('gw-eco-secret'))
 
     for (const tool of ['claude-code', 'continue', 'aider']) {

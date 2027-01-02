@@ -956,6 +956,12 @@
               h('input', { type: 'checkbox', checked: draft.subTaskCacheEnabled === true, onChange: (e) => setDraft({ ...draft, subTaskCacheEnabled: e.target.checked }) }),
               L('temperature=0 确定性子任务本地秒回缓存', 'Deterministic temp=0 local cache')),
             h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+              h('input', { type: 'checkbox', checked: draft.semanticSubTaskCacheEnabled === true, onChange: (e) => setDraft({ ...draft, semanticSubTaskCacheEnabled: e.target.checked }) }),
+              L('归一化/SimHash 近似子任务缓存', 'Normalized/SimHash cache')),
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
+              h('input', { type: 'checkbox', checked: draft.cacheAwareFailoverEnabled !== false, onChange: (e) => setDraft({ ...draft, cacheAwareFailoverEnabled: e.target.checked }) }),
+              L('缓存感知故障转移（热缓存优先同渠退避）', 'Cache-aware failover')),
+            h('label', { className: 'dmp-inline', style: { gap: 6, cursor: 'pointer', fontSize: 12 } },
               h('input', { type: 'checkbox', checked: draft.qualityGuardEnabled === true, onChange: (e) => setDraft({ ...draft, qualityGuardEnabled: e.target.checked }) }),
               L('输出质量守卫（空回复/复读/坏 JSON 自动重跑）', 'Output quality gate (auto-retry bad responses)')),
             h('label', { className: 'dmp-inline', style: { gap: 6, fontSize: 12 } },
@@ -1832,7 +1838,7 @@
         open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 6 } },
           h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
             h('input', { className: 'dmp-input', style: { width: 140 }, placeholder: 'gpt-4o* / alias/daily', value: alias, onChange: (e) => setAlias(e.target.value) }),
-            h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 160 }, placeholder: 'p1/m1,p2/m2', value: targetsInput, onChange: (e) => setTargetsInput(e.target.value) }),
+            h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 160 }, placeholder: 'p1/m1@70,p2/m2@30', value: targetsInput, onChange: (e) => setTargetsInput(e.target.value) }),
             h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: busy || !alias.trim() || !targetsInput.trim(), onClick: () => void save() }, L('保存', 'Save'))),
           items.length ? items.map((x) => {
             const tg = Array.isArray(x?.targets) ? x.targets : (x?.target ? [x.target] : [])
@@ -1843,6 +1849,80 @@
               h('span', { className: 'dmp-grow' }),
               h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void del(x.alias) }, L('删除', 'Delete')))
           }) : h('div', { className: 'dmp-sub', style: { fontSize: 12 } }, L('暂无别名映射。', 'No aliases configured.')),
+          msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
+    }
+
+    function V126GatewaySuiteCard () {
+      const [open, setOpen] = useState(false)
+      const [ka, setKa] = useState(null)
+      const [pr, setPr] = useState(null)
+      const [ig, setIg] = useState(null)
+      const [cs, setCs] = useState(null)
+      const [ms, setMs] = useState(null)
+      const [folder, setFolder] = useState('')
+      const [pw, setPw] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [msg, setMsg] = useState('')
+      const load = useCallback(async () => {
+        try {
+          const [a, b, c, d, e] = await Promise.all([
+            api('GET', '/gateway/keepalive').catch(() => null),
+            api('GET', '/pricing/report').catch(() => null),
+            api('GET', '/gateway/inbound-guard').catch(() => null),
+            api('GET', '/cloud-sync/status').catch(() => null),
+            api('GET', '/gateway/metrics/summary').catch(() => null),
+          ])
+          if (a) setKa(a)
+          if (b) setPr(b)
+          if (c) setIg(c)
+          if (d) { setCs(d); if (!folder && d?.config?.folderPath) setFolder(d.config.folderPath) }
+          if (e) setMs(e)
+        } catch (err) { setMsg(err?.message || 'load failed') }
+      }, [folder])
+      useEffect(() => { if (open) void load() }, [open, load])
+      const act = async (fn, okText) => {
+        setBusy(true); setMsg('')
+        try { await fn(); if (okText) setMsg(okText); await load() }
+        catch (err) { setMsg(err?.message || L('操作失败', 'Failed')) }
+        finally { setBusy(false) }
+      }
+      const tot = pr?.totals || {}
+      return h('section', { className: 'dmp-section', style: { marginBottom: 12 } },
+        h('div', { className: 'dmp-section-title' },
+          h('span', null, L('网关增强套件（Gemini / 保活 / 法币账单 / 注入防护 / 云同步 / Metrics）', 'Gateway Suite v1.26')),
+          h('span', { className: 'dmp-grow' }),
+          h('button', { type: 'button', className: 'dmp-btn sm', onClick: () => setOpen((v) => !v) }, open ? L('收起', 'Hide') : L('展开配置', 'Configure'))),
+        open ? h('div', { className: 'dmp-section-body', style: { display: 'grid', gap: 8, fontSize: 12 } },
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+            h(Tag, { text: '/v1beta/models/*:generateContent', tone: 'ok' }),
+            h(Tag, { text: '/v1/audio/transcriptions' }),
+            h(Tag, { text: '/v1/images/generations' }),
+            h(Tag, { text: `GET /metrics (${ms?.totalRequests || 0} req)` })),
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+            h('strong', null, L('Prompt Cache 保活', 'Cache Keep-Alive')),
+            h(Switch, { on: !!ka?.config?.enabled, disabled: busy, onClick: () => void act(() => api('POST', '/gateway/keepalive/config', { enabled: !ka?.config?.enabled }), L('已更新保活开关', 'Updated')) }),
+            h('span', { className: 'dmp-sub' }, L(`已发:${ka?.stats?.pingsSent || 0} 活跃:${ka?.activeSessions || 0}`, `pings:${ka?.stats?.pingsSent || 0} active:${ka?.activeSessions || 0}`))),
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+            h('strong', null, L('法币账单', 'Pricing')),
+            h('span', { className: 'dmp-sub' }, `$${Number(tot.spendUsd || 0).toFixed(4)} / ¥${Number(tot.spendCny || 0).toFixed(4)} · ${L('省', 'saved')}: $${Number(tot.totalSavingsUsd || 0).toFixed(4)}`),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void act(() => api('POST', '/pricing/sync', { source: 'openrouter' }), L('已同步 OpenRouter 价格', 'Synced')) }, L('同步价格', 'Sync')),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void act(() => api('POST', '/pricing/reset', {}), L('已重置账单', 'Reset')) }, L('重置', 'Reset'))),
+          h('div', { className: 'dmp-inline', style: { gap: 8, flexWrap: 'wrap' } },
+            h('strong', null, L('入站注入护栏', 'Inbound Guard')),
+            h(Switch, { on: !!ig?.config?.enabled, disabled: busy, onClick: () => void act(() => api('POST', '/gateway/inbound-guard/config', { enabled: !ig?.config?.enabled }), L('已更新护栏开关', 'Updated')) }),
+            h('select', { className: 'dmp-input', style: { width: 92 }, value: ig?.config?.mode || 'warn', onChange: (e) => void act(() => api('POST', '/gateway/inbound-guard/config', { mode: e.target.value })) },
+              h('option', { value: 'warn' }, 'warn'),
+              h('option', { value: 'wrap' }, 'wrap'),
+              h('option', { value: 'block' }, 'block')),
+            h('span', { className: 'dmp-sub' }, L(`命中:${ig?.stats?.flagged || 0} 阻断:${ig?.stats?.blocked || 0}`, `flag:${ig?.stats?.flagged || 0} block:${ig?.stats?.blocked || 0}`))),
+          h('div', { className: 'dmp-inline', style: { gap: 6, flexWrap: 'wrap' } },
+            h('strong', null, L('加密云目录同步', 'Cloud Sync')),
+            h('input', { className: 'dmp-input', style: { flex: 1, minWidth: 160 }, placeholder: L('同步文件夹路径', 'Sync folder path'), value: folder, onChange: (e) => setFolder(e.target.value) }),
+            h('input', { type: 'password', className: 'dmp-input', style: { width: 120 }, placeholder: L('口令(≥8位)', 'Passphrase'), value: pw, onChange: (e) => setPw(e.target.value) }),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy || !folder.trim(), onClick: () => void act(() => api('POST', '/cloud-sync/config', { enabled: true, folderPath: folder.trim() }), L('已保存目录', 'Saved')) }, L('保存目录', 'Save')),
+            h('button', { type: 'button', className: 'dmp-btn sm primary', disabled: busy, onClick: () => void act(() => api('POST', '/cloud-sync/push', { passphrase: pw }), L('已加密推送', 'Pushed')) }, L('推送', 'Push')),
+            h('button', { type: 'button', className: 'dmp-btn sm', disabled: busy, onClick: () => void act(() => api('POST', '/cloud-sync/pull', { passphrase: pw }), L('已拉取恢复', 'Pulled')) }, L('拉取', 'Pull')),
+            cs?.remoteNewer ? h(Tag, { text: L('远端有更新', 'Remote newer'), tone: 'warn' }) : null),
           msg ? h('div', { className: 'dmp-row-meta' }, msg) : null) : null)
     }
 
@@ -1938,6 +2018,7 @@
           h('div', { className: 'dmp-stat' }, h('b', null, String(proofCount)), h('span', null, L('健康记录', 'Health records')))),
         h(HealthCheckCard),
         h(ModelAliasesCard),
+        h(V126GatewaySuiteCard),
         h(GatewayTraceCard),
         h(SmartRouterCard),
         h(BudgetGuardCard),

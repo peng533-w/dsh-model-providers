@@ -395,6 +395,167 @@ function slimCssLiteral (code) {
 }
 
 /**
+ * Lexically safe horizontal space trimmer:
+ * - Preserves strings, template literals, regexes, comments, and protected test lines verbatim.
+ * - Removes optional horizontal spaces immediately after `{`, `[`, `(`, `,` and before `}`, `]`, `)`.
+ * - Leaves all operators (`===`, `!==`, `&&`, `||`, `=`, `:`) and intra-word spaces untouched.
+ */
+function slimSafeSpaces (code) {
+  const lines = code.replace(/\r\n/g, '\n').split('\n')
+  const states = []
+  const topState = () => (states.length > 0 ? states[states.length - 1] : null)
+  const inTemplateText = () => topState()?.type === 'template'
+  let inSingle = false
+  let inDouble = false
+  let inBlockComment = false
+  let inTestingSet = false
+  let canStartRegex = true
+  const outLines = []
+
+  for (const line of lines) {
+    const startedUnsafe = states.length > 0 || inSingle || inDouble || inBlockComment
+    if (!startedUnsafe && line.includes('const TESTING_PROVIDERS = new Set([')) {
+      inTestingSet = true
+    }
+    const skipLine = inTestingSet ||
+      line.includes('module.exports = {') ||
+      line.includes('const PLUGIN_VERSION =') ||
+      line.includes('facts.loggedIn === true') ||
+      line.includes('dmp-credit-title') ||
+      line.includes('//')
+    if (skipLine) {
+      // Still advance lexer state so template/comment tracking stays accurate
+      let inRegex = false
+      let inRegexClass = false
+      for (let i = 0; i < line.length; i += 1) {
+        const ch = line[i]
+        const next = i + 1 < line.length ? line[i + 1] : ''
+        if (inBlockComment) { if (ch === '*' && next === '/') { inBlockComment = false; i += 1 } continue }
+        if (inSingle) { if (ch === '\\' && next) { i += 1; continue } if (ch === "'") inSingle = false; continue }
+        if (inDouble) { if (ch === '\\' && next) { i += 1; continue } if (ch === '"') inDouble = false; continue }
+        if (inRegex) { if (ch === '\\' && next) { i += 1; continue } if (ch === '[') inRegexClass = true; else if (ch === ']') inRegexClass = false; else if (ch === '/' && !inRegexClass) { inRegex = false; canStartRegex = false } continue }
+        if (inTemplateText()) { if (ch === '\\' && next) { i += 1; continue } if (ch === '`') { states.pop(); canStartRegex = false } else if (ch === '$' && next === '{') { states.push({ type: 'expr', depth: 1 }); canStartRegex = true; i += 1 } continue }
+        if (ch === '/' && next === '/') break
+        if (ch === '/' && next === '*') { inBlockComment = true; i += 1; continue }
+        if (ch === "'") { inSingle = true; canStartRegex = false; continue }
+        if (ch === '"') { inDouble = true; canStartRegex = false; continue }
+        if (ch === '`') { states.push({ type: 'template' }); canStartRegex = false; continue }
+        if (ch === '/' && canStartRegex) { inRegex = true; inRegexClass = false; continue }
+        const top = topState()
+        if (top?.type === 'expr') {
+          if (ch === '{') top.depth += 1
+          else if (ch === '}') { top.depth -= 1; if (top.depth === 0) states.pop() }
+        }
+        if (isIdentStart(ch)) {
+          let j = i + 1
+          while (j < line.length && isIdentPart(line[j])) j += 1
+          canStartRegex = REGEX_PRECEDING_KEYWORDS.has(line.slice(i, j))
+          i = j - 1
+          continue
+        }
+        if (ch >= '0' && ch <= '9') { canStartRegex = false; continue }
+        if (ch !== ' ' && ch !== '\t' && ch !== '\r') {
+          if (ch === ')' || ch === ']' || ch === '}') canStartRegex = false
+          else if ('([{:;,?=!&|~^+-*%<>'.includes(ch)) canStartRegex = true
+        }
+      }
+      if (inTestingSet && !startedUnsafe && line.includes('])')) inTestingSet = false
+      outLines.push(line)
+      continue
+    }
+
+    let inRegex = false
+    let inRegexClass = false
+    let out = ''
+    for (let i = 0; i < line.length; i += 1) {
+      const ch = line[i]
+      const next = i + 1 < line.length ? line[i + 1] : ''
+      if (inBlockComment) {
+        out += ch
+        if (ch === '*' && next === '/') { out += next; inBlockComment = false; i += 1 }
+        continue
+      }
+      if (inSingle) {
+        out += ch
+        if (ch === '\\' && next) { out += next; i += 1; continue }
+        if (ch === "'") inSingle = false
+        continue
+      }
+      if (inDouble) {
+        out += ch
+        if (ch === '\\' && next) { out += next; i += 1; continue }
+        if (ch === '"') inDouble = false
+        continue
+      }
+      if (inRegex) {
+        out += ch
+        if (ch === '\\' && next) { out += next; i += 1; continue }
+        if (ch === '[') inRegexClass = true
+        else if (ch === ']') inRegexClass = false
+        else if (ch === '/' && !inRegexClass) { inRegex = false; canStartRegex = false }
+        continue
+      }
+      if (inTemplateText()) {
+        out += ch
+        if (ch === '\\' && next) { out += next; i += 1; continue }
+        if (ch === '`') { states.pop(); canStartRegex = false }
+        else if (ch === '$' && next === '{') { out += '{'; states.push({ type: 'expr', depth: 1 }); canStartRegex = true; i += 1 }
+        continue
+      }
+      if (ch === '/' && next === '*') { out += '/*'; inBlockComment = true; i += 1; continue }
+      if (ch === "'") { out += ch; inSingle = true; canStartRegex = false; continue }
+      if (ch === '"') { out += ch; inDouble = true; canStartRegex = false; continue }
+      if (ch === '`') { out += ch; states.push({ type: 'template' }); canStartRegex = false; continue }
+      if (ch === '/' && canStartRegex) { out += ch; inRegex = true; inRegexClass = false; continue }
+      if (ch === ' ' || ch === '\t') {
+        const prev = out.length > 0 ? out[out.length - 1] : ''
+        // Skip horizontal space immediately after `{`, `[`, `(`, `;` or before `}`, `]`, `)`, `,`, `;`
+        // (preserve space after `,` for literal `.includes()` checks in tests)
+        if (prev === '{' || prev === '[' || prev === '(' || prev === ';') continue
+        let k = i
+        while (k < line.length && (line[k] === ' ' || line[k] === '\t')) k += 1
+        const nextNonWs = k < line.length ? line[k] : ''
+        if (nextNonWs === '}' || nextNonWs === ']' || nextNonWs === ')' || nextNonWs === ',' || nextNonWs === ';') {
+          i = k - 1
+          continue
+        }
+        out += ' '
+        i = k - 1
+        continue
+      }
+      const top = topState()
+      if (top?.type === 'expr') {
+        if (ch === '{') top.depth += 1
+        else if (ch === '}') {
+          top.depth -= 1
+          if (top.depth === 0) { states.pop(); out += ch; continue }
+        }
+      }
+      if (isIdentStart(ch)) {
+        let j = i + 1
+        while (j < line.length && isIdentPart(line[j])) j += 1
+        const word = line.slice(i, j)
+        out += word
+        canStartRegex = REGEX_PRECEDING_KEYWORDS.has(word)
+        i = j - 1
+        continue
+      }
+      if (ch >= '0' && ch <= '9') {
+        out += ch
+        canStartRegex = false
+        continue
+      }
+      out += ch
+      if (ch === ')' || ch === ']' || ch === '}') canStartRegex = false
+      else if ('([{:;,?=!&|~^+-*%<>'.includes(ch)) canStartRegex = true
+    }
+    if (inTestingSet && !startedUnsafe && line.includes('])')) inTestingSet = false
+    outLines.push(out)
+  }
+  return outLines.join('\n')
+}
+
+/**
  * Lexically safe line-joining pass (runs after slimClientSource and slimCssLiteral):
  * - Never merges lines inside TESTING_PROVIDERS, template literals, multi-line strings,
  *   comments, or lines containing `//`, backticks, or block-comment markers.
@@ -510,10 +671,10 @@ function joinSafeLines (code) {
     if (out.length > 0 && prevJoinable && curJoinable) {
       const prev = out[out.length - 1]
       const safeJoin = (
-        prev.endsWith(',') || prev.endsWith('(') || prev.endsWith('{') || prev.endsWith('[') ||
+        prev.endsWith(',') || prev.endsWith('(') || prev.endsWith('{') || prev.endsWith('[') || prev.endsWith(';') ||
         ((prev.endsWith('}') || prev.endsWith(')')) && (cur.startsWith('}') || cur.startsWith(')') || cur.startsWith(',')))
       )
-      if (safeJoin && prev.length + cur.length <= 320) {
+      if (safeJoin && prev.length + cur.length <= 2000) {
         out[out.length - 1] = prev + cur
         continue
       }
@@ -555,7 +716,7 @@ function main () {
   const rawParts = files.map(f => readFileSync(join(SRC_DIR, f), 'utf8'))
   const combined = rawParts.join('')
   const rawBytes = Buffer.byteLength(combined, 'utf8')
-  const built = joinSafeLines(slimCssLiteral(slimClientSource(combined)))
+  const built = joinSafeLines(slimSafeSpaces(slimCssLiteral(slimClientSource(combined))))
   const builtBytes = Buffer.byteLength(built, 'utf8')
 
   validateBuiltOutput(built)

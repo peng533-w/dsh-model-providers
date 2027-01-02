@@ -10,7 +10,7 @@ window.__ModuleLoader__.load({
     const { useCallback, useEffect, useMemo, useRef, useState } = React
     const h = React.createElement
 
-    const PLUGIN_VERSION = '1.25.0'
+    const PLUGIN_VERSION = '1.26.0'
     const isPageHidden = () => typeof document !== 'undefined' && document.hidden === true
 
     /* ───────── 跨组件跳转（积分/编排弹窗 → 设置详情页） ───────── */

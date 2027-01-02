@@ -2,7 +2,7 @@
 
 **DSH 模型提供中心** — 零依赖、一站式管理可接入 DSH 的全部模型提供商：开关来源、账号登录、API Key 管理、模型与上下文挑选、倍率与实时积分展示、双模型编排、视觉桥接（3 层 13 引擎）、联网搜索（4 层 77 引擎）、全链路 Token 节省（含前缀缓存盈亏保护与 CoD 档位）、Codex 单 API 聚合导入、用量统计与每日签到。
 
-- **当前版本**：`v1.25.0`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.25.0)）
+- **当前版本**：`v1.26.0`（[GitHub Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.26.0)）
 - **依赖**：零 npm 运行依赖（Node.js `>= 20`，DSH `>= 0.2.3`，仅用内置模块与纯 JS 实现）
 - **覆盖规模**：53 家模型提供商、10 大本地/网页渠道、7 家引擎直连 OAuth 登录、**3 层 13 视觉/OCR 引擎**、**4 层 77 联网搜索引擎**
 - **质量验证**：10 套核心回归测试全部通过（`token-saver` 25/0、`web-bridge` 12/0、`vision-bridge` 28/0、`vision-engines` 11/0、`orchestrator` 54/0、`providers-qoder` 17/0、`gateway-route` 10/0、`usage-realtime` 20/0、`security` 22/0、`smoke` 70/0）+ 基于 OWASP ASVS / CWE Top 25 / NIST SSDF / ISO 25010 的自动化审查 **382 大类 / 2,368 小类 / 1,212,601 项通过（0 失败）**
@@ -75,10 +75,10 @@
 
 ### 方式一：从 GitHub Release 安装（推荐）
 
-前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.25.0) 下载 `dsh-model-providers-1.25.0.tgz`，在你的 DSH profile 中执行安装：
+前往 [Releases](https://github.com/peng533-w/dsh-model-providers/releases/tag/v1.26.0) 下载 `dsh-model-providers-1.26.0.tgz`，在你的 DSH profile 中执行安装：
 
 ```bash
-npm install ./dsh-model-providers-1.25.0.tgz
+npm install ./dsh-model-providers-1.26.0.tgz
 ```
 
 然后在 profile 的 `package.json` → `dsh.profile.bundles` 末尾加入 `"dsh-model-providers"`，完全退出并重启 DSH。
@@ -156,6 +156,18 @@ node tests/run.mjs --list   # 查看完整清单与分层
 ---
 
 ## 版本更新记录
+
+### 1.26.0
+- **Google Gemini 原生协议桥**（`core/gemini-protocol.js`）：新增 `POST /v1beta/models/:model:generateContent` 与 `:streamGenerateContent`（含 `?alt=sse`），支持 `x-goog-api-key` 与 `?key=` 鉴权；完整互转 `systemInstruction`、`inlineData`、`functionCall`/`functionResponse`、`generationConfig`、`reasoning_content`（`thought: true`）、`usageMetadata` 及流式 SSE，并打标 `X-Dmp-Protocol: gemini-v1beta`。
+- **Prompt Cache 温热保活器（默认关闭）**（`core/cache-keepalive.js`）：仅将配置落盘（`cache-keepalive.json`），绝不保存对话正文；内存 LRU 上限 16 会话/单条 512 KB，超过 `minPromptTokens` 且在白名单渠道内按 `ttlSec` 发送 `max_tokens: 1` 微型保活（遇 `401/402/429/5xx` 自动停机并清理）。
+- **动态复杂度路由、缓存感知故障转移与加权分流**（`core/smart-router.js`、`core/model-aliases.js`）：新增 `smart/auto` 路由组与零 LLM 开销的 `classifyComplexity()`（输出 `X-Dmp-Auto-Tier`）；新增热缓存感知重试（遇 `429`/`503` 且热缓存达标时优先同渠退避重试并标记 `X-Dmp-Cache-Aware-Retry: 1`）；模型别名支持 `p1/m1@70,p2/m2@30` 加权灰度分流与会话粘性。
+- **真实法币定价表与省钱账单**（`core/pricing-engine.js`）：内置常见模型离线 USD/1M 单价表，统计真实 USD/CNY 花费与缓存/免费池/Token Saver/子任务缓存累计省钱；支持同步 OpenRouter / LiteLLM 公开价格表（走 `guardOutboundUrl` + `redirect: 'error'` 防 SSRF）。
+- **入站工具输出注入护栏（默认关闭）**（`core/inbound-guard.js`）：仅扫描 `role: 'tool'` 与 Anthropic `tool_result` 块，支持 `warn` / `wrap` / `block` 三档模式，零正文留存。
+- **生态同步扩展与音视频端点透传**（`core/ecosystem-sync.js`、`core/local-gateway.js`）：新增 **Roo Code 模式级路由**、**OpenCode CLI**、**Gemini CLI** 一键同步与无损恢复；网关新增 `POST /v1/audio/transcriptions`（二进制安全 multipart 改写）与 `POST /v1/images/generations` 原生透传。
+- **归一化 / SimHash 近似子任务缓存（默认关闭）**（`core/gateway-enhancements.js`）：严格限定 `temperature === 0` 且无工具/无视觉的纯问答子任务，支持空白/注释归一化匹配（`HIT-NORM`）与 64 位 unigram+bigram SimHash 近似匹配（`HIT-SIMHASH`）。
+- **跨设备加密云盘目录同步与 Prometheus 指标**（`core/cloud-folder-sync.js`、`core/prometheus-metrics.js`）：复用 `scrypt + AES-256-GCM` 引擎实现 OneDrive/iCloud/Dropbox/Syncthing 本地目录原子推送/拉取；新增回环 `GET /metrics` 暴露请求计数、耗时/TTFT 直方图、Token 吞吐、缓存命中率、熔断状态与成本总额。
+- **路由拆分、UI 与瘦身构建**：新增 `core/routes/v126-routes.js` 与诊断页可折叠 `V126GatewaySuiteCard`；`core/control.js` 保持 `5,550` 行（`< 5,630`）；`scripts/build-client.mjs` 新增词法安全 `slimSafeSpaces`，`client.js` 由 `814,620 B` 瘦身至 `675,659 B`（`-17.1%`）。
+- **验证**：全量离线测试套件 34 组全部通过（`34 passed, 0 failed, 0 timed out`，含 `v126-features.mjs` 12/0），全仓库 0 BOM / 0 NUL。
 
 ### 1.25.0
 - **模型别名与通配符回退链**（`core/model-aliases.js`）：支持虚拟别名与 glob 匹配（如 `claude-3-5-*`、`gpt-4o*`）、多目标故障回退链，覆盖 `/v1/chat/completions`、`/v1/messages`、`/v1/responses`、`/v1/embeddings`、`/v1/rerank`，暴露于 `/v1/models` 并在响应头返回 `X-Dmp-Model-Alias`。

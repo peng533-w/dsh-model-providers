@@ -77,12 +77,21 @@ export async function handleAdvancedRoutes (reqInfo, deps) {
   }
   if (method === 'POST' && p === '/gateway/subtask-cache/config') {
     const enabled = body?.enabled === true
-    if (localGateway?.subTaskCache) localGateway.subTaskCache.setEnabled(enabled)
+    const hasSem = body?.semanticEnabled !== undefined
+    const semanticEnabled = hasSem ? (body.semanticEnabled === true) : undefined
+    if (localGateway?.subTaskCache) {
+      localGateway.subTaskCache.setEnabled(enabled)
+      if (hasSem) localGateway.subTaskCache.setSemanticEnabled?.(semanticEnabled)
+    }
     await syncEngineAndHome(({ config }) => {
       const cur = normalizeSmartRouterConfig(config.smartRouter)
-      config.smartRouter = { ...cur, subTaskCacheEnabled: enabled }
+      config.smartRouter = {
+        ...cur,
+        subTaskCacheEnabled: enabled,
+        ...(hasSem ? { semanticSubTaskCacheEnabled: semanticEnabled } : {}),
+      }
     })
-    return ok({ ok: true, enabled })
+    return ok({ ok: true, enabled, ...(hasSem ? { semanticEnabled } : {}) })
   }
   if (method === 'POST' && p === '/gateway/subtask-cache/clear') {
     return ok(localGateway?.subTaskCache?.clear?.() || { ok: true, cleared: true })

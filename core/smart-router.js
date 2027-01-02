@@ -11,7 +11,55 @@ import { providerHealth } from './providers/resilience.js'
 
 const FREE_PROVIDER_IDS = new Set(['pollinations', 'puter', 'gitee-ai', 'ollama', 'lmstudio'])
 const CODING_MODEL_RE = /(?:coder|claude|glm|deepseek|gpt-4|gpt-5|qwen.*coder|qwen3|qwen4|o3|o4|sonnet|opus)/i
+const FLAGSHIP_MODEL_RE = /(?:opus|sonnet|gpt-5|o3|o4|r1|reasoner|pro|reasoning|glm-5|deepseek-v4|max)/i
+const FAST_MODEL_RE = /(?:flash|lite|mini|haiku|nano|turbo|small|fast|0x)/i
+const COMPLEX_KW_RE = /(?:架构|重构|优化|排查|设计方案|并发|安全审计|内存泄漏|死锁|性能调优|refactor|architect|benchmark|algorithm|concurrency|deadlock|security\s+audit|debug)/i
+const STACK_DIFF_RE = /(?:at\s+[\w.<>]+\s*\([^)]+:\d+:\d+\)|Traceback\s+\(most recent call last\)|^@@\s+-\d+,\d+\s+\+\d+,\d+\s+@@)/m
 const TEXT_ONLY_ADAPTERS = new Set(['trae-cdp'])
+
+export function classifyComplexity (payload) {
+  const p = payload && typeof payload === 'object' ? payload : {}
+  const msgs = Array.isArray(p.messages) ? p.messages : (Array.isArray(p.input) ? p.input : [])
+  const tools = Array.isArray(p.tools) ? p.tools : []
+  let totalChars = 0
+  let userText = ''
+  let codeFences = 0
+  let hasStack = false
+  let turns = 0
+  for (const m of msgs) {
+    if (!m || typeof m !== 'object') continue
+    if (m.role === 'user' || m.role === 'assistant') turns += 1
+    const c = typeof m.content === 'string'
+      ? m.content
+      : (Array.isArray(m.content) ? m.content.filter((b) => b && b.type === 'text').map((b) => String(b.text || '')).join('\n') : '')
+    totalChars += c.length
+    if (m.role === 'user') userText += (userText ? '\n' : '') + c
+    const fc = c.match(/```/g)
+    if (fc) codeFences += Math.floor(fc.length / 2)
+    if (!hasStack && STACK_DIFF_RE.test(c)) hasStack = true
+  }
+  let score = 0
+  const reasons = []
+  if (totalChars >= 12000) { score += 4; reasons.push('long_context') }
+  else if (totalChars >= 3000) { score += 2; reasons.push('medium_context') }
+  if (codeFences >= 2) { score += 2; reasons.push('multi_code_blocks') }
+  else if (codeFences === 1) { score += 1; reasons.push('code_block') }
+  if (hasStack) { score += 2; reasons.push('stack_or_diff') }
+  if (tools.length >= 6) { score += 2; reasons.push('many_tools') }
+  else if (tools.length > 0) { score += 1; reasons.push('has_tools') }
+  if (turns >= 10) { score += 2; reasons.push('deep_turns') }
+  else if (turns >= 4) { score += 1; reasons.push('multi_turn') }
+  const kwMatches = userText.match(new RegExp(COMPLEX_KW_RE.source, 'gi')) || []
+  const uniqueKws = new Set(kwMatches.map((s) => s.toLowerCase()))
+  if (uniqueKws.size >= 2) { score += 4; reasons.push('complex_keywords') }
+  else if (uniqueKws.size === 1) { score += 3; reasons.push('complex_keywords') }
+  if (turns <= 2 && totalChars < 240 && codeFences === 0 && !hasStack && tools.length === 0 && uniqueKws.size === 0) {
+    score = 0
+    reasons.push('trivial_qa')
+  }
+  const tier = score >= 6 ? 'complex' : (score >= 2 ? 'medium' : 'simple')
+  return { tier, score, reasons }
+}
 
 function entrySupportsTools (entry, model = null) {
   if (!entry || entry.account) return false
@@ -62,6 +110,7 @@ export function inspectRequestCapabilities (payload) {
 }
 
 export const DEFAULT_SMART_GROUPS = [
+  { id: 'auto', label: '动态复杂度自动路由', candidates: [] },
   { id: 'coding', label: '智能编程兜底组', candidates: [] },
   { id: 'daily', label: '日常对话省流组', candidates: [] },
   { id: 'free', label: '零成本免费兜底组', candidates: [] },
@@ -103,6 +152,8 @@ export function normalizeSmartRouterConfig (raw) {
   }
   const ttftRaw = Number(src.ttftTimeoutMs)
   const ttftTimeoutMs = Number.isFinite(ttftRaw) ? Math.max(0, Math.min(120_000, Math.round(ttftRaw))) : 15_000
+  const caThreshRaw = Number(src.cacheAwareThresholdTokens)
+  const cacheAwareThresholdTokens = Number.isFinite(caThreshRaw) ? Math.max(1000, Math.min(500_000, Math.round(caThreshRaw))) : 20_000
   return {
     enabled: src.enabled === true,
     stickyEnabled: src.stickyEnabled !== false,
@@ -112,6 +163,9 @@ export function normalizeSmartRouterConfig (raw) {
     anthropicCacheBreakpoints: src.anthropicCacheBreakpoints === true,
     ttftTimeoutMs,
     subTaskCacheEnabled: src.subTaskCacheEnabled === true,
+    semanticSubTaskCacheEnabled: src.semanticSubTaskCacheEnabled === true,
+    cacheAwareFailoverEnabled: src.cacheAwareFailoverEnabled !== false,
+    cacheAwareThresholdTokens,
     qualityGuardEnabled: src.qualityGuardEnabled === true,
     responseRepairEnabled: src.responseRepairEnabled !== false,
     strategyProfile: ['saver', 'balanced', 'quality', 'custom'].includes(String(src.strategyProfile || '')) ? String(src.strategyProfile) : 'balanced',
@@ -200,6 +254,8 @@ export function buildCreditUrgencyMap (snapEntriesObj, now = Date.now()) {
 
 export function createSmartRouter ({ health = providerHealth } = {}) {
   const stickyMap = new Map()
+  const warmCacheMap = new Map() // `${sessionKey}|${provider}` -> { model, cachedTokens, ts }
+  const WARM_CACHE_TTL_MS = 10 * 60_000
 
   function buildGatewayEntry (entries, rawCfg) {
     const cfg = normalizeSmartRouterConfig(rawCfg)
@@ -233,7 +289,10 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
         if (!m || !m.alias) continue
         if (needTools && !entrySupportsTools(e, m)) continue
         const free = isFreeModel(e, m)
-        const coding = CODING_MODEL_RE.test(String(m.raw || m.alias))
+        const rawLabel = String(m.raw || m.alias)
+        const coding = CODING_MODEL_RE.test(rawLabel)
+        const flagship = FLAGSHIP_MODEL_RE.test(rawLabel)
+        const fast = FAST_MODEL_RE.test(rawLabel)
         const multimodalOk = !needVisionDirect || modelSupportsVision(m)
         const ctxOk = !minCtx || !(Number(m.contextWindow) > 0) || Number(m.contextWindow) >= minCtx
         pool.push({
@@ -242,6 +301,8 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
           provider: e.name,
           isFree: free,
           isCoding: coding,
+          isFlagship: flagship,
+          isFast: fast,
           multimodalOk,
           ctxOk,
         })
@@ -256,6 +317,18 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
     } else if (groupId === 'coding') {
       const codingOnly = filtered.filter((x) => x.isCoding)
       if (codingOnly.length) filtered = codingOnly
+    } else if (groupId === 'auto') {
+      const tier = opts.autoTier || 'medium'
+      if (tier === 'simple') {
+        const light = filtered.filter((x) => x.isFree || x.isFast)
+        if (light.length) filtered = light
+      } else if (tier === 'complex') {
+        const strong = filtered.filter((x) => x.isFlagship)
+        if (strong.length) filtered = strong
+      } else {
+        const codingOnly = filtered.filter((x) => x.isCoding)
+        if (codingOnly.length) filtered = codingOnly
+      }
     }
     // 尽量跨供应商分散，每个供应商先取 1 个代表模型，最多 6 个
     const byProv = new Set()
@@ -284,6 +357,9 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
     const group = cfg.groups.find((g) => g.id === sanitizeGroupId(rawGroupId)) || cfg.groups[0]
     if (!group) return { groupId: '', candidates: [] }
     const reqCaps = payload ? inspectRequestCapabilities(payload) : null
+    const complexity = (group.id === 'auto' && payload) ? classifyComplexity(payload) : null
+    const autoTier = complexity?.tier || ''
+    const complexityScore = complexity?.score ?? 0
 
     let baseList = []
     if (group.candidates.length > 0 && typeof resolveFn === 'function') {
@@ -317,7 +393,7 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
       }
     }
     if (!baseList.length) {
-      baseList = autoPickCandidates(entries, group.id, reqCaps, { visionBridgeEnabled })
+      baseList = autoPickCandidates(entries, group.id, reqCaps, { visionBridgeEnabled, autoTier })
     }
     if (group.id === 'free' && demotedFreeSet instanceof Set && demotedFreeSet.size > 0) {
       const safeFree = baseList.filter((item) => !demotedFreeSet.has(item.alias))
@@ -345,6 +421,9 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
         expiring: urg.expiring,
         hoursLeft: urg.hoursLeft,
         isFree: !!item.isFree,
+        isFlagship: FLAGSHIP_MODEL_RE.test(String(item.alias || '')),
+        isFast: FAST_MODEL_RE.test(String(item.alias || '')),
+        isCoding: CODING_MODEL_RE.test(String(item.alias || '')),
         _origIdx: idx,
       }
     })
@@ -367,14 +446,46 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
       }
     }
     const stickyHitItem = stickyAlias ? healthy.find((c) => c.alias === stickyAlias) : null
-    if (stickyHitItem) {
+    const shouldUpgradeFromSticky = Boolean(
+      group.id === 'auto' &&
+      stickyHitItem &&
+      complexityScore >= 7 &&
+      (stickyHitItem.isFree || stickyHitItem.isFast) &&
+      !stickyHitItem.isFlagship &&
+      healthy.some((c) => c.isFlagship)
+    )
+    if (stickyHitItem && !shouldUpgradeFromSticky) {
       stickyHitItem.stickyHit = true
       const rest = healthy.filter((c) => c !== stickyHitItem)
-      return { groupId: group.id, candidates: [stickyHitItem, ...rest, ...cooled] }
+      return { groupId: group.id, candidates: [stickyHitItem, ...rest, ...cooled], ...(autoTier ? { autoTier, complexityScore } : {}) }
     }
 
-    // 3) 新会话首轮或原粘性上游已冷却：应用临期积分优先 / 0x 免费兜底 / EWMA 体验评分
+    // 3) 新会话首轮、原粘性上游已冷却，或复杂度突升：应用 auto 分档 / 临期积分优先 / 0x 免费兜底 / EWMA 体验评分
     let orderedHealthy = [...healthy]
+    if (group.id === 'auto' && autoTier) {
+      if (autoTier === 'simple') {
+        orderedHealthy.sort((a, b) =>
+          ((Number(b.isFree || b.isFast) - Number(a.isFree || a.isFast))) ||
+          (Number(b.isFree) - Number(a.isFree)) ||
+          (b.experienceScore - a.experienceScore) ||
+          (a._origIdx - b._origIdx)
+        )
+      } else if (autoTier === 'complex') {
+        orderedHealthy.sort((a, b) =>
+          (Number(b.isFlagship) - Number(a.isFlagship)) ||
+          (Number(b.isCoding) - Number(a.isCoding)) ||
+          (b.experienceScore - a.experienceScore) ||
+          (a._origIdx - b._origIdx)
+        )
+      } else {
+        orderedHealthy.sort((a, b) =>
+          (Number(b.isCoding) - Number(a.isCoding)) ||
+          (b.experienceScore - a.experienceScore) ||
+          (a._origIdx - b._origIdx)
+        )
+      }
+      return { groupId: group.id, candidates: [...orderedHealthy, ...cooled], autoTier, complexityScore }
+    }
     if (group.id !== 'free' && cfg.preferExpiringCredits) {
       const hasUrgent = orderedHealthy.some((c) => c.urgencyScore >= 25 || (c.expiring > 0 && c.hoursLeft !== null && c.hoursLeft <= 168))
       if (hasUrgent) {
@@ -394,7 +505,7 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
       }
     }
     orderedHealthy.sort((a, b) => (b.experienceScore - a.experienceScore) || (a._origIdx - b._origIdx))
-    return { groupId: group.id, candidates: [...orderedHealthy, ...cooled] }
+    return { groupId: group.id, candidates: [...orderedHealthy, ...cooled], ...(autoTier ? { autoTier, complexityScore } : {}) }
   }
 
   function commitSticky (groupId, sessionKey, alias, now = Date.now()) {
@@ -411,6 +522,42 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
 
   function clearSticky () {
     stickyMap.clear()
+    warmCacheMap.clear()
+  }
+
+  function noteWarmCache (sessionKey, { provider = '', model = '', cachedTokens = 0, now = Date.now() } = {}) {
+    const sk = String(sessionKey || '').trim().slice(0, 96)
+    const prov = String(provider || '').trim()
+    const ct = Number(cachedTokens) || 0
+    if (!sk || !prov || ct <= 0) return
+    const key = `${sk}|${prov}`
+    if (warmCacheMap.has(key)) warmCacheMap.delete(key)
+    while (warmCacheMap.size >= MAX_STICKY_ENTRIES) {
+      const oldest = warmCacheMap.keys().next().value
+      if (oldest !== undefined) warmCacheMap.delete(oldest)
+      else break
+    }
+    warmCacheMap.set(key, { model: String(model || ''), cachedTokens: ct, ts: now })
+  }
+
+  function hasWarmCache (sessionKey, provider, { threshold = 20000, now = Date.now() } = {}) {
+    const sk = String(sessionKey || '').trim().slice(0, 96)
+    const prov = String(provider || '').trim()
+    if (!sk || !prov) return false
+    const rec = warmCacheMap.get(`${sk}|${prov}`)
+    if (!rec || (now - rec.ts) > WARM_CACHE_TTL_MS) return false
+    return rec.cachedTokens >= (Number(threshold) || 20000)
+  }
+
+  function shouldPreferCacheAwareRetry (sessionKey, provider, status, { threshold = 20000, now = Date.now() } = {}) {
+    if (status !== 429 && status !== 503) return { preferRetry: false, cachedTokens: 0, backoffMs: 0 }
+    const sk = String(sessionKey || '').trim().slice(0, 96)
+    const prov = String(provider || '').trim()
+    if (!sk || !prov) return { preferRetry: false, cachedTokens: 0, backoffMs: 0 }
+    const rec = warmCacheMap.get(`${sk}|${prov}`)
+    if (!rec || (now - rec.ts) > WARM_CACHE_TTL_MS) return { preferRetry: false, cachedTokens: 0, backoffMs: 0 }
+    if (rec.cachedTokens < (Number(threshold) || 20000)) return { preferRetry: false, cachedTokens: rec.cachedTokens, backoffMs: 0 }
+    return { preferRetry: true, cachedTokens: rec.cachedTokens, backoffMs: 600 }
   }
 
   function stickyCount () {
@@ -478,5 +625,8 @@ export function createSmartRouter ({ health = providerHealth } = {}) {
     clearSticky,
     stickyCount,
     computeSynergyRecommendation,
+    noteWarmCache,
+    hasWarmCache,
+    shouldPreferCacheAwareRetry,
   }
 }

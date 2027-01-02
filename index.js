@@ -189,6 +189,11 @@ const ALLOW = [
     '^/diagnostics/health-check$',
     '^/diagnostics/bundle$',
     '^/aliases$',
+    '^/gateway/keepalive$',
+    '^/pricing/report$',
+    '^/gateway/inbound-guard$',
+    '^/cloud-sync/status$',
+    '^/gateway/metrics/summary$',
   ]),
   ...routes('POST', [
     '^/checkin$',
@@ -310,6 +315,10 @@ const ALLOW = [
     '^/aliases/upsert$',
     '^/aliases/delete$',
     '^/models/probe-capabilities$',
+    '^/gateway/keepalive/(config|clear)$',
+    '^/pricing/(config|sync|reset)$',
+    '^/gateway/inbound-guard/(config|reset)$',
+    '^/cloud-sync/(config|push|pull)$',
   ]),
   ...routes('DELETE', [
     '^/login/[A-Za-z0-9._-]{1,120}$',

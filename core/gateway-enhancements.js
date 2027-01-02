@@ -16,6 +16,66 @@ function sha16 (text) {
   return createHash('sha256').update(String(text || '')).digest('hex').slice(0, 16)
 }
 
+export function normalizeTextForSemanticHash (text) {
+  return String(text || '')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/(^|\s)\/\/[^\n]*/g, '$1 ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+}
+
+function fnv1a64 (str) {
+  let h = 0xcbf29ce484222325n
+  const mask = 0xffffffffffffffffn
+  const prime = 0x100000001b3n
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= BigInt(str.charCodeAt(i))
+    h = (h * prime) & mask
+  }
+  return h
+}
+
+export function computeSimHash64 (text) {
+  const norm = normalizeTextForSemanticHash(text)
+  if (!norm) return ''
+  const tokens = norm.match(/[a-z0-9_]+|[\u4e00-\u9fff]/g) || []
+  if (!tokens.length) return ''
+  const shingles = []
+  for (const tok of tokens) shingles.push(`u:${tok}`)
+  for (let i = 0; i < tokens.length - 1; i += 1) {
+    shingles.push(`b:${tokens[i]} ${tokens[i + 1]}`)
+  }
+  const vec = new Int32Array(64)
+  for (const sh of shingles.slice(0, 2000)) {
+    const hv = fnv1a64(sh)
+    for (let b = 0; b < 64; b += 1) {
+      if ((hv >> BigInt(b)) & 1n) vec[b] += 1
+      else vec[b] -= 1
+    }
+  }
+  let out = 0n
+  for (let b = 0; b < 64; b += 1) {
+    if (vec[b] > 0) out |= (1n << BigInt(b))
+  }
+  return out.toString(16).padStart(16, '0')
+}
+
+export function hammingDistance64 (hexA, hexB) {
+  if (!hexA || !hexB || hexA.length !== 16 || hexB.length !== 16) return 64
+  try {
+    let x = BigInt('0x' + hexA) ^ BigInt('0x' + hexB)
+    let dist = 0
+    while (x !== 0n) {
+      x &= x - 1n
+      dist += 1
+    }
+    return dist
+  } catch {
+    return 64
+  }
+}
+
 function estTokensFromChars (chars) {
   return Math.max(0, Math.ceil((Number(chars) || 0) * 0.28))
 }
@@ -102,6 +162,17 @@ export function normalizeRequestToIr (payload, routeKind = 'chat') {
   const promptFingerprint = sha16(`${routeKind}\0${p.model || ''}\0${sysSig}\0${lastUserHash}\0${msgs.length}`)
   const exactCacheKey = sha16(`${routeKind}\0${p.model || ''}\0${temperature ?? 'def'}\0${p.max_tokens ?? ''}\0${sysSig}\0${toolSig}\0${msgSig}`)
   const isDeterministicSubTask = temperature === 0 && !hasToolHistory && !needsVision && !needsTools && totalChars <= 64_000
+  const systemHash = sha16(sysSig)
+  let normalizedCacheKey = ''
+  let simHash64 = ''
+  if (isDeterministicSubTask) {
+    const userMsgNorm = msgs
+      .filter((m) => m && m.role !== 'system' && m.role !== 'developer')
+      .map((m) => `${m.role}:${normalizeTextForSemanticHash(textOfContent(m.content).text)}`)
+      .join('\n')
+    normalizedCacheKey = sha16(`${routeKind}\0${p.model || ''}\0${systemHash}\0${userMsgNorm}`)
+    simHash64 = computeSimHash64(userMsgNorm)
+  }
 
   return {
     routeKind,
@@ -116,6 +187,9 @@ export function normalizeRequestToIr (payload, routeKind = 'chat') {
     needsTools,
     promptFingerprint,
     exactCacheKey,
+    systemHash,
+    normalizedCacheKey,
+    simHash64,
     isDeterministicSubTask,
   }
 }
@@ -496,16 +570,22 @@ export function makeChatSseFromJson (bodyObj) {
   return `data: ${JSON.stringify(frame1)}\n\ndata: ${JSON.stringify(frame2)}\n\ndata: [DONE]\n\n`
 }
 
-export function createSubTaskCache ({ maxEntries = 128, ttlMs = 600_000 } = {}) {
+export function createSubTaskCache ({ maxEntries = 128, ttlMs = 600_000, maxHammingDistance = 3 } = {}) {
   let enabled = false
-  const store = new Map() // exactCacheKey -> { bodyObj, model, usage, expiresAt }
+  let semanticEnabled = false
+  const store = new Map() // exactCacheKey -> { bodyObj, model, usage, expiresAt, systemHash, normalizedCacheKey, simHash64 }
   const inflight = new Map() // exactKey -> Promise
   const INFLIGHT_CAP = 64
-  const stats = { hits: 0, misses: 0, coalesced: 0, savedPromptTokens: 0, savedOutputTokens: 0 }
+  const stats = { hits: 0, exactHits: 0, normHits: 0, simhashHits: 0, misses: 0, coalesced: 0, savedPromptTokens: 0, savedOutputTokens: 0 }
 
   function setEnabled (val) {
     enabled = val === true
     return enabled
+  }
+
+  function setSemanticEnabled (val) {
+    semanticEnabled = val === true
+    return semanticEnabled
   }
 
   function irKey (ir) {
@@ -517,22 +597,48 @@ export function createSubTaskCache ({ maxEntries = 128, ttlMs = 600_000 } = {}) 
     try { return structuredClone(val) } catch { return JSON.parse(JSON.stringify(val)) }
   }
 
+  function recordHit (hitKey, hit, ir, matchKind) {
+    store.delete(hitKey)
+    store.set(hitKey, hit)
+    stats.hits += 1
+    if (matchKind === 'NORM') stats.normHits += 1
+    else if (matchKind === 'SIMHASH') stats.simhashHits += 1
+    else stats.exactHits += 1
+    stats.savedPromptTokens += Number(hit.usage?.prompt_tokens || ir.estPromptTokens || 0)
+    stats.savedOutputTokens += Number(hit.usage?.completion_tokens || 0)
+    return { ...hit, matchKind, bodyObj: cloneObj(hit.bodyObj), usage: hit.usage ? cloneObj(hit.usage) : null }
+  }
+
   function get (ir, now = Date.now()) {
     const key = irKey(ir)
     if (!enabled || !ir?.isDeterministicSubTask || !key) return null
-    const hit = store.get(key)
-    if (!hit) { stats.misses += 1; return null }
-    if (hit.expiresAt <= now) {
-      store.delete(key)
-      stats.misses += 1
-      return null
+    const exact = store.get(key)
+    if (exact) {
+      if (exact.expiresAt <= now) store.delete(key)
+      else return recordHit(key, exact, ir, 'EXACT')
     }
-    store.delete(key)
-    store.set(key, hit)
-    stats.hits += 1
-    stats.savedPromptTokens += Number(hit.usage?.prompt_tokens || ir.estPromptTokens || 0)
-    stats.savedOutputTokens += Number(hit.usage?.completion_tokens || 0)
-    return { ...hit, bodyObj: cloneObj(hit.bodyObj), usage: hit.usage ? cloneObj(hit.usage) : null }
+    if (semanticEnabled) {
+      const targetModel = String(ir.model || '')
+      const targetSys = String(ir.systemHash || '')
+      if (ir.normalizedCacheKey) {
+        for (const [k, rec] of store.entries()) {
+          if (rec.expiresAt <= now) { store.delete(k); continue }
+          if (rec.model === targetModel && rec.systemHash === targetSys && rec.normalizedCacheKey === ir.normalizedCacheKey) {
+            return recordHit(k, rec, ir, 'NORM')
+          }
+        }
+      }
+      if (ir.simHash64) {
+        for (const [k, rec] of store.entries()) {
+          if (rec.expiresAt <= now) { store.delete(k); continue }
+          if (rec.model === targetModel && rec.systemHash === targetSys && rec.simHash64 && hammingDistance64(rec.simHash64, ir.simHash64) <= maxHammingDistance) {
+            return recordHit(k, rec, ir, 'SIMHASH')
+          }
+        }
+      }
+    }
+    stats.misses += 1
+    return null
   }
 
   function put (ir, bodyObj, now = Date.now()) {
@@ -547,8 +653,11 @@ export function createSubTaskCache ({ maxEntries = 128, ttlMs = 600_000 } = {}) 
     }
     store.set(key, {
       bodyObj: cloneObj(bodyObj),
-      model: String(bodyObj.model || ir.model || ''),
+      model: String(ir.model || bodyObj.model || ''),
       usage: bodyObj.usage ? cloneObj(bodyObj.usage) : null,
+      systemHash: String(ir.systemHash || ''),
+      normalizedCacheKey: String(ir.normalizedCacheKey || ''),
+      simHash64: String(ir.simHash64 || ''),
       expiresAt: now + ttlMs,
     })
     return true
@@ -586,6 +695,7 @@ export function createSubTaskCache ({ maxEntries = 128, ttlMs = 600_000 } = {}) 
     return {
       ok: true,
       enabled,
+      semanticEnabled,
       entries: store.size,
       maxEntries,
       ttlMs,
@@ -599,7 +709,7 @@ export function createSubTaskCache ({ maxEntries = 128, ttlMs = 600_000 } = {}) 
     return { ok: true, cleared: true }
   }
 
-  return { isEnabled: () => enabled, setEnabled, get, put, runCoalesced, status, clear }
+  return { isEnabled: () => enabled, setEnabled, setSemanticEnabled, get, put, runCoalesced, status, clear }
 }
 
 /* ───────── 6) /v1/embeddings 与 /v1/rerank 原生透传 ───────── */

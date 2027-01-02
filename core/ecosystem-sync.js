@@ -33,6 +33,18 @@ function aiderConfigPath (customHome = '') {
   return join(customHome || homedir(), '.aider.conf.yml')
 }
 
+function rooProfilePath (customHome = '') {
+  return join(customHome || join(homedir(), '.roo'), 'dsh-mode-profiles.json')
+}
+
+function opencodeConfigPath (customHome = '') {
+  return join(customHome || join(homedir(), '.config', 'opencode'), 'opencode.json')
+}
+
+function geminiCliSettingsPath (customHome = '') {
+  return join(customHome || join(homedir(), '.gemini'), 'settings.json')
+}
+
 async function pruneBackups (filePath, marker, maxKeep = 3) {
   try {
     const dir = dirname(filePath)
@@ -127,6 +139,20 @@ export function buildSnippets ({ port = 9934, gatewayKey = '', model = 'smart/co
       `export ANTHROPIC_BASE_URL="${baseUrl}"`,
       `export ANTHROPIC_AUTH_TOKEN="${keyText}"`,
     ].join('\n'),
+    geminiCli: [
+      `# PowerShell`,
+      `$env:GOOGLE_GEMINI_BASE_URL="${baseUrl}"`,
+      `$env:GEMINI_API_KEY="${keyText}"`,
+      `# Bash`,
+      `export GOOGLE_GEMINI_BASE_URL="${baseUrl}"`,
+      `export GEMINI_API_KEY="${keyText}"`,
+    ].join('\n'),
+    rooModes: JSON.stringify({
+      architect: { apiProvider: 'openai', openAiBaseUrl: openaiBase, openAiApiKey: keyText, openAiModelId: 'smart/auto' },
+      code: { apiProvider: 'openai', openAiBaseUrl: openaiBase, openAiApiKey: keyText, openAiModelId: 'smart/coding' },
+      ask: { apiProvider: 'openai', openAiBaseUrl: openaiBase, openAiApiKey: keyText, openAiModelId: 'smart/daily' },
+      debug: { apiProvider: 'openai', openAiBaseUrl: openaiBase, openAiApiKey: keyText, openAiModelId: 'smart/coding' },
+    }, null, 2),
   }
 }
 
@@ -135,6 +161,9 @@ export async function getEcosystemStatus ({ modelHome, port = 9934, gatewayKey =
   const ccPath = claudeSettingsPath(dirs.claudeHome)
   const ctPath = continueConfigPath(dirs.continueHome)
   const aiPath = aiderConfigPath(dirs.aiderHome)
+  const rooPath = rooProfilePath(dirs.rooHome)
+  const ocPath = opencodeConfigPath(dirs.opencodeHome)
+  const gmPath = geminiCliSettingsPath(dirs.geminiHome)
 
   let ccSynced = false
   if (existsSync(ccPath)) {
@@ -153,6 +182,21 @@ export async function getEcosystemStatus ({ modelHome, port = 9934, gatewayKey =
       aiSynced = txt.includes(AIDER_BEGIN) && txt.includes(AIDER_END)
     } catch { aiSynced = false }
   }
+  let rooSynced = false
+  if (existsSync(rooPath)) {
+    const j = await readJsonSafe(rooPath, {})
+    rooSynced = Boolean(j && j._dmpManaged === true)
+  }
+  let ocSynced = false
+  if (existsSync(ocPath)) {
+    const j = await readJsonSafe(ocPath, {})
+    ocSynced = Boolean(j?.provider?.dsh && j.provider.dsh._dmpManaged === true)
+  }
+  let gmSynced = false
+  if (existsSync(gmPath)) {
+    const j = await readJsonSafe(gmPath, {})
+    gmSynced = Boolean(j?.env?.GOOGLE_GEMINI_BASE_URL && String(j.env.GOOGLE_GEMINI_BASE_URL).includes(`127.0.0.1:${port}`))
+  }
 
   return {
     ok: true,
@@ -162,6 +206,9 @@ export async function getEcosystemStatus ({ modelHome, port = 9934, gatewayKey =
       { id: 'claude-code', label: 'Claude Code', path: ccPath, exists: existsSync(ccPath), synced: ccSynced, hasBackup: Boolean(state['claude-code']) },
       { id: 'continue', label: 'Continue.dev', path: ctPath, exists: existsSync(ctPath), synced: ctSynced, hasBackup: Boolean(state.continue) },
       { id: 'aider', label: 'Aider CLI', path: aiPath, exists: existsSync(aiPath), synced: aiSynced, hasBackup: Boolean(state.aider) },
+      { id: 'roo-code', label: 'Roo Code (模式路由)', path: rooPath, exists: existsSync(rooPath), synced: rooSynced, hasBackup: Boolean(state['roo-code']) },
+      { id: 'opencode', label: 'OpenCode CLI', path: ocPath, exists: existsSync(ocPath), synced: ocSynced, hasBackup: Boolean(state.opencode) },
+      { id: 'gemini-cli', label: 'Gemini CLI (原生 v1beta)', path: gmPath, exists: existsSync(gmPath), synced: gmSynced, hasBackup: Boolean(state['gemini-cli']) },
     ],
     snippets: buildSnippets({ port, gatewayKey, model: 'smart/coding', mask: true }),
   }
@@ -243,6 +290,77 @@ export async function syncEcosystemTool ({ tool, modelHome, port = 9934, gateway
     return { ok: true, tool: id, path: filePath, model }
   }
 
+  if (id === 'roo-code') {
+    const filePath = rooProfilePath(dirs.rooHome)
+    const existed = existsSync(filePath)
+    if (!state['roo-code']) {
+      state['roo-code'] = { existed, savedAt: new Date().toISOString() }
+      await saveState(modelHome, state)
+    }
+    const payload = {
+      _dmpManaged: true,
+      updatedAt: new Date().toISOString(),
+      modes: {
+        architect: { apiProvider: 'openai', openAiBaseUrl: openaiBase, openAiApiKey: key, openAiModelId: 'smart/auto' },
+        code: { apiProvider: 'openai', openAiBaseUrl: openaiBase, openAiApiKey: key, openAiModelId: model || 'smart/coding' },
+        ask: { apiProvider: 'openai', openAiBaseUrl: openaiBase, openAiApiKey: key, openAiModelId: 'smart/daily' },
+        debug: { apiProvider: 'openai', openAiBaseUrl: openaiBase, openAiApiKey: key, openAiModelId: model || 'smart/coding' },
+        auto: { apiProvider: 'openai', openAiBaseUrl: openaiBase, openAiApiKey: key, openAiModelId: 'smart/auto' },
+      },
+    }
+    await backupAndWriteAtomic(filePath, JSON.stringify(payload, null, 2) + '\n')
+    return { ok: true, tool: id, path: filePath, model: model || 'smart/coding' }
+  }
+
+  if (id === 'opencode') {
+    const filePath = opencodeConfigPath(dirs.opencodeHome)
+    const existed = existsSync(filePath)
+    const cur = existed ? ((await readJsonSafe(filePath, {})) || {}) : {}
+    if (!state.opencode) {
+      state.opencode = { existed, prevDsh: cur?.provider?.dsh ?? null, savedAt: new Date().toISOString() }
+      await saveState(modelHome, state)
+    }
+    const prevProv = cur.provider && typeof cur.provider === 'object' ? { ...cur.provider } : {}
+    prevProv.dsh = {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'DSH Model Providers',
+      options: { baseURL: openaiBase, apiKey: key },
+      models: {
+        'smart/auto': { name: 'DSH Smart Auto' },
+        'smart/coding': { name: 'DSH Smart Coding' },
+        'smart/daily': { name: 'DSH Smart Daily' },
+        'smart/free': { name: 'DSH Smart Free' },
+      },
+      _dmpManaged: true,
+    }
+    const next = { ...cur, provider: prevProv }
+    await backupAndWriteAtomic(filePath, JSON.stringify(next, null, 2) + '\n')
+    return { ok: true, tool: id, path: filePath, model: model || 'smart/coding' }
+  }
+
+  if (id === 'gemini-cli') {
+    const filePath = geminiCliSettingsPath(dirs.geminiHome)
+    const existed = existsSync(filePath)
+    const cur = existed ? ((await readJsonSafe(filePath, {})) || {}) : {}
+    const curEnv = cur.env && typeof cur.env === 'object' ? { ...cur.env } : {}
+    if (!state['gemini-cli']) {
+      state['gemini-cli'] = {
+        existed,
+        prevEnv: {
+          GOOGLE_GEMINI_BASE_URL: curEnv.GOOGLE_GEMINI_BASE_URL ?? null,
+          GEMINI_API_KEY: curEnv.GEMINI_API_KEY ?? null,
+        },
+        savedAt: new Date().toISOString(),
+      }
+      await saveState(modelHome, state)
+    }
+    curEnv.GOOGLE_GEMINI_BASE_URL = baseUrl
+    curEnv.GEMINI_API_KEY = key
+    const next = { ...cur, env: curEnv }
+    await backupAndWriteAtomic(filePath, JSON.stringify(next, null, 2) + '\n')
+    return { ok: true, tool: id, path: filePath, model: model || 'smart/coding' }
+  }
+
   throw new Error(`不支持的外部工具标识：${id}`)
 }
 
@@ -287,6 +405,52 @@ export async function unsyncEcosystemTool ({ tool, modelHome, dirs = {} } = {}) 
     const cleaned = stripAiderBlock(curText)
     await backupAndWriteAtomic(filePath, cleaned ? `${cleaned}\n` : '')
     delete state.aider
+    await saveState(modelHome, state)
+    return { ok: true, tool: id, restored: true, path: filePath }
+  }
+
+  if (id === 'roo-code') {
+    const filePath = rooProfilePath(dirs.rooHome)
+    if (existsSync(filePath)) {
+      const cur = (await readJsonSafe(filePath, {})) || {}
+      if (cur._dmpManaged === true) await unlink(filePath).catch(() => {})
+    }
+    delete state['roo-code']
+    await saveState(modelHome, state)
+    return { ok: true, tool: id, restored: true, path: filePath }
+  }
+
+  if (id === 'opencode') {
+    const filePath = opencodeConfigPath(dirs.opencodeHome)
+    if (!existsSync(filePath)) return { ok: true, tool: id, restored: false }
+    const cur = (await readJsonSafe(filePath, {})) || {}
+    const prevProv = cur.provider && typeof cur.provider === 'object' ? { ...cur.provider } : {}
+    if (state.opencode?.prevDsh) prevProv.dsh = state.opencode.prevDsh
+    else delete prevProv.dsh
+    const next = { ...cur }
+    if (Object.keys(prevProv).length) next.provider = prevProv
+    else delete next.provider
+    await backupAndWriteAtomic(filePath, JSON.stringify(next, null, 2) + '\n')
+    delete state.opencode
+    await saveState(modelHome, state)
+    return { ok: true, tool: id, restored: true, path: filePath }
+  }
+
+  if (id === 'gemini-cli') {
+    const filePath = geminiCliSettingsPath(dirs.geminiHome)
+    if (!existsSync(filePath)) return { ok: true, tool: id, restored: false }
+    const cur = (await readJsonSafe(filePath, {})) || {}
+    const curEnv = cur.env && typeof cur.env === 'object' ? { ...cur.env } : {}
+    const prev = state['gemini-cli']?.prevEnv || {}
+    for (const k of ['GOOGLE_GEMINI_BASE_URL', 'GEMINI_API_KEY']) {
+      if (prev[k] !== undefined && prev[k] !== null) curEnv[k] = prev[k]
+      else delete curEnv[k]
+    }
+    const next = { ...cur }
+    if (Object.keys(curEnv).length) next.env = curEnv
+    else delete next.env
+    await backupAndWriteAtomic(filePath, JSON.stringify(next, null, 2) + '\n')
+    delete state['gemini-cli']
     await saveState(modelHome, state)
     return { ok: true, tool: id, restored: true, path: filePath }
   }

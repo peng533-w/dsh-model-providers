@@ -39,6 +39,7 @@ import { createChannelBatchLoader } from './channel-batch.js'
 import { handleCheckinRoutes } from './routes/checkin-routes.js'
 import { handleOpsRoutes } from './routes/ops-routes.js'
 import { handleAdvancedRoutes } from './routes/advanced-routes.js'
+import { handleV126Routes } from './routes/v126-routes.js'
 import { sharedEventBus } from './event-bus.js'
 import { createCredentialWatcher } from './account-pool.js'
 import { accountOwner, createAccountRoutes, isAccountProvider } from './account-routes.js'
@@ -4661,6 +4662,8 @@ export function createLocalControl(options = {}) {
     if (opsOut !== undefined) return opsOut
 
     // ---- 进阶与新生态子路由（/events/poll, /gateway/budget*, /gateway/kv-inspector*, /gateway/subtask-cache*, /account-pool/*, /ecosystem/*, /arena/*, /web-cdp/*, /gateway/privacy*, /catalog-radar/*, /strategy/*, /hooks/*, /attribution/*, /replay/*, /notifications/*, /lan-gateway/*, /quota-drainer/*） ----
+    const v126Out = await handleV126Routes({ method, p, u, body, en, ok, fail }, { localGateway, tokenSaver })
+    if (v126Out !== undefined) return v126Out
     const advOut = await handleAdvancedRoutes({ method, p, u, body, en, ok, fail }, {
       modelHome,
       dshHome,
